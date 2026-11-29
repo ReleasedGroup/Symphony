@@ -1,4 +1,5 @@
 """Socket-activated, single-action host. The container receives no host credential."""
+import fcntl
 import http.client
 import http.server
 import json
@@ -134,7 +135,11 @@ if __name__ == "__main__":
             raise ValueError("incomplete request")
         credential_dir = Path(os.environ["CREDENTIALS_DIRECTORY"])
         image = json.loads((credential_dir / "config").read_text())["symphonyImage"]
-        print(json.dumps(serve(json.loads(raw), image, (credential_dir / "model").read_text().strip())))
+        message = json.loads(raw)
+        with open("/run/symphony-docs-isolation/active.lock", "a") as lock:
+            if "preflight" not in message:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            print(json.dumps(serve(message, image, (credential_dir / "model").read_text().strip())))
     except Exception:
         print('{"error":"isolated worker unavailable"}')
         sys.exit(1)

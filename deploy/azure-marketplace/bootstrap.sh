@@ -395,7 +395,7 @@ ListenStream=/run/symphony-docs-isolation/worker.sock
 SocketUser=symphony-docs
 SocketMode=0600
 Accept=yes
-MaxConnections=1
+MaxConnections=2
 RemoveOnStop=yes
 DOCS_UNIT
 cat > /etc/systemd/system/symphony-docs-isolation@.service <<'DOCS_UNIT'
