@@ -49,17 +49,13 @@ class SyntheticModel:
             events.append({"type": kind, **fields})
         rid = "resp_fixture_" + str(len(calls))
         event("response.created", response={"id": rid})
-        if len(calls) == 1:
-            if "exec_command" not in tools:
-                raise AssertionError("fixture requires the existing exec_command tool")
-            item = dict(type="function_call", id="fc_fixture", call_id="call_fixture",
-                        name="exec_command", arguments=json.dumps({"cmd":
-                        "test -z \"$GITHUB_TOKEN$GH_TOKEN$OPENAI_API_KEY\" && "
-                        "test ! -e /var/run/docker.sock && test ! -e /run/symphony-docs-publisher/token && "
-                        "test \"$(ls /sys/class/net)\" = lo && "
-                        "sed -i 's/^## Instalation$/## Installation/' README.md"}))
-            event("response.output_item.added", output_index=0, item=item)
-            event("response.output_item.done", output_index=0, item=item)
+        assert not tools and payload["tool_choice"] == "none"
+        patch_text = json.dumps(dict(old="## Instalation", replacement="## Installation"))
+        item = dict(type="message", id="msg_fixture", role="assistant", status="completed",
+                    content=[dict(type="output_text", text=patch_text, annotations=[])])
+        event("response.output_item.added", output_index=0, item=item | {"content":[]})
+        event("response.output_text.delta", item_id=item["id"], output_index=0, content_index=0, delta=patch_text)
+        event("response.output_item.done", output_index=0, item=item)
         event("response.completed", response={"id": rid, "status":"completed", "output":[],
               "usage":{"input_tokens":1,"output_tokens":1,"total_tokens":2}})
         self.data = io.BytesIO(b"".join(("data: " + json.dumps(e) + "\n\n").encode() for e in events))

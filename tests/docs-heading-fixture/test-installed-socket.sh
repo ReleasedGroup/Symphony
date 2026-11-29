@@ -5,6 +5,12 @@ image=$1
 profile=$2
 source_dir=deploy/azure-marketplace
 test "$(id -u)" = 0
+. /etc/os-release
+printf 'Hosted OS %s; kernel %s\n' "$VERSION_ID" "$(uname -r)"
+# Independent probe; keep the actual worker policy regardless of host support.
+docker run --rm --network none --read-only --cap-drop ALL --security-opt no-new-privileges \
+  --entrypoint /bin/sh "$image" -ec 'if unshare --user --map-root-user true; then echo user_namespace_available; else echo user_namespace_unavailable; fi'
+
 useradd --system --no-create-home --shell /usr/sbin/nologin symphony-docs
 install -d /usr/local/lib/symphony-docs /etc/symphony-marketplace /run/symphony-docs-model
 install -m 0644 "$profile"/*.py "$source_dir/test_docs_draft_broker.py" tests/docs-heading-fixture/installed_worker.py /usr/local/lib/symphony-docs/

@@ -20,7 +20,7 @@ PROFILE = "docs-install-heading-v1"
 PROVIDER = '''model_provider = "isolated"
 web_search = "disabled"
 approval_policy = "never"
-sandbox_mode = "workspace-write"
+sandbox_mode = "read-only"
 [sandbox_workspace_write]
 network_access = false
 [model_providers.isolated]
@@ -54,10 +54,8 @@ class ModelRelay(http.server.BaseHTTPRequestHandler):
         if not isinstance(payload, dict) or any(payload.get(k) for k in ("conversation", "previous_response_id", "background")):
             self.send_error(403)
             return
-        # Forward only the local editing tools for this one profile.
-        payload["tools"] = [tool for tool in payload.get("tools", [])
-                            if tool.get("type") in {"function", "custom"}
-                            and tool.get("name") in {"exec_command", "apply_patch"}]
+        payload["tools"] = []
+        payload["tool_choice"] = "none"
         payload["store"] = False
         upstream = http.client.HTTPSConnection("api.openai.com", timeout=45)
         try:
