@@ -77,6 +77,21 @@ class MarketplacePackageTest(unittest.TestCase):
         nic = next(r for r in template['resources'] if r['type'] == 'Microsoft.Network/networkInterfaces')
         self.assertTrue(nic['properties']['enableAcceleratedNetworking'])
 
+    def test_dns_check_uses_selected_context_and_requires_positive_result(self):
+        fields = {e['name']: e for step in self.ui['parameters']['steps'] for e in step['elements']}
+        request = fields['dnsAvailability']['request']
+        self.assertEqual(request['method'], 'GET')
+        self.assertIn("subscription().id, '/providers/Microsoft.Network/locations/', location()", request['path'])
+        self.assertIn('CheckDnsNameAvailability?api-version=2024-05-01&domainNameLabel=', request['path'])
+        self.assertIn("encodeUriComponent(steps('hosting').dnsLabel)", request['path'])
+        syntax, check = fields['dnsLabel']['constraints']['validations']
+        self.assertRegex('sym-preview', syntax['regex'])
+        for invalid in ('ab', 'a' * 64, 'Bad_name', 'ends-'):
+            self.assertNotRegex(invalid, syntax['regex'])
+        self.assertEqual(check['isValid'], "[equals(steps('hosting').dnsAvailability.available, true)]")
+        self.assertIn("if(equals(steps('hosting').dnsAvailability.available, false)", check['message'])
+        self.assertNotIn('dnsAvailability', self.ui['parameters']['outputs'])
+
     def test_inbound_network_and_persistence_contract(self):
         resources = self.template['resources']
         nsg = next(r for r in resources if r['type'].endswith('/networkSecurityGroups'))
@@ -214,15 +229,19 @@ class MarketplacePackageTest(unittest.TestCase):
         self.assertIn('leaseWriter', json.dumps(generator['identity']))
         self.assertNotIn('leaseWriter', json.dumps(next(r for r in resources if r['type'] == 'Microsoft.Compute/virtualMachines')))
         roles = [r for r in resources if r['type'] == 'Microsoft.Authorization/roleAssignments' and r['condition'] == condition]
-        self.assertEqual(len(roles), 2)
-        for r in roles:
-            self.assertIn("variables('leaseVault')", r['scope'])
-            self.assertIn('null()', r['properties']['principalId'])
+        self.assertEqual(len([r for r in resources if r['type'] == package.VAULT_TYPE]), 1)
+        self.assertEqual(len(roles), 1)
+        self.assertEqual(roles[0]['scope'], "[concat('Microsoft.KeyVault/vaults/', variables('vault'), '/secrets/generated-lease-signing-key')]")
         self.assertIn(package.LEASE_WRITER_ROLE, roles[0]['properties']['roleDefinitionId'])
-        self.assertIn(package.VAULT_ACCESS_ROLE, roles[1]['properties']['roleDefinitionId'])
+        seed = next(r for r in resources if r['type'] == 'Microsoft.Resources/deployments')
+        self.assertEqual(seed['condition'], condition)
+        slot = seed['properties']['template']['resources']['slot']
+        self.assertEqual(slot['@options'], {'onlyIfNotExists': []})
+        self.assertLess(len(slot['properties']['value']), 32)
+        self.assertIn(seed['name'], str(roles[0]['dependsOn']))
         self.assertIn(package.SCRIPT_TYPE, json.dumps(resources[-1]['dependsOn']))
         self.assertEqual(self.template['outputs']['generatedLeaseSecretUri']['condition'], condition)
-        self.assertIn("variables('leaseVault')", self.template['outputs']['generatedLeaseSecretUri']['value'])
+        self.assertIn("variables('vault')", self.template['outputs']['generatedLeaseSecretUri']['value'])
         self.assertEqual(self.template['parameters']['leaseKeyMode']['defaultValue'], 'supplied')
 
     def test_lease_generator_executes_and_preserves_an_existing_secret(self):
@@ -230,11 +249,13 @@ class MarketplacePackageTest(unittest.TestCase):
             path = Path(d)
             secret = path / 'simulated-vault'
             (path / 'az').write_text("""#!/bin/bash
-if [[ "$3" == list ]]; then
-    [[ "${FAIL_LIST:-}" != 1 ]] || exit 1
-    if [[ -f "$SIMULATED_VAULT" ]]; then
-        echo 'https://symleaseexample.vault.azure.net/secrets/lease-signing-key'
-    fi
+[[ " $* " == *" --name generated-lease-signing-key "* ]] || exit 9
+if [[ "$3" == show ]]; then
+    [[ -f "$SIMULATED_VAULT" ]] || exit 1
+    key=$(cat "$SIMULATED_VAULT")
+    if [[ "$key" == pending ]]; then echo pending
+    elif [[ "${#key}" == 64 ]]; then echo ready
+    else echo false; fi
     exit 0
 fi
 [[ "$3" == set ]] || exit 8
@@ -253,6 +274,7 @@ cp -- "$2" "$SIMULATED_VAULT"
                 return subprocess.run(['bash', '-s'], input=script, text=True,
                                       capture_output=True, env=environment, check=False)
 
+            secret.write_text('pending')
             first = run()
             self.assertEqual((first.returncode, first.stdout, first.stderr), (0, '', ''))
             key = secret.read_text()
@@ -260,6 +282,9 @@ cp -- "$2" "$SIMULATED_VAULT"
             second = run()
             self.assertEqual((second.returncode, second.stdout, second.stderr), (0, '', ''))
             self.assertEqual(secret.read_text(), key)
+            secret.write_text('invalid')
+            self.assertEqual(run().returncode, 4)
+            self.assertEqual(secret.read_text(), 'invalid')
             secret.unlink()
             failure = run({**env, 'FAIL_LIST': '1'})
             self.assertEqual(failure.returncode, 3)
