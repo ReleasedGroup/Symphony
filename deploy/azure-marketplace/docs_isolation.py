@@ -5,6 +5,9 @@ import json
 import os
 from pathlib import Path
 import re
+import pwd
+import socket
+import struct
 import secrets
 import socketserver
 import subprocess
@@ -122,6 +125,10 @@ exec dotnet /opt/symphony-docs-worker/DocsHeadingWorker.dll docs-install-heading
 
 if __name__ == "__main__":
     try:
+        with socket.fromfd(0, socket.AF_UNIX, socket.SOCK_STREAM) as peer:
+            _, uid, _ = struct.unpack("3i", peer.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, 12))
+            if uid != pwd.getpwnam("symphony-docs").pw_uid:
+                raise PermissionError("unauthorized socket peer")
         raw = sys.stdin.buffer.readline(2**21)
         if not raw.endswith(b"\n"):
             raise ValueError("incomplete request")

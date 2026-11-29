@@ -39,4 +39,4 @@ jobs:
       - name: Exercise packaged worker with synthetic upstream and actual Codex CLI
         run: |
           docker build -t docs-heading-ci .
-          PYTHONPATH="$RUNNER_TEMP/profile:deploy/azure-marketplace" python3 tests/docs-heading-fixture/installed_worker.py "$(docker image inspect docs-heading-ci --format '{{.Id}}')"
+          sudo bash tests/docs-heading-fixture/test-installed-socket.sh "$(docker image inspect docs-heading-ci --format '{{.Id}}')" "$RUNNER_TEMP/profile"

@@ -206,7 +206,8 @@ def resources():
     prefix = base64.b64encode(b"#!/bin/bash\nexport SYMPHONY_CONFIG_B64='").decode()
     profile_files = ("docs_intake.py", "docs_draft_broker.py", "docs_service.py", "docs_isolation.py")
     payload = {name: base64.b64encode((ROOT / name).read_bytes()).decode() for name in profile_files}
-    encoded_profile = base64.b64encode(json.dumps(payload, sort_keys=True).encode())
+    import gzip
+    encoded_profile = base64.b64encode(gzip.compress(json.dumps(payload, sort_keys=True).encode(), mtime=0))
     suffix = base64.b64encode(b"'\nexport SYMPHONY_DOCS_PROFILE_B64='" + encoded_profile + b"'\n").decode()
     inline = expr(f"concat(base64ToString('{prefix}'), base64(string(createObject({kv}))), "
                   f"base64ToString('{suffix}'), base64ToString({v('bootstrap')}))")

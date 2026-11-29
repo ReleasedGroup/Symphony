@@ -44,7 +44,7 @@ if [[ ${1:-} == --validate-only ]]; then exit 0; fi
 stage='install inactive documentation profile'
 install -d -m 0755 /usr/local/lib/symphony-docs
 for component in docs_intake.py docs_draft_broker.py docs_service.py docs_isolation.py; do
-  printf '%s' "${SYMPHONY_DOCS_PROFILE_B64:?}" | base64 -d | jq -er --arg name "$component" '.[$name]' |
+  printf '%s' "${SYMPHONY_DOCS_PROFILE_B64:?}" | base64 -d | gzip -dc | jq -er --arg name "$component" '.[$name]' |
     base64 -d > "/usr/local/lib/symphony-docs/$component.new"
   chmod 0644 "/usr/local/lib/symphony-docs/$component.new"
   mv "/usr/local/lib/symphony-docs/$component.new" "/usr/local/lib/symphony-docs/$component"

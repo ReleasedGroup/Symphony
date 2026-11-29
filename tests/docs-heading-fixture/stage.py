@@ -1,5 +1,6 @@
 """Exercise synthetic intake using only profile modules embedded in a generated ZIP."""
 import base64
+import gzip
 import json
 import re
 import sys
@@ -14,7 +15,7 @@ expression = command["properties"]["source"]["script"]
 parts = [base64.b64decode(value) for value in re.findall(r"base64ToString\('([A-Za-z0-9+/=]+)'\)", expression)]
 payload, = [part for part in parts if b"SYMPHONY_DOCS_PROFILE_B64=" in part]
 encoded = re.search(rb"SYMPHONY_DOCS_PROFILE_B64='([A-Za-z0-9+/=]+)'", payload)[1]
-files = json.loads(base64.b64decode(encoded))
+files = json.loads(gzip.decompress(base64.b64decode(encoded)))
 assert set(files) == {"docs_intake.py", "docs_draft_broker.py", "docs_service.py", "docs_isolation.py"}
 dest.mkdir()
 for name, contents in files.items():

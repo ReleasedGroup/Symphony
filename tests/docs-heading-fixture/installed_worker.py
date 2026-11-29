@@ -2,6 +2,7 @@
 import io
 import json
 import os
+import runpy
 import subprocess
 import sys
 from unittest.mock import patch
@@ -19,6 +20,9 @@ calls = []
 def docker(argv, **kwargs):
     if pin in argv:
         argv = [image if arg == pin else arg for arg in argv]
+    if argv[:2] == ["docker", "run"]:
+        argv[2:2] = ["-e", "SYMPHONY_SYNTHETIC_DIAGNOSTICS=1"]
+        kwargs["stderr"] = sys.stderr
     return real_run(argv, **kwargs)
 
 
@@ -62,10 +66,19 @@ class SyntheticModel:
         pass
 
 
-with patch.object(worker.http.client, "HTTPSConnection", SyntheticModel), patch.object(worker.subprocess, "run", docker):
-    assert worker.serve({"preflight": PROFILE}, pin, "synthetic-model-only") == {"ready": PROFILE}
-    files = worker.serve({"profile": PROFILE, "readme":"## Instalation"}, pin, "synthetic-model-only")
-api = FakeGitHub()
-assert publish(api, "example/docs", "R1", "main", ["symphony-approved"], 1, issue_revision(api.issue),
-               api.base, files, lambda: True) == 2
-assert calls and api.pulls[0]["draft"]
+if len(sys.argv) == 3 and sys.argv[2] == "--socket":
+    with patch.object(worker.http.client, "HTTPSConnection", SyntheticModel), patch.object(worker.subprocess, "run", docker):
+        runpy.run_path(worker.__file__, run_name="__main__")
+else:
+    import docs_service
+    import socket
+    def call(payload):
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as s:
+            s.connect(docs_service.SOCKET)
+            return docs_service.request(s, payload)
+    assert call({"preflight": PROFILE}) == {"ready": PROFILE}
+    files = call({"profile": PROFILE, "readme":"## Instalation"})
+    api = FakeGitHub()
+    assert publish(api, "example/docs", "R1", "main", ["symphony-approved"], 1, issue_revision(api.issue),
+                   api.base, files, lambda: True) == 2
+    assert api.pulls[0]["draft"]
