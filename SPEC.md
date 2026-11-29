@@ -844,7 +844,12 @@ The cleanup/purge requirements below apply only when the policy permits removal.
 
 The same deferred cleanup lifecycle applies to retained issues that no longer match
 current active states, labels or milestone specifications. Recheck current eligibility
-before removal and preserve unknown, linked or dirty workspaces. See
+before removal and preserve unknown or dirty workspaces, linked workspace roots and
+unverified links. On Unix, Git may remove a clean registered worktree containing
+only unchanged, Git-tracked symbolic links when no removal hook is configured.
+Verify each link's literal text against its stage-zero Git blob. Use non-forced Git
+removal, keep the branch, and never traverse a link, hash a target or recursively
+delete such a checkout. Report intentional preservation with its reason. See
 `docs/workspace-cleanup.md` for bounded Windows retries and process ownership rules.
 
 Once the tracker confirms a configured terminal state (`Closed` by default), cleanup must remove

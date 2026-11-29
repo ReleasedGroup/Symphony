@@ -9,6 +9,77 @@ namespace Symphony.Integration.Tests;
 public sealed class WorkspaceManagerTests
 {
     [Theory]
+    [InlineData("clean")]
+    [InlineData("dirty")]
+    [InlineData("ignored-link")]
+    [InlineData("modified-link")]
+    [InlineData("hook")]
+    [Trait("Spec", "17.3")]
+    public async Task Cleanup_ShouldHandleRepositorySymlinksWithoutFollowingTargets(string scenario)
+    {
+        if (OperatingSystem.IsWindows()) return;
+        var root = Directory.CreateTempSubdirectory("symphony-link-cleanup-").FullName;
+        var outside = Directory.CreateTempSubdirectory("symphony-link-target-").FullName;
+        try
+        {
+            var repo = Path.Combine(root, "repo");
+            var trees = Directory.CreateDirectory(Path.Combine(root, "trees")).FullName;
+            var workspace = Path.Combine(trees, "1");
+            var sentinel = Path.Combine(outside, "keep.txt");
+            await File.WriteAllTextAsync(sentinel, "keep");
+            await RunGitAsync(root, ["init", repo]);
+            await RunGitAsync(repo, ["config", "user.name", "Symphony tests"]);
+            await RunGitAsync(repo, ["config", "user.email", "tests@example.com"]);
+            var toolPath = Path.Combine("codex", "tmp", "path", "codex-arg0", "codex-linux-sandbox");
+            Directory.CreateDirectory(Path.Combine(repo, Path.GetDirectoryName(toolPath)!));
+            File.CreateSymbolicLink(Path.Combine(repo, toolPath), sentinel);
+            Directory.CreateSymbolicLink(Path.Combine(repo, "tracked-dir"), outside);
+            File.CreateSymbolicLink(Path.Combine(repo, "dangling"), Path.Combine(outside, "absent"));
+            await File.WriteAllTextAsync(Path.Combine(repo, ".gitignore"), "/scratch-link\n");
+            await RunGitAsync(repo, ["add", "."]);
+            await RunGitAsync(repo, ["commit", "-m", "Track tool links"]);
+            await RunGitAsync(repo, ["worktree", "add", "-b", "symphony/1", workspace]);
+            if (scenario == "dirty")
+                await File.WriteAllTextAsync(Path.Combine(workspace, "unpublished.txt"), "local work");
+            if (scenario == "ignored-link")
+                Directory.CreateSymbolicLink(Path.Combine(workspace, "scratch-link"), outside);
+            if (scenario == "modified-link")
+            {
+                await RunGitAsync(workspace, ["update-index", "--assume-unchanged", toolPath]);
+                File.Delete(Path.Combine(workspace, toolPath));
+                File.CreateSymbolicLink(Path.Combine(workspace, toolPath), outside);
+            }
+
+            var hooks = new RecordingWorkspaceHookRunner();
+            var manager = new GitWorktreeWorkspaceManager(hooks, NullLogger<GitWorktreeWorkspaceManager>.Instance);
+            var result = await manager.CleanupIssueWorkspaceAsync(new WorkspaceCleanupRequest(
+                "#1", root, repo, trees, scenario == "hook" ? "echo cleanup" : null, 1000));
+            Assert.Equal(scenario == "clean", result.RemovedNow);
+            Assert.Equal(scenario == "clean", result.PreservedReason is null);
+            Assert.Equal(scenario != "clean", Directory.Exists(workspace));
+            Assert.Equal("keep", await File.ReadAllTextAsync(sentinel));
+            Assert.Empty(hooks.Requests);
+            Assert.False(File.Exists(workspace + ".symphony-cleanup"));
+            Assert.Equal(0, (await RunGitAsync(repo, ["show-ref", "--verify", "refs/heads/symphony/1"])).ExitCode);
+            if (scenario == "dirty")
+            {
+                Assert.Contains("uncommitted", result.PreservedReason);
+                Assert.Equal("local work", await File.ReadAllTextAsync(Path.Combine(workspace, "unpublished.txt")));
+                File.Delete(Path.Combine(workspace, "unpublished.txt"));
+                var next = await manager.CleanupIssueWorkspaceAsync(new WorkspaceCleanupRequest(
+                    "#1", root, repo, trees, null, 1000));
+                Assert.True(next.RemovedNow);
+                Assert.Equal("keep", await File.ReadAllTextAsync(sentinel));
+            }
+        }
+        finally
+        {
+            TryDeleteDirectory(root);
+            TryDeleteDirectory(outside);
+        }
+    }
+
+    [Theory]
     [InlineData(true)]
     [InlineData(false)]
     [Trait("Spec", "17.3")]

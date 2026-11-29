@@ -157,16 +157,9 @@ public sealed class GitWorktreeWorkspaceManager(
             return new WorkspaceCleanupResult(worktreePath, Existed: false, RemovedNow: false);
         }
 
-        ValidateRemovalTree(worktreePath);
-        if (!File.Exists(Path.Combine(worktreePath, ".git")) && !File.Exists(worktreePath + ".symphony-cleanup"))
-        {
-            logger.LogWarning("workspace_cleanup_preserved: ownership unknown for {WorkspacePath}.", worktreePath);
-            return new WorkspaceCleanupResult(worktreePath, Existed: true, RemovedNow: false);
-        }
-
         var sharedCloneLock = GetSharedCloneLock(sharedClonePath);
         await sharedCloneLock.WaitAsync(cancellationToken);
-        bool removedNow;
+        WorkspaceCleanupResult result;
         try
         {
             using var mutationLock = await AcquireSharedCloneMutationLockAsync(
@@ -174,12 +167,13 @@ public sealed class GitWorktreeWorkspaceManager(
                 sharedClonePath,
                 cancellationToken);
 
-            if (!await VerifyRemovalOwnershipAsync(sharedClonePath, worktreePath, cancellationToken))
-            {
-                return new WorkspaceCleanupResult(worktreePath, Existed: true, RemovedNow: false);
-            }
             if (!string.IsNullOrWhiteSpace(request.BeforeRemoveHook))
             {
+                var inspection = await InspectRemovalAsync(sharedClonePath, worktreePath, cancellationToken);
+                if (inspection.PreservedReason is { } reason)
+                    return Preserve(worktreePath, reason);
+                if (inspection.GitOnly)
+                    return Preserve(worktreePath, "The before_remove hook would run in a checkout containing symbolic links.");
                 try
                 {
                     await workspaceHookRunner.RunHookAsync(
@@ -204,21 +198,21 @@ public sealed class GitWorktreeWorkspaceManager(
                 }
             }
 
-            removedNow = await RemoveWorktreePathAsync(sharedClonePath, worktreePath, cancellationToken);
+            result = await RemoveWorktreePathAsync(sharedClonePath, worktreePath, cancellationToken);
         }
         finally
         {
             sharedCloneLock.Release();
         }
 
-        if (removedNow)
+        if (result.RemovedNow)
         {
             logger.LogInformation(
                 "Removed workspace {WorkspacePath} for issue {IssueIdentifier}.",
                 worktreePath,
                 request.IssueIdentifier);
         }
-        else
+        else if (result.PreservedReason is null)
         {
             logger.LogWarning(
                 "Workspace cleanup did not remove path {WorkspacePath} for issue {IssueIdentifier}.",
@@ -226,10 +220,7 @@ public sealed class GitWorktreeWorkspaceManager(
                 request.IssueIdentifier);
         }
 
-        return new WorkspaceCleanupResult(
-            WorkspacePath: worktreePath,
-            Existed: true,
-            RemovedNow: removedNow);
+        return result;
     }
 
     private async Task EnsureSharedCloneAsync(
@@ -354,13 +345,33 @@ public sealed class GitWorktreeWorkspaceManager(
         return result.ExitCode == 0;
     }
 
-    private async Task<bool> RemoveWorktreePathAsync(
+    private static WorkspaceCleanupResult Preserve(string path, string reason) =>
+        new(path, Existed: true, RemovedNow: false) { PreservedReason = reason };
+
+    private sealed record RemovalInspection(string? PreservedReason = null, bool GitOnly = false);
+
+    private async Task<WorkspaceCleanupResult> RemoveWorktreePathAsync(
         string sharedClonePath,
         string worktreePath,
         CancellationToken cancellationToken)
     {
-        if (!await VerifyRemovalOwnershipAsync(sharedClonePath, worktreePath, cancellationToken)) return false;
+        var inspection = await InspectRemovalAsync(sharedClonePath, worktreePath, cancellationToken);
+        if (inspection.PreservedReason is { } reason)
+            return Preserve(worktreePath, reason);
         var marker = worktreePath + ".symphony-cleanup";
+        if (inspection.GitOnly)
+        {
+            // Git unlinks tracked symlinks as directory entries. Filesystem hashing,
+            // recursive removal and force would discard the protections on this path.
+            var removal = await RunGitAsync(sharedClonePath, ["worktree", "remove", "--", worktreePath],
+                cancellationToken, throwOnNonZeroExitCode: false);
+            if (removal.ExitCode != 0)
+                logger.LogWarning("Git declined removal of linked worktree {WorkspacePath}. ExitCode={ExitCode}",
+                    worktreePath, removal.ExitCode);
+            var removed = !Directory.Exists(worktreePath);
+            if (removed) File.Delete(marker);
+            return new WorkspaceCleanupResult(worktreePath, Existed: true, RemovedNow: removed);
+        }
         // Record contents, not just a path: a later retry must not erase new user work
         // added after a partial deletion removed Git's own dirty-work protection.
         if (File.Exists(Path.Combine(worktreePath, ".git")))
@@ -371,11 +382,11 @@ public sealed class GitWorktreeWorkspaceManager(
         for (var attempt = 0; attempt < 4; attempt++)
         {
             cancellationToken.ThrowIfCancellationRequested();
-            ValidateRemovalTree(worktreePath);
+            ValidateRemovalTree(worktreePath, cancellationToken);
             if (await TryRemoveWorktreePathAsync(sharedClonePath, worktreePath, cancellationToken))
             {
                 File.Delete(marker);
-                return true;
+                return new WorkspaceCleanupResult(worktreePath, Existed: true, RemovedNow: true);
             }
             if (attempt < 3)
             {
@@ -383,16 +394,16 @@ public sealed class GitWorktreeWorkspaceManager(
                 await Task.Delay(200 * (1 << attempt), cancellationToken);
             }
         }
-        return false;
+        return new WorkspaceCleanupResult(worktreePath, Existed: true, RemovedNow: false);
     }
 
-    private async Task<bool> VerifyRemovalOwnershipAsync(string sharedClonePath, string worktreePath, CancellationToken cancellationToken)
+    private async Task<RemovalInspection> InspectRemovalAsync(string sharedClonePath, string worktreePath, CancellationToken cancellationToken)
     {
-        // Refuse linked descendants before invoking Git or recursive filesystem operations.
-        ValidateRemovalTree(worktreePath);
+        WorkspacePathSafety.EnsureNoReparsePoints(worktreePath);
         var marker = worktreePath + ".symphony-cleanup";
         WorkspacePathSafety.EnsureNoReparsePoints(marker);
         var gitFile = Path.Combine(worktreePath, ".git");
+        WorkspacePathSafety.EnsureNoReparsePoints(gitFile);
         if (File.Exists(gitFile))
         {
             var gitReference = (await File.ReadAllTextAsync(gitFile, cancellationToken)).Trim();
@@ -400,7 +411,9 @@ public sealed class GitWorktreeWorkspaceManager(
                 throw new InvalidOperationException("Workspace does not have a Git worktree reference.");
             var gitPath = Path.GetFullPath(gitReference[8..], worktreePath);
             WorkspacePathSafety.EnsurePathIsWithinRoot(Path.Combine(sharedClonePath, ".git", "worktrees"), gitPath);
-            var registeredGitFile = (await File.ReadAllTextAsync(Path.Combine(gitPath, "gitdir"), cancellationToken)).Trim();
+            var backpointer = Path.Combine(gitPath, "gitdir");
+            WorkspacePathSafety.EnsureNoReparsePoints(backpointer);
+            var registeredGitFile = (await File.ReadAllTextAsync(backpointer, cancellationToken)).Trim();
             var comparison = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
             if (!Path.GetFullPath(registeredGitFile, gitPath).Equals(gitFile, comparison))
                 throw new InvalidOperationException("Workspace reference belongs to a different registered worktree.");
@@ -411,15 +424,20 @@ public sealed class GitWorktreeWorkspaceManager(
                 cancellationToken, throwOnNonZeroExitCode: false);
             if (branch.ExitCode != 0 || !branch.Stdout.Trim().StartsWith("refs/heads/", StringComparison.Ordinal))
             {
-                logger.LogWarning("workspace_cleanup_preserved: detached or unreadable HEAD at {WorkspacePath}.", worktreePath);
-                return false;
+                return new RemovalInspection("Detached or unreadable Git HEAD.");
             }
-            if (status.ExitCode != 0 || !string.IsNullOrWhiteSpace(status.Stdout))
-            {
-                logger.LogWarning("workspace_cleanup_preserved: uncommitted files or unreadable Git status at {WorkspacePath}.", worktreePath);
-                return false;
-            }
+            if (status.ExitCode != 0)
+                return new RemovalInspection("Git could not verify the checkout status.");
+            if (!string.IsNullOrWhiteSpace(status.Stdout))
+                return new RemovalInspection("The checkout contains uncommitted files.");
 
+            var links = EnumerateRemovalLinks(worktreePath, cancellationToken).ToArray();
+            if (links.Length > 0)
+            {
+                if (!OperatingSystem.IsWindows() && await AreUnchangedGitLinksAsync(worktreePath, links, cancellationToken))
+                    return new RemovalInspection(GitOnly: true);
+                return new RemovalInspection("The checkout contains an unverified symbolic link or junction.");
+            }
         }
         else
         {
@@ -431,21 +449,51 @@ public sealed class GitWorktreeWorkspaceManager(
             }
             if (manifest?.WorkspacePath != worktreePath || manifest.Files is null)
             {
-                logger.LogWarning("workspace_cleanup_preserved: ownership unknown for {WorkspacePath}.", worktreePath);
-                return false;
+                return new RemovalInspection("Workspace ownership could not be verified.");
             }
+            if (EnumerateRemovalLinks(worktreePath, cancellationToken).Any())
+                return new RemovalInspection("The partial checkout contains a symbolic link or junction.");
             var remaining = await ReadFileHashesAsync(worktreePath, cancellationToken);
             if (remaining.Any(file => !manifest.Files.TryGetValue(file.Key, out var hash) || hash != file.Value))
             {
-                logger.LogWarning("workspace_cleanup_preserved: partial workspace contents changed at {WorkspacePath}.", worktreePath);
-                return false;
+                return new RemovalInspection("The partial checkout contains new or changed files.");
             }
         }
 
-        return true;
+        return new RemovalInspection();
     }
 
     private sealed record CleanupManifest(string WorkspacePath, Dictionary<string, string> Files);
+
+    private async Task<bool> AreUnchangedGitLinksAsync(
+        string worktreePath, IReadOnlyList<FileSystemInfo> links, CancellationToken cancellationToken)
+    {
+        var index = await RunGitAsync(worktreePath, ["ls-files", "-v", "--stage", "-z"],
+            cancellationToken, throwOnNonZeroExitCode: false);
+        if (index.ExitCode != 0) return false;
+        var indexedLinks = new Dictionary<string, string>(StringComparer.Ordinal);
+        foreach (var entry in index.Stdout.Split('\0', StringSplitOptions.RemoveEmptyEntries))
+        {
+            var separator = entry.IndexOf('\t');
+            if (separator > 0 && entry[..separator].Split(' ') is ["H", "120000", var objectId, "0"])
+                indexedLinks[entry[(separator + 1)..]] = objectId;
+        }
+        foreach (var link in links)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            if (!indexedLinks.TryGetValue(Path.GetRelativePath(worktreePath, link.FullName), out var objectId)
+                || link.LinkTarget is not { } target || objectId.Length is not (40 or 64))
+                return false;
+            // A mode-120000 Git blob stores the literal link text, including for a dangling link.
+            var bytes = Encoding.UTF8.GetBytes(target);
+            using var hash = IncrementalHash.CreateHash(objectId.Length == 40 ? HashAlgorithmName.SHA1 : HashAlgorithmName.SHA256);
+            hash.AppendData(Encoding.ASCII.GetBytes(FormattableString.Invariant($"blob {bytes.Length}\0")));
+            hash.AppendData(bytes);
+            if (!objectId.Equals(Convert.ToHexString(hash.GetHashAndReset()), StringComparison.OrdinalIgnoreCase))
+                return false;
+        }
+        return true;
+    }
 
     private static async Task<Dictionary<string, string>> ReadFileHashesAsync(string path, CancellationToken cancellationToken)
     {
@@ -504,7 +552,7 @@ public sealed class GitWorktreeWorkspaceManager(
 
         try
         {
-            ValidateRemovalTree(worktreePath);
+            ValidateRemovalTree(worktreePath, cancellationToken);
             foreach (var file in Directory.EnumerateFiles(worktreePath, "*", SearchOption.AllDirectories))
             {
                 var attributes = File.GetAttributes(file);
@@ -548,33 +596,15 @@ public sealed class GitWorktreeWorkspaceManager(
         }
 
         using var process = new Process { StartInfo = startInfo };
-        var stdout = new StringBuilder();
-        var stderr = new StringBuilder();
-
-        process.OutputDataReceived += (_, args) =>
-        {
-            if (args.Data is not null)
-            {
-                stdout.AppendLine(args.Data);
-            }
-        };
-
-        process.ErrorDataReceived += (_, args) =>
-        {
-            if (args.Data is not null)
-            {
-                stderr.AppendLine(args.Data);
-            }
-        };
-
         if (!process.Start())
         {
             throw new InvalidOperationException("Failed to start git process.");
         }
 
         await using var ownedProcess = new Symphony.Infrastructure.Processes.OwnedProcessLifetime(process);
-        process.BeginOutputReadLine();
-        process.BeginErrorReadLine();
+        // Index output is NUL-delimited and filenames can contain newlines.
+        var stdout = process.StandardOutput.ReadToEndAsync(cancellationToken);
+        var stderr = process.StandardError.ReadToEndAsync(cancellationToken);
         try
         {
             await process.WaitForExitAsync(cancellationToken);
@@ -589,7 +619,7 @@ public sealed class GitWorktreeWorkspaceManager(
             }
         }
 
-        var result = new GitResult(process.ExitCode, stdout.ToString(), stderr.ToString());
+        var result = new GitResult(process.ExitCode, await stdout, await stderr);
         if (throwOnNonZeroExitCode && result.ExitCode != 0)
         {
             throw new InvalidOperationException(
@@ -601,16 +631,25 @@ public sealed class GitWorktreeWorkspaceManager(
 
     private sealed record GitResult(int ExitCode, string Stdout, string Stderr);
 
-    private static void ValidateRemovalTree(string path)
+    private static IEnumerable<FileSystemInfo> EnumerateRemovalLinks(string path, CancellationToken cancellationToken)
     {
         WorkspacePathSafety.EnsureNoReparsePoints(path);
-        if (!Directory.Exists(path)) return;
+        if (!Directory.Exists(path)) yield break;
         foreach (var entry in new DirectoryInfo(path).EnumerateFileSystemInfos())
         {
+            cancellationToken.ThrowIfCancellationRequested();
             if ((entry.Attributes & FileAttributes.ReparsePoint) != 0)
-                throw new InvalidOperationException($"Refusing workspace cleanup through linked entry '{entry.FullName}'.");
-            if (entry is DirectoryInfo) ValidateRemovalTree(entry.FullName);
+                yield return entry;
+            else if (entry is DirectoryInfo)
+                foreach (var link in EnumerateRemovalLinks(entry.FullName, cancellationToken))
+                    yield return link;
         }
+    }
+
+    private static void ValidateRemovalTree(string path, CancellationToken cancellationToken)
+    {
+        if (EnumerateRemovalLinks(path, cancellationToken).FirstOrDefault() is { } link)
+            throw new InvalidOperationException($"Refusing workspace cleanup through linked entry '{link.FullName}'.");
     }
 
     private static void EnsureSeparatePaths(string sharedClonePath, string worktreesRoot)

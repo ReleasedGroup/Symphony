@@ -130,8 +130,16 @@ public sealed partial class OrchestrationTickService
                 currentWorkflow.Runtime.Hooks.TimeoutMs), cancellationToken);
             if (result.Existed && !result.RemovedNow)
             {
-                logger.LogWarning("terminal_issue_cleanup_deferred: workspace remains for {IssueId} {IssueIdentifier}.",
-                    issueId, identifier);
+                if (result.PreservedReason is { } reason)
+                {
+                    logger.LogInformation("workspace_cleanup_preserved for {IssueId} {IssueIdentifier}. Reason={Reason}",
+                        issueId, identifier, reason);
+                }
+                else
+                {
+                    logger.LogWarning("terminal_issue_cleanup_deferred: workspace remains for {IssueId} {IssueIdentifier}.",
+                        issueId, identifier);
+                }
                 return;
             }
         }
