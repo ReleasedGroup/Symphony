@@ -20,11 +20,9 @@ SCRIPT_TYPE = 'Microsoft.Resources/deploymentScripts'
 # Official upstream Linux/amd64 manifests, verified in their registries.
 CADDY_IMAGE = 'docker.io/library/caddy@sha256:fc9cbc100585871d18d4e451cca7021785c90a7006087427ae5ceb3e4efe6424'
 OAUTH_IMAGE = 'quay.io/oauth2-proxy/oauth2-proxy@sha256:01da265f8e371e6d3043b97829e171f3e4d53f9dc3817be15fb4fc29c92fe2a6'
-# Azure Dsv5 and Dasv5 sizes support x86-64, Gen2 Trusted Launch and Premium SSD.
-# The portal intersects this compatibility list with its deployment-context catalog.
-VM_SIZES = [f'Standard_D{cores}{suffix}_v5'
-            for suffix in ('as', 's') for cores in (2, 4, 8, 16, 32, 48, 64, 96)]
-RECOMMENDED_SIZES = ['Standard_D2as_v5', 'Standard_D2s_v5', 'Standard_D4s_v5']
+# Dasv6 requires Gen2, NVMe and accelerated networking.
+VM_SIZES = [f'Standard_D{cores}as_v6' for cores in (2, 4, 8, 16, 32, 48, 64, 96)]
+RECOMMENDED_SIZES = ['Standard_D2as_v6', 'Standard_D4as_v6']
 SECRET_INPUTS = {
     'githubSecret': ('githubToken', 'github-token', 'GitHub fine-grained token'),
     'codexSecret': ('codexApiKey', 'codex-api-key', 'OpenAI project API key'),
@@ -167,7 +165,7 @@ def resources():
     yield res(vnet_type, NETWORK, v('vnet'), dict(addressSpace=dict(addressPrefixes=['10.62.0.0/24']),
               subnets=[dict(name='app', properties=dict(addressPrefix='10.62.0.0/26'))]))
     yield res(nic_type, NETWORK, v('nic'), dict(
-        networkSecurityGroup=dict(id=expr(nsg)), ipConfigurations=[dict(name='app', properties=dict(
+        enableAcceleratedNetworking=True, networkSecurityGroup=dict(id=expr(nsg)), ipConfigurations=[dict(name='app', properties=dict(
             privateIPAllocationMethod='Dynamic', publicIPAddress=dict(id=expr(ip)), subnet=dict(
                 id=expr(f"resourceId('{vnet_type}/subnets', {v('vnet')}, 'app')"))))]), (nsg, ip, net))
     yield res(vm_type, COMPUTE, v('vm'), dict(
@@ -176,6 +174,7 @@ def resources():
             linuxConfiguration=dict(disablePasswordAuthentication=True,
                 ssh=dict(publicKeys=[dict(path='/home/symphonyops/.ssh/authorized_keys', keyData=key_data)]))),
         storageProfile=dict(
+            diskControllerType='NVMe',
             imageReference=dict(publisher='Canonical', offer='ubuntu-24_04-lts', sku='server', version='latest'),
             osDisk=dict(createOption='FromImage', diskSizeGB=128, deleteOption='Detach',
                         managedDisk=dict(storageAccountType='Premium_LRS'))),

@@ -63,14 +63,19 @@ class MarketplacePackageTest(unittest.TestCase):
         param = template['parameters']['vmSize']
         self.assertEqual(selector['type'], 'Microsoft.Compute.SizeSelector')
         self.assertEqual(selector['osPlatform'], 'Linux')
-        self.assertEqual(selector['recommendedSizes'][0], 'Standard_D2as_v5')
+        self.assertEqual(selector['recommendedSizes'][0], 'Standard_D2as_v6')
         self.assertEqual(param['defaultValue'], selector['recommendedSizes'][0])
         self.assertEqual(param['allowedValues'], selector['constraints']['allowedSizes'])
-        self.assertIn('Standard_D8s_v5', param['allowedValues'])
+        self.assertEqual(param['allowedValues'], [f'Standard_D{n}as_v6' for n in (2, 4, 8, 16, 32, 48, 64, 96)])
+        self.assertNotIn('Standard_D2as_v5', param['allowedValues'])
         self.assertNotIn('Standard_D2ps_v5', param['allowedValues'])
         self.assertEqual(wizard['outputs']['vmSize'], "[steps('hosting').vmSize]")
         vm = next(r for r in template['resources'] if r['type'] == 'Microsoft.Compute/virtualMachines')
         self.assertEqual(vm['properties']['hardwareProfile']['vmSize'], "[parameters('vmSize')]")
+
+        self.assertEqual(vm['properties']['storageProfile']['diskControllerType'], 'NVMe')
+        nic = next(r for r in template['resources'] if r['type'] == 'Microsoft.Network/networkInterfaces')
+        self.assertTrue(nic['properties']['enableAcceleratedNetworking'])
 
     def test_inbound_network_and_persistence_contract(self):
         resources = self.template['resources']
