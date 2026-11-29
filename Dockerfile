@@ -26,7 +26,8 @@ COPY --from=build /app/publish ./
 COPY --from=build /app/docs-worker /opt/symphony-docs-worker/
 COPY deploy/container/entrypoint.sh /entrypoint.sh
 COPY deploy/container/marketplace-storage.sh deploy/container/check-codex-worktree.sh /opt/symphony/
-RUN chmod +x /entrypoint.sh /opt/symphony/*.sh
+RUN chmod 0555 /entrypoint.sh /opt/symphony/*.sh \
+    && chmod -R a+rX /app /opt/symphony-docs-worker
 
 ENV ASPNETCORE_URLS=http://0.0.0.0:8080
 ENV DOTNET_EnableDiagnostics=0
