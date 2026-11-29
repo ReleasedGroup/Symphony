@@ -100,3 +100,9 @@ Deployment outputs:
 The wizard checks the DNS label in the selected subscription and region before review. A failed check requires a retry. This check does not reserve the label. Azure makes the final allocation when creating the public IP, including for direct ARM deployments.
 
 Copy the literal Tracking ID from Partner Center → Symphony → Plan overview → Community → Technical configuration. Set the non-secret repository Actions variable `MARKETPLACE_TRACKING_ID` to that exact value before release. The functional lease-slot deployment requires a separate empty attribution deployment. Local fixture packages are for tests only.
+
+### Optional preview for the README installation heading
+
+Supply the Key Vault HTTPS secret URI for a separate fine-grained GitHub PAT restricted to the one configured repository. The publisher needs issue read, contents write and pull-request write access. The host identity needs read access to this individual secret. Enter only the reference in the installer. The publisher and model service receive different systemd credentials. The worker receives neither credential. The model relay accepts only Responses requests and forwards them to api.openai.com.
+
+The timer is disabled on install. To opt in on the VM, record the repository's immutable GitHub node ID in a root-owned, mode 0644 file at /etc/symphony-docs-approved-repository and enable symphony-docs.timer. Remove that file and stop and disable the timer to revoke approval. An open issue must contain exactly docs-install-heading-v1 as its body and carry symphony-approved plus every configured label. This preview can propose only the specific README.md installation heading correction in a draft PR.

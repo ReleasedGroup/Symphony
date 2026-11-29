@@ -39,6 +39,7 @@ SPECS = {
     'codexSecret': ('Codex API key secret URL', 'HTTPS Key Vault secret URI. Enter the reference, not the key.', None, None, 'identity'),
     'oidcSecret': ('Entra client secret URL', 'HTTPS Key Vault secret URI. Enter the reference, not the secret.', None, None, 'identity'),
     'leaseSecret': ('Managed lease signing secret URL', 'Existing controller signing key, minimum 32 characters. Enter its Key Vault URI only.', None, None, 'identity'),
+    'publisherSecret': ('Optional draft publisher PAT secret URL', 'Existing Key Vault reference for a separate, single-repository draft publisher PAT. Leave blank to disable the profile.', '', None, 'identity'),
     'githubOwner': ('GitHub owner', 'GitHub organisation or account name.', None, r'^[A-Za-z0-9][A-Za-z0-9-]{0,38}$', 'workflow'),
     'githubRepo': ('GitHub repository', 'Repository name, without owner or URL. Deploy a separate instance per repository.', None, r'^[A-Za-z0-9_][A-Za-z0-9_.-]{0,99}$', 'workflow'),
     'baseBranch': ('Base branch', 'The existing branch from which Symphony creates worktrees.', 'main', r'^[A-Za-z0-9][A-Za-z0-9/_.-]{0,127}$', 'workflow'),
@@ -203,7 +204,7 @@ def resources():
                              f"if({supplied_lease}, {config['leaseSecret']}, {p('leaseSecret')}))")
     kv = ', '.join(f"'{key}', {value}" for key,value in config.items())
     prefix = base64.b64encode(b"#!/bin/bash\nexport SYMPHONY_CONFIG_B64='").decode()
-    profile_files = ("docs_intake.py", "docs_draft_broker.py", "docs_service.py")
+    profile_files = ("docs_intake.py", "docs_draft_broker.py", "docs_service.py", "docs_isolation.py")
     payload = {name: base64.b64encode((ROOT / name).read_bytes()).decode() for name in profile_files}
     encoded_profile = base64.b64encode(json.dumps(payload, sort_keys=True).encode())
     suffix = base64.b64encode(b"'\nexport SYMPHONY_DOCS_PROFILE_B64='" + encoded_profile + b"'\n").decode()
@@ -319,6 +320,9 @@ def ui(symphony_image=None):
         pattern = pattern or (IMAGE if key.endswith('Image') else SECRET)
         text = dict(name=key,type='Microsoft.Common.TextBox',label=label,toolTip=tip,
                     constraints=dict(required=True,regex=pattern,validationMessage=f'Enter a valid {label.lower()}.'))
+        if key == 'publisherSecret':
+            text['constraints']['required'] = False
+            text['constraints']['regex'] = '^$|' + SECRET
         if key == 'dnsLabel':
             availability = "steps('hosting').dnsAvailability.available"
             path = ("concat(subscription().id, '/providers/Microsoft.Network/locations/', location(), "

@@ -1,5 +1,7 @@
 name: Isolated README heading fixture
 on:
+  push:
+    branches: [docs-draft-broker]
   pull_request:
     paths:
       - 'deploy/azure-marketplace/DocsHeadingWorker/**'
@@ -34,3 +36,7 @@ jobs:
             -v "$RUNNER_TEMP/worker:/worker:ro" -v "$PWD/tests/docs-heading-fixture/codex:/usr/bin/codex:ro" -v "$PWD/tests/docs-heading-fixture/codex:/usr/local/bin/codex:ro" -e SYMPHONY_SYNTHETIC_DIAGNOSTICS=1 \
             --entrypoint /bin/bash "$image" -ec 'test "$(id -u)" != 0; printf "## Instalation" > /work/README.md; exec dotnet /worker/DocsHeadingWorker.dll docs-install-heading-v1' > "$RUNNER_TEMP/heading-result.json"
           PYTHONPATH="$RUNNER_TEMP/profile:deploy/azure-marketplace" python3 tests/docs-heading-fixture/verify.py "$RUNNER_TEMP/profile/selected.json" < "$RUNNER_TEMP/heading-result.json"
+      - name: Exercise packaged worker with synthetic upstream and actual Codex CLI
+        run: |
+          docker build -t docs-heading-ci .
+          PYTHONPATH="$RUNNER_TEMP/profile:deploy/azure-marketplace" python3 tests/docs-heading-fixture/installed_worker.py "$(docker image inspect docs-heading-ci --format '{{.Id}}')"

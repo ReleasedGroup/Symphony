@@ -31,6 +31,9 @@ jq -e '
   (.stallSeconds|interval(30;3600)) and (.stallSeconds <= .turnSeconds) and
   (.maxAgents|interval(1;5)) and
   ([.symphonyImage,.caddyImage,.oauthImage]|all(.[];image)) and
+  ((.publisherSecret // "") == "" or ((.publisherSecret|secret) and
+     ([.publisherSecret,.githubSecret,.codexSecret,.oidcSecret,.leaseSecret]|
+      map(ascii_downcase | split("/")[0:5] | join("/"))|unique|length)==5)) and
   ([.githubSecret,.codexSecret,.oidcSecret,.leaseSecret]|all(.[];secret) and (unique|length)==4)
 ' <<<"$config" >/dev/null 2>/dev/null
 # GitHub branch checks beyond the UI regex. Reject ambiguous revisions and traversal.
@@ -40,7 +43,7 @@ git check-ref-format --branch "$branch" >/dev/null
 if [[ ${1:-} == --validate-only ]]; then exit 0; fi
 stage='install inactive documentation profile'
 install -d -m 0755 /usr/local/lib/symphony-docs
-for component in docs_intake.py docs_draft_broker.py docs_service.py; do
+for component in docs_intake.py docs_draft_broker.py docs_service.py docs_isolation.py; do
   printf '%s' "${SYMPHONY_DOCS_PROFILE_B64:?}" | base64 -d | jq -er --arg name "$component" '.[$name]' |
     base64 -d > "/usr/local/lib/symphony-docs/$component.new"
   chmod 0644 "/usr/local/lib/symphony-docs/$component.new"
@@ -220,6 +223,13 @@ esac
 EOF
 chmod 0755 "$state/git-askpass"
 codex=$(secret .codexSecret)
+if [[ -n $(jq -r '.publisherSecret // empty' config.json) ]]; then
+  install -d -m 0700 /run/symphony-docs-publisher /run/symphony-docs-model
+  secret .publisherSecret > /run/symphony-docs-publisher/token.new
+  mv /run/symphony-docs-publisher/token.new /run/symphony-docs-publisher/token
+  printf '%s' "$codex" > /run/symphony-docs-model/key.new
+  mv /run/symphony-docs-model/key.new /run/symphony-docs-model/key
+fi
 unset token
 cat > "$tmp/engine.env" <<EOF
 GITHUB_TOKEN=$gh
@@ -364,16 +374,42 @@ ExecStop=-/usr/bin/docker stop -t 300 symphony-mp-engine
 [Install]
 WantedBy=multi-user.target
 UNIT
+getent passwd symphony-docs >/dev/null || useradd --system --no-create-home --shell /usr/sbin/nologin symphony-docs
+cat > /etc/systemd/system/symphony-docs-isolation.socket <<'DOCS_UNIT'
+[Unit]
+Description=Private worker socket for the README correction
+[Socket]
+ListenStream=/run/symphony-docs-isolation/worker.sock
+SocketUser=symphony-docs
+SocketMode=0600
+Accept=yes
+MaxConnections=1
+RemoveOnStop=yes
+DOCS_UNIT
+cat > /etc/systemd/system/symphony-docs-isolation@.service <<'DOCS_UNIT'
+[Service]
+StandardInput=socket
+StandardOutput=socket
+StandardError=journal
+TimeoutStartSec=85
+UMask=0077
+NoNewPrivileges=yes
+LoadCredential=config:/etc/symphony-marketplace/config.json
+LoadCredential=model:/run/symphony-docs-model/key
+ExecStart=/usr/bin/python3 -I -B /usr/local/lib/symphony-docs/docs_isolation.py
+DOCS_UNIT
 cat > /etc/systemd/system/symphony-docs.service <<'DOCS_UNIT'
 [Unit]
 Description=Poll approved README heading corrections
+Requires=symphony-docs-isolation.socket
+After=symphony-docs-isolation.socket
 ConditionPathExists=/etc/symphony-docs-approved-repository
 Requisite=symphony-marketplace.service
 After=symphony-marketplace.service
 PartOf=symphony-docs.timer symphony-marketplace.service
 [Service]
 Type=oneshot
-DynamicUser=yes
+User=symphony-docs
 NoNewPrivileges=yes
 ProtectSystem=strict
 ProtectHome=yes
