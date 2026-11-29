@@ -144,6 +144,33 @@ public sealed partial class OrchestrationTickServiceTests
 
     [Fact]
     [Trait("Spec", "17.4")]
+    public async Task RetryDispatch_ShouldPersistRunningAfterAnotherScopeScheduledTheRetry()
+    {
+        var tracker = new FakeTrackerClient([BuildIssue("issue-1", "#1", "Open", null)]);
+        await using var harness = await TestHarness.CreateAsync(BuildWorkflowDefinition(1), tracker,
+            new FakeIssueExecutionCoordinator(FakeDispatchOutcome.LeaveRunning));
+        await harness.InsertRetryingRunAsync("issue-1", "#1", "Open", "instance-1");
+        var trackedRun = await harness.DbContext.Runs.SingleAsync();
+        trackedRun.Status = RunStatusNames.Running;
+        trackedRun.LastEventAtUtc = DateTimeOffset.UtcNow.AddHours(-1);
+        await harness.DbContext.SaveChangesAsync();
+        // The previous attempt finishes in its worker scope after the poll loaded the run.
+        await harness.DbContext.Runs.ExecuteUpdateAsync(update =>
+            update.SetProperty(run => run.Status, RunStatusNames.Retrying));
+
+        var beforeDispatch = DateTimeOffset.UtcNow;
+        await harness.Service.RunTickAsync(CancellationToken.None);
+        Assert.Single(harness.Coordinator.StartRequests);
+        var durable = await harness.DbContext.Runs.AsNoTracking().SingleAsync();
+        Assert.Equal(RunStatusNames.Running, durable.Status);
+        Assert.True(durable.LastEventAtUtc >= beforeDispatch);
+        var drain = await CreateManagedControl(harness.DbContext).DrainAsync(TimeSpan.Zero, CancellationToken.None);
+        Assert.Equal(1, drain.ActiveRuns);
+        Assert.False(drain.Quiescent);
+    }
+
+    [Fact]
+    [Trait("Spec", "17.4")]
     public async Task ManagedPause_ShouldSurviveRestartAndPreservePendingRetry()
     {
         var tracker = new FakeTrackerClient([BuildIssue("issue-1", "#1", "Open", null)]);

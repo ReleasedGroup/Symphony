@@ -168,6 +168,9 @@ public sealed partial class OrchestrationTickService
         }
         else
         {
+            // A worker can finish in another scope after this tick first tracked the run.
+            // Reload under the dispatch transaction before reusing it for the next attempt.
+            await dbContext.Entry(run).ReloadAsync(cancellationToken);
             run.OwnerInstanceId = instanceId;
             run.Status = RunStatusNames.Running;
             run.State = issue.State;
@@ -180,6 +183,11 @@ public sealed partial class OrchestrationTickService
             run.LastReportedOutputTokens = 0;
             run.LastReportedTotalTokens = 0;
         }
+
+        var dispatchMessage = $"Issue {issue.Identifier} dispatched with attempt {(attempt.HasValue ? attempt.Value.ToString() : "initial")}.";
+        run.LastEvent = "issue_dispatched";
+        run.LastMessage = dispatchMessage;
+        run.LastEventAtUtc = nowUtc;
 
         var runAttempt = new RunAttemptEntity
         {
@@ -208,7 +216,7 @@ public sealed partial class OrchestrationTickService
             RunAttemptId = runAttempt.Id,
             EventName = "issue_dispatched",
             Level = LogLevel.Information.ToString(),
-            Message = $"Issue {issue.Identifier} dispatched with attempt {(attempt.HasValue ? attempt.Value.ToString() : "initial")}.",
+            Message = dispatchMessage,
             OccurredAtUtc = nowUtc
         });
 
