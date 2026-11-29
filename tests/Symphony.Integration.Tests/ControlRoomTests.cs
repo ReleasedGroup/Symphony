@@ -117,22 +117,24 @@ public class ControlRoomTests
             await using var scope = app.Services.CreateAsyncScope();
             var db = scope.ServiceProvider.GetRequiredService<SymphonyDbContext>();
             await db.Database.MigrateAsync(ct);
-            async Task<long> Append(string level, string message)
+            async Task<long> Append(string level, string message, string issue = "EX-1")
             {
-                var entry = new EventLogEntity { Level = level, IssueIdentifier = "EX-1", EventName = "test_event",
+                var entry = new EventLogEntity { Level = level, IssueIdentifier = issue, EventName = "test_event",
                     Message = message, DataJson = "{\"private\":\"raw-protocol\"}", OccurredAtUtc = DateTimeOffset.UtcNow };
                 db.EventLog.Add(entry); await db.SaveChangesAsync(ct); return entry.Id;
             }
-            long before = await Append("Warning", "first"), after = await Append("Information", "ignored");
+            long before = await Append("Warning", "first");
+            await Append("Warning", "retry for a different issue", "EX-10");
+            long after = await Append("Information", "ignored");
             await app.StartAsync(ct);
             var addresses = app.Services.GetRequiredService<IServer>().Features.Get<IServerAddressesFeature>()!;
             using var client = new HttpClient { BaseAddress = new Uri(addresses.Addresses.Single()) };
             Assert.Equal(HttpStatusCode.Forbidden, (await client.GetAsync("/api/v1/logs/export", ct)).StatusCode);
             client.DefaultRequestHeaders.Add("X-Symphony-Options-Proof", proof);
-            using var snapshot = await client.GetFromJsonAsync<JsonDocument>("/api/v1/logs?level=Warning", ct);
+            using var snapshot = await client.GetFromJsonAsync<JsonDocument>("/api/v1/logs?level=Warning&issue=EX-1", ct);
             Assert.Equal(after, snapshot!.RootElement.GetProperty("cursor").GetInt64());
             Assert.Single(snapshot.RootElement.GetProperty("entries").EnumerateArray());
-            using var request = new HttpRequestMessage(HttpMethod.Get, "/api/v1/logs/stream?after=0&level=warning");
+            using var request = new HttpRequestMessage(HttpMethod.Get, "/api/v1/logs/stream?after=0&level=warning&issue=EX-1");
             request.Headers.Add("Last-Event-ID", before.ToString());
             using var response = await client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, ct);
             Assert.Equal("text/event-stream", response.Content.Headers.ContentType?.MediaType);
@@ -144,18 +146,20 @@ public class ControlRoomTests
                 {
                     line = await reader.ReadLineAsync(ct);
                     Assert.NotEqual($"id: {before}", line);
+                    Assert.DoesNotContain("different issue", line ?? "");
                 } while (line is not null && line != $"id: {id}");
                 Assert.Equal($"id: {id}", line);
                 var data = await reader.ReadLineAsync(ct);
                 Assert.Contains("retry", data); Assert.DoesNotContain("secret123", data);
             }
             response.Dispose();
-            using var export = await client.GetAsync("/api/v1/logs/export?q=retry&level=Warning", ct);
+            using var export = await client.GetAsync("/api/v1/logs/export?q=retry&level=Warning&issue=EX-1", ct);
             Assert.EndsWith(".ndjson", export.Content.Headers.ContentDisposition?.FileName?.Trim('"'));
             var lines = (await export.Content.ReadAsStringAsync(ct)).Split('\n', StringSplitOptions.RemoveEmptyEntries);
             Assert.Single(lines); Assert.DoesNotContain("raw-protocol", lines[0]); Assert.DoesNotContain("secret123", lines[0]);
             using var saved = JsonDocument.Parse(lines[0]); Assert.Equal(id, saved.RootElement.GetProperty("id").GetInt64());
             Assert.Equal(HttpStatusCode.BadRequest, (await client.GetAsync("/api/v1/logs/stream?after=-5", ct)).StatusCode);
+            Assert.Equal(HttpStatusCode.BadRequest, (await client.GetAsync("/api/v1/logs?issue=" + new string('x', 201), ct)).StatusCode);
             Assert.Equal("", await client.GetStringAsync("/api/v1/logs/export?q=no-such-message", ct));
             await app.StopAsync(ct);
         }

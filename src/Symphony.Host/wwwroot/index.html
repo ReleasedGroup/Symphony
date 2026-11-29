@@ -24,10 +24,15 @@
       <div class="rail-foot"><i class="icon i-server-2" aria-hidden="true"></i><div>Connected instance<strong id="rail-instance">Loading…</strong></div></div>
     </aside>
     <div class="workspace">
-      <header class="topbar"><div class="breadcrumbs"><i class="icon i-git-branch" aria-hidden="true"></i><span id="repository">Repository</span><span class="slash">/</span><span>Control room</span></div><span class="badge" id="health"><span class="dot"></span>Connecting</span></header>
+      <header class="topbar"><div class="breadcrumbs"><i class="icon i-git-branch" aria-hidden="true"></i><span id="repository">Repository</span><span class="slash">/</span><span>Control room</span></div>
+        <div class="topbar-actions"><span class="badge" id="health"><span class="dot"></span>Connecting</span>
+          <button class="button drawer-toggle" id="log-drawer-toggle" aria-expanded="false" aria-controls="log-drawer"><i class="icon i-terminal-2" aria-hidden="true"></i> Log drawer</button></div></header>
       <main id="main" tabindex="-1">
-        <div class="page-heading"><div><h1 id="page-title">Overview</h1><p id="page-subtitle">Current workload and agent activity.</p></div><div id="page-actions"></div></div>
+        <div class="page-heading"><div><h1 id="page-title">Overview</h1><p id="page-subtitle">Current workload and agent activity.</p></div>
+          <div id="page-actions"><label class="toggle"><input type="checkbox" role="switch" id="auto-refresh" checked><span aria-hidden="true"></span>Auto refresh</label>
+            <button class="button" id="refresh"><i class="icon i-refresh" aria-hidden="true"></i><span>Refresh</span></button></div></div>
         <div id="dashboard-alert" role="alert"></div>
+        <p id="dashboard-loading" class="loading" role="status" hidden>Loading instance data…</p>
         <div id="view-overview" data-view="overview">
           <section id="metric-grid" class="metrics" aria-label="Workload metrics"></section>
           <div class="overview-grid">
@@ -39,12 +44,38 @@
         </div>
         <div id="view-issues" class="issue-grid" data-view="issues" hidden>
           <div class="stack"><section id="tracked-issues" class="panel"></section><section id="issue-distribution" class="panel"></section></div>
-          <section id="issue-detail" class="panel"></section>
+          <div class="issue-detail-pane"><a class="text-link issue-back" href="#issues">← Back to issues</a><section id="issue-detail" class="panel" tabindex="-1" aria-label="Issue details"></section></div>
         </div>
-        <div id="view-logs" data-view="logs" hidden></div>
+        <div id="view-logs" data-view="logs" hidden>
+          <section id="log-panel" class="panel log-panel" aria-label="Log viewer">
+            <div class="log-toolbar">
+              <label class="search"><i class="icon i-search" aria-hidden="true"></i><span class="sr-only">Search logs</span><input id="log-query" maxlength="160" type="search" placeholder="Search events, issues or messages"></label>
+              <label class="level"><span class="sr-only">Log level</span><select id="log-level"><option value="">All levels</option><option>Trace</option><option>Debug</option><option>Information</option><option>Warning</option><option>Error</option><option>Critical</option></select></label>
+              <a class="button primary" id="log-export" href="/api/v1/logs/export" download><i class="icon i-download" aria-hidden="true"></i> Export NDJSON</a>
+            </div>
+            <div class="log-status">
+              <label class="toggle"><input id="log-follow" type="checkbox" role="switch"><span aria-hidden="true"></span>Follow live</label>
+              <span class="stream-badge" id="stream-state" role="status"></span>
+              <button id="log-issue" class="filter-chip" hidden></button>
+              <span id="log-count"></span>
+              <button class="button log-refresh" id="log-refresh" aria-label="Refresh logs" title="Refresh logs"><i class="icon i-refresh" aria-hidden="true"></i></button>
+            </div>
+            <div id="log-error" role="alert"></div>
+            <div id="log-rows" class="log-scroll" role="region" aria-label="Log records" tabindex="0">
+              <div id="log-empty"></div>
+              <table class="log-table" id="log-table" hidden><thead><tr><th scope="col">Time</th><th scope="col">Level</th><th scope="col">Event / issue</th><th scope="col">Message</th></tr></thead><tbody id="log-body"></tbody></table>
+            </div>
+          </section>
+        </div>
         <div id="view-config" data-view="config" hidden></div>
         <div id="view-instance" class="issue-grid" data-view="instance" hidden><section id="instance-status" class="panel"></section><section id="rate-limits" class="panel"></section></div>
       </main>
+      <aside id="log-drawer" aria-labelledby="log-drawer-title" hidden>
+        <div class="drawer-head"><div><h2 id="log-drawer-title"><i class="icon i-terminal-2" aria-hidden="true"></i> Log drawer</h2><span id="drawer-filters"></span></div>
+          <div><a class="text-link" id="log-expand" href="#logs">Open full logs <i class="icon i-arrow-up-right" aria-hidden="true"></i></a>
+            <button class="button icon-button" id="log-drawer-close" aria-label="Close log drawer" title="Close log drawer">×</button></div></div>
+        <div id="drawer-content"></div>
+      </aside>
     </div>
   </div>
   <noscript>Enable JavaScript to use the Symphony Control Room.</noscript>

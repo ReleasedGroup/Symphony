@@ -9,7 +9,7 @@ const ui = url(fs.readFileSync(resolve(assets, "ui.js"), "utf8"));
 const mcp = url(fs.readFileSync(resolve(assets, "codex-mcp.js"), "utf8").replace('"./ui.js"', JSON.stringify(ui)));
 const elements = new Map(), listeners = {};
 const element = id => {
-  if (!elements.has(id)) elements.set(id, { innerHTML: "", value: "", classList: { toggle() {} } });
+  if (!elements.has(id)) elements.set(id, { innerHTML: "", value: "", dataset: {}, classList: { toggle() {} }, setSelectionRange() {}, focus() {} });
   return elements.get(id);
 };
 global.document = { getElementById: element, querySelector() { return null; }, addEventListener(name, fn) { listeners[name] = fn; } };

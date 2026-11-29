@@ -58,6 +58,9 @@ function guidance(key, entry) {
 }
 
 function draw() {
+  const panel = el("view-config"), oldSource = el("config-source");
+  const sameFile = panel.dataset.file === active;
+  const focused = sameFile && document.activeElement && panel.contains(document.activeElement) ? document.activeElement : null;
   const entry = entries.get(active);
   const [name, type, glyph] = files[active];
   const choice = available.map(k => `<a href="#config/${k}" class="file-choice" ${active === k ? 'aria-current="page"' : ""}>
@@ -65,7 +68,8 @@ function draw() {
   const field = active === "workflow" ? workflowPart : "text";
   const label = active === "codex" ? "TOML source" : active !== "workflow" ? name : field === "frontMatterText" ? "Workflow YAML" : "Worker instructions";
   const revision = entry?.original?.contentRevision || entry?.original?.revision;
-  el("view-config").innerHTML = `<div class="config-grid"><nav class="panel file-list" aria-label="Configuration files"><h2>Files</h2>${choice}</nav>
+  panel.dataset.file = active;
+  panel.innerHTML = `<div class="config-grid"><nav class="panel file-list" aria-label="Configuration files"><h2>Files</h2>${choice}</nav>
     <section class="panel editor" id="workflow-editor"><div class="editor-head"><span class="file-icon">${icon(glyph)}</span>
       <div><h2>${name}</h2><small>${type}</small></div><span class="editor-state" id="edit-state"></span></div>
     <p class="editor-guidance">${html(guidance(active, entry))}</p>
@@ -87,6 +91,16 @@ ${html(entry.draft[field])}</textarea>
     ${entry?.original && !entry?.readOnly ? '<button class="button" data-edit="validate">Validate</button><button class="button primary" data-edit="save">Save changes</button>' : ""}
     </div></section></div>`;
   chrome();
+  const source = el("config-source");
+  if (sameFile && oldSource && source) {
+    source.setSelectionRange(oldSource.selectionStart, oldSource.selectionEnd);
+    source.scrollTop = oldSource.scrollTop;
+  }
+  if (focused && focused === oldSource && source) source.focus({ preventScroll: true });
+  else if (focused?.dataset.edit) {
+    const action = panel.querySelector(`[data-edit="${focused.dataset.edit}"]`);
+    (action && !action.disabled ? action : source)?.focus({ preventScroll: true });
+  }
 }
 
 function chrome() {
@@ -158,7 +172,8 @@ async function insertMcp() {
 
 async function reporting() {
   const dialog = document.createElement("dialog");
-  dialog.innerHTML = '<form method="dialog"><h2>Worker reporting options</h2><fieldset disabled><legend>Include in future handoffs</legend></fieldset><p role="status">Loading…</p><div class="editor-actions"><button class="button">Close</button><button type="button" class="button primary" disabled>Save options</button></div></form>';
+  dialog.setAttribute("aria-labelledby", "reporting-title");
+  dialog.innerHTML = '<form method="dialog"><h2 id="reporting-title">Worker reporting options</h2><fieldset disabled><legend>Include in future handoffs</legend></fieldset><p role="status">Loading…</p><div class="editor-actions"><button class="button">Close</button><button type="button" class="button primary" disabled>Save options</button></div></form>';
   document.body.append(dialog); dialog.addEventListener("close", () => dialog.remove(), { once: true }); dialog.showModal();
   const status = dialog.querySelector("[role=status]"), fieldset = dialog.querySelector("fieldset"), save = dialog.querySelector(".primary");
   try {

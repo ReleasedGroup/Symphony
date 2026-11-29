@@ -1,104 +1,194 @@
-import { el, html, icon, empty, clock, request } from "./ui.js";
+import { el, html, empty, clock, request } from "./ui.js";
 
-const maxRows = 200;
-let source, entries = [], cursor = 0, session = 0, active = false, paused = false, timer, query = "", level = "";
-const filters = () => new URLSearchParams({ q: query, level });
+const maxRows = 200, preference = "symphony.followLiveLogs";
+let following = false, drawerOpen = false, fullPage = false, surface = null;
+let source, snapshotRequest, ready = false, cursor = 0, issue = "", timer, frame, pending = [];
+try { following = localStorage.getItem(preference) === "true"; } catch { /* Storage is optional. */ }
+el("log-follow").checked = following;
 
-export async function openLogs() {
-  active = true;
-  el("view-logs").innerHTML = `<section class="panel log-panel" aria-label="Log stream"><div class="log-toolbar">
-    <label class="search">${icon("search")}<span class="sr-only">Search logs</span><input id="log-query" maxlength="160" type="search" placeholder="Search events, issues or messages" value="${html(query)}"></label>
-    <label class="level"><span class="sr-only">Log level</span><select id="log-level">${["", "Trace", "Debug", "Information", "Warning", "Error", "Critical"].map(v => `<option value="${v}" ${v === level ? "selected" : ""}>${v || "All levels"}</option>`).join("")}</select></label>
-    <div class="log-controls"><button class="button" id="log-pause"></button><a class="button primary" id="log-export" download>${icon("download")} Export NDJSON</a></div></div>
-    <div class="log-status"><span class="stream-badge" id="stream-state" role="status"></span><span id="log-count"></span></div>
-    <div id="log-error" role="alert"></div><div id="log-rows" class="log-scroll" role="region" aria-label="Log records" tabindex="0"></div></section>`;
-  await reset();
+function filters() {
+  const params = new URLSearchParams();
+  const query = el("log-query").value.trim(), level = el("log-level").value;
+  if (query) params.set("q", query);
+  if (level) params.set("level", level);
+  if (issue) params.set("issue", issue);
+  return params;
 }
 
-export function closeLogs() {
-  active = false; session++; clearTimeout(timer); source?.close(); source = null;
+function state(label, tone = "") {
+  const badge = el("stream-state");
+  if (badge.textContent === label) return;
+  badge.className = "stream-badge " + tone;
+  badge.innerHTML = '<span class="dot"></span>' + html(label);
 }
 
-function state(label, tone) {
-  if (!active) return;
-  el("stream-state").className = "stream-badge " + tone;
-  el("stream-state").innerHTML = '<span class="dot"></span>' + html(label);
-  el("log-pause").innerHTML = paused ? icon("player-play") + " Resume" : icon("player-pause") + " Pause";
+function row(e, fresh = false) {
+  const level = e.level.toLowerCase();
+  return `<tr${fresh ? ' class="log-new"' : ""}><td><time title="${html(e.at)}">${clock(e.at)}</time></td>
+    <td><span class="log-level level-${["warning","error","critical"].includes(level) ? level : "info"}">${html(e.level)}</span></td>
+    <td><code>${html(e.event)}</code>${e.issue ? `<a href="#issue/${encodeURIComponent(e.issue)}">${html(e.issue)}</a>` : ""}</td>
+    <td>${html(e.message)}${e.session || e.run ? `<small>${html([e.run && "Run " + e.run, e.session && "Session " + e.session].filter(Boolean).join(" · "))}</small>` : ""}</td></tr>`;
 }
 
-async function reset() {
-  const generation = ++session;
-  source?.close(); source = null;
-  entries = []; cursor = 0; rows(); state("Loading", "");
-  el("log-error").textContent = "";
-  el("log-export").href = "/api/v1/logs/export?" + filters();
-  try {
-    const { data } = await request("/api/v1/logs?" + filters());
-    if (generation !== session || !active) return;
-    entries = data.entries; cursor = data.cursor; rows();
-    if (paused) state("Paused", "warn"); else connect();
-  } catch (error) {
-    if (generation !== session || !active) return;
-    state("Unavailable", "bad");
-    el("log-error").innerHTML = `<p class="notice error">${html(error.message)} <button class="text-link" id="log-retry">Retry</button></p>`;
+function counts(loading = false) {
+  const count = el("log-body").childElementCount;
+  el("log-count").textContent = count === 1 ? "1 recent record" : count + " recent records";
+  el("log-table").hidden = !count;
+  el("log-empty").hidden = !!count;
+  if (!count) {
+    const filtered = filters().size > 0;
+    el("log-empty").innerHTML = loading ? '<p class="loading">Loading records…</p>' :
+      empty("terminal-2", filtered ? "No matching records" : "No log records yet",
+        filtered ? "Change the filters to see other events." : "Refresh the snapshot or turn on Follow live.");
   }
 }
 
-function connect() {
+function flushRows() {
+  frame = undefined;
+  if (!pending.length) return;
+  const body = el("log-body"), scroller = el("log-rows"), atTop = scroller.scrollTop <= 1;
+  body.insertAdjacentHTML("afterbegin", pending.reverse().map(e => row(e, true)).join(""));
+  pending = [];
+  while (body.childElementCount > maxRows) {
+    if (body.lastElementChild.contains(document.activeElement)) scroller.focus({ preventScroll: true });
+    body.lastElementChild.remove();
+  }
+  if (atTop) scroller.scrollTop = 0;
+  counts();
+}
+
+function disconnect() {
   source?.close();
-  const generation = session;
+  source = null;
+  if (frame !== undefined) { cancelAnimationFrame(frame); flushRows(); }
+}
+
+function stop() {
+  clearTimeout(timer); timer = undefined;
+  snapshotRequest?.abort(); snapshotRequest = null;
+  disconnect();
+}
+
+function follow() {
+  if (!ready || !surface || document.hidden) return;
+  if (!following) { state("Snapshot"); return; }
+  if (source) return;
+  el("log-error").textContent = "";
   const params = filters(); params.set("after", cursor);
-  state("Connecting", "");
-  source = new EventSource("/api/v1/logs/stream?" + params);
-  source.onopen = () => { if (generation === session) state("Live", "good"); };
-  source.onerror = () => {
-    if (generation !== session || paused) return;
-    if (source.readyState === EventSource.CLOSED) {
-      state("Disconnected", "bad"); el("log-error").innerHTML = '<button class="text-link" id="log-retry">Reconnect</button>';
+  const stream = new EventSource("/api/v1/logs/stream?" + params);
+  source = stream; state("Connecting");
+  stream.onopen = () => { if (source === stream) state("Live", "good"); };
+  stream.onerror = () => {
+    if (source !== stream) return;
+    if (stream.readyState === EventSource.CLOSED) {
+      disconnect(); state("Disconnected", "bad");
+      el("log-error").innerHTML = '<p class="notice error">The live connection closed. <button class="text-link" id="log-retry">Reconnect</button></p>';
     } else state("Reconnecting", "warn");
   };
-  source.addEventListener("cursor", event => {
-    if (generation === session && !paused) cursor = Math.max(cursor, Number(event.lastEventId));
+  stream.addEventListener("cursor", event => {
+    if (source === stream) cursor = Math.max(cursor, Number(event.lastEventId));
   });
-  source.onmessage = event => {
-    if (generation !== session || paused) return;
+  stream.onmessage = event => {
+    if (source !== stream) return;
     const entry = JSON.parse(event.data);
     if (entry.id <= cursor) return;
     cursor = entry.id;
-    entries.unshift(entry); if (entries.length > maxRows) entries.pop();
-    scheduleRows();
+    pending.push(entry); if (pending.length > maxRows) pending.shift();
+    if (frame === undefined) frame = requestAnimationFrame(flushRows);
   };
 }
 
-let frame;
-function scheduleRows() {
-  if (!frame) frame = requestAnimationFrame(() => { frame = null; if (active) rows(); });
-}
-function rows() {
-  el("log-count").textContent = entries.length === 1 ? "1 recent record" : entries.length + " recent records";
-  if (!entries.length) {
-    el("log-rows").innerHTML = empty("terminal-2", query || level ? "No matching records" : "No log records yet",
-      query || level ? "Change the search or log level to see other events." : "New host and worker events will appear here.");
-    return;
-  }
-  el("log-rows").innerHTML = `<table class="log-table"><thead><tr><th scope="col">Time</th><th scope="col">Level</th><th scope="col">Event / issue</th><th scope="col">Message</th></tr></thead><tbody>${entries.map(e =>
-    `<tr><td><time title="${html(e.at)}">${clock(e.at)}</time></td><td><span class="log-level level-${["warning","error","critical"].includes(e.level.toLowerCase()) ? e.level.toLowerCase() : "info"}">${html(e.level)}</span></td>
-    <td><code>${html(e.event)}</code>${e.issue ? `<a href="#issue/${encodeURIComponent(e.issue)}">${html(e.issue)}</a>` : ""}</td><td>${html(e.message)}${e.session || e.run ? `<small>${html([e.run && "Run " + e.run, e.session && "Session " + e.session].filter(Boolean).join(" · "))}</small>` : ""}</td></tr>`).join("")}</tbody></table>`;
+async function loadSnapshot() {
+  timer = undefined;
+  if (!surface) return;
+  stop(); ready = false;
+  const controller = new AbortController();
+  snapshotRequest = controller;
+  state("Loading"); counts(true); el("log-error").textContent = "";
+  try {
+    const { data } = await request("/api/v1/logs?" + filters(), { signal: controller.signal });
+    if (snapshotRequest !== controller) return;
+    el("log-body").innerHTML = data.entries.map(e => row(e)).join("");
+    cursor = data.cursor; ready = true; counts(); follow();
+  } catch (error) {
+    if (snapshotRequest !== controller) return;
+    state("Unavailable", "bad"); counts();
+    el("log-error").innerHTML = `<p class="notice error">${html(error.message)} <button class="text-link" id="log-retry">Retry</button></p>`;
+  } finally { if (snapshotRequest === controller) snapshotRequest = null; }
 }
 
-document.addEventListener("input", event => {
-  if (event.target.id !== "log-query") return;
-  query = event.target.value.trim();
-  clearTimeout(timer); timer = setTimeout(() => { if (active) void reset(); }, 220);
-});
-document.addEventListener("change", event => {
-  if (event.target.id === "log-level") { level = event.target.value; clearTimeout(timer); void reset(); }
-});
-document.addEventListener("click", event => {
-  if (event.target.closest("#log-retry")) void reset();
-  if (event.target.closest("#log-pause")) {
-    paused = !paused;
-    if (paused) { source?.close(); source = null; state("Paused", "warn"); }
-    else if (entries.length || cursor) connect(); else void reset();
+function updateFilters(delay = 0) {
+  stop(); ready = false; cursor = 0;
+  const params = filters();
+  el("log-export").href = "/api/v1/logs/export?" + params;
+  el("drawer-filters").textContent = [params.get("level"), params.get("q")].filter(Boolean).join(" · ");
+  el("drawer-filters").title = el("drawer-filters").textContent;
+  const chip = el("log-issue"); chip.hidden = !issue;
+  chip.textContent = issue + " ×"; chip.setAttribute("aria-label", "Clear issue filter " + issue);
+  el("log-expand").href = issue ? "#logs?" + new URLSearchParams({ issue }) : "#logs";
+  el("log-body").replaceChildren(); counts(true); state("Loading");
+  if (delay) timer = setTimeout(loadSnapshot, delay); else void loadSnapshot();
+}
+
+export function showLogs(page, pageIssue = "") {
+  fullPage = page;
+  const target = page ? "view-logs" : drawerOpen ? "drawer-content" : null;
+  const changedFilter = page && issue !== pageIssue;
+  if (changedFilter) issue = pageIssue;
+  const toggle = el("log-drawer-toggle"), docked = target === "drawer-content";
+  toggle.hidden = page; toggle.setAttribute("aria-expanded", String(docked));
+  const main = el("main"), shell = document.querySelector(".dashboard-shell");
+  const wasSplit = getComputedStyle(main).overflowY === "auto";
+  const scroll = wasSplit ? main.scrollTop : window.scrollY;
+  el("log-drawer").hidden = !docked;
+  shell.classList.toggle("with-drawer", docked);
+  const split = getComputedStyle(main).overflowY === "auto";
+  if (split !== wasSplit) {
+    if (split) main.scrollTop = scroll;
+    else window.scrollTo(0, scroll);
   }
+  const previous = surface;
+  surface = target;
+  if (!target) {
+    if (previous) { stop(); ready = false; }
+    return;
+  }
+  if (el("log-panel").parentElement.id !== target) el(target).append(el("log-panel"));
+  if (!previous || changedFilter) updateFilters();
+}
+
+function toggleDrawer(open) {
+  drawerOpen = open;
+  showLogs(fullPage, issue);
+  (open ? el("log-follow") : el("log-drawer-toggle")).focus({ preventScroll: true });
+}
+
+el("log-drawer-toggle").addEventListener("click", () => toggleDrawer(!drawerOpen));
+el("log-drawer-close").addEventListener("click", () => toggleDrawer(false));
+el("log-drawer").addEventListener("keydown", event => {
+  if (event.key === "Escape") { event.preventDefault(); toggleDrawer(false); }
 });
+el("log-query").addEventListener("input", () => updateFilters(220));
+el("log-level").addEventListener("change", () => updateFilters());
+el("log-issue").addEventListener("click", () => {
+  if (fullPage) location.hash = "logs"; else { issue = ""; updateFilters(); }
+  el("log-follow").focus();
+});
+el("log-refresh").addEventListener("click", loadSnapshot);
+el("log-error").addEventListener("click", event => {
+  if (event.target.closest("#log-retry")) { if (ready) follow(); else void loadSnapshot(); }
+});
+el("log-follow").addEventListener("change", event => {
+  following = event.target.checked;
+  try { localStorage.setItem(preference, String(following)); } catch { /* The choice still applies to this tab. */ }
+  disconnect(); el("log-error").textContent = "";
+  if (ready) follow(); else if (!snapshotRequest && timer === undefined) void loadSnapshot();
+});
+
+function resume() {
+  if (!surface || document.hidden) return;
+  if (ready) follow(); else if (!snapshotRequest && timer === undefined) void loadSnapshot();
+}
+document.addEventListener("visibilitychange", () => { if (document.hidden) disconnect(); else resume(); });
+window.addEventListener("pagehide", stop);
+window.addEventListener("pageshow", event => { if (event.persisted) resume(); });

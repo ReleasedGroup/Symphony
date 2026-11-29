@@ -29,12 +29,12 @@ internal static class LogRoutes
         routes.MapGet("/export", Export);
     }
 
-    private sealed record Filter(string Level, string Search)
+    private sealed record Filter(string Level, string Search, string Issue)
     {
         internal static bool TryRead(HttpRequest request, out Filter filter)
         {
-            filter = new(request.Query["level"].ToString(), request.Query["q"].ToString().Trim());
-            return filter.Search.Length <= 160 && (filter.Level.Length == 0 ||
+            filter = new(request.Query["level"].ToString(), request.Query["q"].ToString().Trim(), request.Query["issue"].ToString());
+            return filter.Issue.Length <= 200 && filter.Search.Length <= 160 && (filter.Level.Length == 0 ||
                 (Enum.TryParse<LogLevel>(filter.Level, true, out var level) &&
                  level != LogLevel.None && string.Equals(level.ToString(), filter.Level, StringComparison.OrdinalIgnoreCase)));
         }
@@ -42,6 +42,8 @@ internal static class LogRoutes
         internal IQueryable<EventLogEntity> Apply(SymphonyDbContext db)
         {
             var rows = db.EventLog.AsNoTracking();
+            if (Issue.Length > 0)
+                rows = rows.Where(row => row.IssueIdentifier == Issue);
             if (Level.Length > 0)
                 rows = rows.Where(row => EF.Functions.Collate(row.Level, "NOCASE") == Level);
             if (Search.Length > 0)
@@ -54,7 +56,7 @@ internal static class LogRoutes
         }
     }
 
-    private static IResult BadFilter() => Results.BadRequest(new { error = new { message = "Choose a log level and a search term of up to 160 characters." } });
+    private static IResult BadFilter() => Results.BadRequest(new { error = new { message = "Choose a valid log level, a search term up to 160 characters and an issue identifier up to 200 characters." } });
     private static async Task<long> HighWatermark(SymphonyDbContext db, CancellationToken ct) =>
         await db.EventLog.MaxAsync(row => (long?)row.Id, ct) ?? 0;
 

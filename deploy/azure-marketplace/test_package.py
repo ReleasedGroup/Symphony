@@ -25,6 +25,9 @@ class MarketplacePackageTest(unittest.TestCase):
     def test_dashboard_workflow_editor(self):
         subprocess.run(['node', str(package.ROOT / 'test-workflow-view.cjs')], check=True)
 
+    def test_dashboard_live_log_lifecycle(self):
+        subprocess.run(['node', str(package.ROOT / 'test-log-view.cjs')], check=True)
+
     def test_workspace_preflight_exercises_real_codex_mcp_operations(self):
         container = package.ROOT.parent / 'container'
         script = (container / 'check-codex-worktree.sh').read_text()
