@@ -203,7 +203,7 @@ def resources():
                              f"if({supplied_lease}, {config['leaseSecret']}, {p('leaseSecret')}))")
     kv = ', '.join(f"'{key}', {value}" for key,value in config.items())
     prefix = base64.b64encode(b"#!/bin/bash\nexport SYMPHONY_CONFIG_B64='").decode()
-    profile_files = ("docs_intake.py", "docs_draft_broker.py")
+    profile_files = ("docs_intake.py", "docs_draft_broker.py", "docs_service.py")
     payload = {name: base64.b64encode((ROOT / name).read_bytes()).decode() for name in profile_files}
     encoded_profile = base64.b64encode(json.dumps(payload, sort_keys=True).encode())
     suffix = base64.b64encode(b"'\nexport SYMPHONY_DOCS_PROFILE_B64='" + encoded_profile + b"'\n").decode()

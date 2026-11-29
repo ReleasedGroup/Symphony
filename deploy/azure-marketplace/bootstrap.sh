@@ -40,7 +40,7 @@ git check-ref-format --branch "$branch" >/dev/null
 if [[ ${1:-} == --validate-only ]]; then exit 0; fi
 stage='install inactive documentation profile'
 install -d -m 0755 /usr/local/lib/symphony-docs
-for component in docs_intake.py docs_draft_broker.py; do
+for component in docs_intake.py docs_draft_broker.py docs_service.py; do
   printf '%s' "${SYMPHONY_DOCS_PROFILE_B64:?}" | base64 -d | jq -er --arg name "$component" '.[$name]' |
     base64 -d > "/usr/local/lib/symphony-docs/$component.new"
   chmod 0644 "/usr/local/lib/symphony-docs/$component.new"
@@ -364,6 +364,36 @@ ExecStop=-/usr/bin/docker stop -t 300 symphony-mp-engine
 [Install]
 WantedBy=multi-user.target
 UNIT
+cat > /etc/systemd/system/symphony-docs.service <<'DOCS_UNIT'
+[Unit]
+Description=Poll approved README heading corrections
+ConditionPathExists=/etc/symphony-docs-approved-repository
+Requisite=symphony-marketplace.service
+After=symphony-marketplace.service
+PartOf=symphony-docs.timer symphony-marketplace.service
+[Service]
+Type=oneshot
+DynamicUser=yes
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+CapabilityBoundingSet=
+IPAddressDeny=169.254.169.254
+LoadCredential=config:/etc/symphony-marketplace/config.json
+LoadCredential=publisher:/run/symphony-docs-publisher/token
+ExecStart=/usr/bin/python3 -E -s -B /usr/local/lib/symphony-docs/docs_service.py
+DOCS_UNIT
+cat > /etc/systemd/system/symphony-docs.timer <<'DOCS_UNIT'
+[Unit]
+Description=Check labelled documentation tasks
+[Timer]
+OnActiveSec=5s
+OnUnitInactiveSec=5min
+[Install]
+WantedBy=timers.target
+DOCS_UNIT
 stage='register service'
 systemctl daemon-reload
 stage='start service'

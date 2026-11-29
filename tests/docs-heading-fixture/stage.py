@@ -15,7 +15,7 @@ parts = [base64.b64decode(value) for value in re.findall(r"base64ToString\('([A-
 payload, = [part for part in parts if b"SYMPHONY_DOCS_PROFILE_B64=" in part]
 encoded = re.search(rb"SYMPHONY_DOCS_PROFILE_B64='([A-Za-z0-9+/=]+)'", payload)[1]
 files = json.loads(base64.b64decode(encoded))
-assert set(files) == {"docs_intake.py", "docs_draft_broker.py"}
+assert set(files) == {"docs_intake.py", "docs_draft_broker.py", "docs_service.py"}
 dest.mkdir()
 for name, contents in files.items():
     (dest / name).write_bytes(base64.b64decode(contents, validate=True))
