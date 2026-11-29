@@ -18,7 +18,14 @@ var request = new AgentRunRequest("docs-heading", "docs-heading", "Installation 
     root, instruction, "codex app-server", 60000, 1, "never", "workspace-write", "workspace-write", 15000);
 var runner = new CodexAgentRunner(new OfflineTracker(), NullLogger<CodexAgentRunner>.Instance);
 var result = await runner.RunIssueAsync(request);
-if (!result.Success || !AllowedWorkspace()) return 4;
+if (!result.Success)
+{
+    Console.Error.WriteLine($"Heading worker failed: {result.ErrorCode} (exit {result.ExitCode}).");
+    if (Environment.GetEnvironmentVariable("SYMPHONY_SYNTHETIC_DIAGNOSTICS") == "1")
+        Console.Error.WriteLine(result.Stderr);
+    return 4;
+}
+if (!AllowedWorkspace()) return 5;
 Console.WriteLine(JsonSerializer.Serialize(new Dictionary<string, string> {
     ["README.md"] = await File.ReadAllTextAsync(file)
 }));
