@@ -1,0 +1,34 @@
+name: Isolated README heading fixture
+on:
+  pull_request:
+    paths:
+      - 'deploy/azure-marketplace/DocsHeadingWorker/**'
+      - 'deploy/azure-marketplace/*docs_draft_broker.py'
+      - 'tests/docs-heading-fixture/**'
+      - '.github/workflows/docs-heading-fixture.yml'
+permissions:
+  contents: read
+jobs:
+  fixture:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 10.0.x
+      - name: Publish existing runner and constrained entry point
+        run: dotnet publish deploy/azure-marketplace/DocsHeadingWorker -c Release -o "$RUNNER_TEMP/worker"
+      - name: Run isolated synthetic turn and inspect fake draft
+        shell: bash
+        run: |
+          set -euo pipefail
+          image=ghcr.io/releasedgroup/symphony-marketplace@sha256:dfc6b665fa9e6be530548b5c7c40fcc9647af38fe741e520357650b5f2e83d5a
+          docker pull --platform linux/amd64 "$image"
+          docker run --rm --platform linux/amd64 --network none --read-only --cap-drop ALL \
+            --security-opt no-new-privileges --pids-limit 64 --tmpfs /tmp --tmpfs /work:mode=1777 \
+            -v "$RUNNER_TEMP/worker:/worker:ro" -v "$PWD/tests/docs-heading-fixture/codex:/usr/local/bin/codex:ro" \
+            --entrypoint /bin/bash "$image" -ec 'test "$(id -u)" != 0; printf "## Instalation" > /work/README.md; exec dotnet /worker/DocsHeadingWorker.dll docs-install-heading-v1' \
+            | PYTHONPATH=deploy/azure-marketplace python3 tests/docs-heading-fixture/verify.py
