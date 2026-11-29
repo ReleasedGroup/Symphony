@@ -11,7 +11,7 @@ export async function openLogs() {
     <label class="level"><span class="sr-only">Log level</span><select id="log-level">${["", "Trace", "Debug", "Information", "Warning", "Error", "Critical"].map(v => `<option value="${v}" ${v === level ? "selected" : ""}>${v || "All levels"}</option>`).join("")}</select></label>
     <div class="log-controls"><button class="button" id="log-pause"></button><a class="button primary" id="log-export" download>${icon("download")} Export NDJSON</a></div></div>
     <div class="log-status"><span class="stream-badge" id="stream-state" role="status"></span><span id="log-count"></span></div>
-    <div id="log-error" role="alert"></div><div id="log-rows" class="log-scroll"></div></section>`;
+    <div id="log-error" role="alert"></div><div id="log-rows" class="log-scroll" role="region" aria-label="Log records" tabindex="0"></div></section>`;
   await reset();
 }
 
@@ -57,6 +57,9 @@ function connect() {
       state("Disconnected", "bad"); el("log-error").innerHTML = '<button class="text-link" id="log-retry">Reconnect</button>';
     } else state("Reconnecting", "warn");
   };
+  source.addEventListener("cursor", event => {
+    if (generation === session && !paused) cursor = Math.max(cursor, Number(event.lastEventId));
+  });
   source.onmessage = event => {
     if (generation !== session || paused) return;
     const entry = JSON.parse(event.data);

@@ -20,8 +20,8 @@ internal static class LogRoutes
         {
             if (!Filter.TryRead(context.Request, out var filter)) return BadFilter();
             var cursor = await HighWatermark(db, ct);
-            var records = await filter.Apply(db).Where(row => row.Id <= cursor)
-                .OrderByDescending(row => row.Id).Take(PageSize).ToListAsync(ct);
+            var records = await Records(filter.Apply(db).Where(row => row.Id <= cursor)
+                .OrderByDescending(row => row.Id).Take(PageSize)).ToListAsync(ct);
             return Results.Ok(new { cursor, entries = records.Select(Present) });
         });
         routes.MapGet("/stream", Stream);
@@ -54,13 +54,21 @@ internal static class LogRoutes
     }
 
     private static IResult BadFilter() => Results.BadRequest(new { error = new { message = "Choose a log level and a search term of up to 160 characters." } });
-    private static Task<long> HighWatermark(SymphonyDbContext db, CancellationToken ct) =>
-        db.EventLog.Select(row => row.Id).DefaultIfEmpty().MaxAsync(ct);
+    private static async Task<long> HighWatermark(SymphonyDbContext db, CancellationToken ct) =>
+        await db.EventLog.MaxAsync(row => (long?)row.Id, ct) ?? 0;
 
-    private static object Present(EventLogEntity row) => new
+    private sealed record LogRecord(long Id, DateTimeOffset At, string Level, string Event, string Message,
+        string? Issue, string? Run, string? Session);
+
+    // The log feed never needs to load private protocol blobs, even for a full export.
+    private static IQueryable<LogRecord> Records(IQueryable<EventLogEntity> query) =>
+        query.Select(row => new LogRecord(row.Id, row.OccurredAtUtc, row.Level, row.EventName, row.Message,
+            row.IssueIdentifier, row.RunId, row.SessionId));
+
+    private static LogRecord Present(LogRecord row) => row with
     {
-        row.Id, at = row.OccurredAtUtc, row.Level, @event = Safe(row.EventName), message = Safe(row.Message),
-        issue = Safe(row.IssueIdentifier), run = Safe(row.RunId), session = Safe(row.SessionId)
+        Event = Safe(row.Event)!, Message = Safe(row.Message)!, Issue = Safe(row.Issue),
+        Run = Safe(row.Run), Session = Safe(row.Session)
     };
 
     internal static string? Safe(string? text) => SecretRedactor.Redact(text, Environment.GetEnvironmentVariable("OPENAI_API_KEY"),
@@ -83,11 +91,21 @@ internal static class LogRoutes
         int idle = 0;
         while (!ct.IsCancellationRequested)
         {
-            var rows = await filter.Apply(db).Where(row => row.Id > cursor).OrderBy(row => row.Id).Take(PageSize).ToListAsync(ct);
+            var end = await HighWatermark(db, ct);
+            var rows = end <= cursor ? [] : await Records(filter.Apply(db).Where(row => row.Id > cursor && row.Id <= end)
+                .OrderBy(row => row.Id).Take(PageSize)).ToListAsync(ct);
             foreach (var row in rows)
             {
                 await response.WriteAsync($"id: {row.Id}\ndata: {JsonSerializer.Serialize(Present(row), Json)}\n\n", ct);
                 cursor = row.Id;
+            }
+            if (rows.Count < PageSize && cursor < end)
+            {
+                // Advance over nonmatching records too. EventSource retains the ID and
+                // filtered clients avoid rescanning a long unmatched tail every second.
+                cursor = end;
+                await response.WriteAsync($"event: cursor\nid: {cursor}\ndata: {{}}\n\n", ct);
+                await response.Body.FlushAsync(ct);
             }
             if (rows.Count > 0 || ++idle >= 15)
             {
@@ -112,8 +130,8 @@ internal static class LogRoutes
         long cursor = 0;
         while (cursor < end)
         {
-            var rows = await filter.Apply(db).Where(row => row.Id > cursor && row.Id <= end)
-                .OrderBy(row => row.Id).Take(PageSize).ToListAsync(ct);
+            var rows = await Records(filter.Apply(db).Where(row => row.Id > cursor && row.Id <= end)
+                .OrderBy(row => row.Id).Take(PageSize)).ToListAsync(ct);
             if (rows.Count == 0) break;
             foreach (var row in rows)
                 await context.Response.WriteAsync(JsonSerializer.Serialize(Present(row), Json) + "\n", ct);

@@ -107,7 +107,11 @@ public class ControlRoomTests
             using (var reader = new StreamReader(await response.Content.ReadAsStreamAsync(ct)))
             {
                 string? line;
-                do { line = await reader.ReadLineAsync(ct); } while (line is not null && !line.StartsWith("id:"));
+                do
+                {
+                    line = await reader.ReadLineAsync(ct);
+                    Assert.NotEqual($"id: {before}", line);
+                } while (line is not null && line != $"id: {id}");
                 Assert.Equal($"id: {id}", line);
                 var data = await reader.ReadLineAsync(ct);
                 Assert.Contains("retry", data); Assert.DoesNotContain("secret123", data);

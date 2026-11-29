@@ -29,7 +29,7 @@ internal sealed class HostLogWriter(IServiceScopeFactory scopes) : BackgroundSer
             var entry = new EventLogEntity
             {
                 EventName = id.Name ?? category.Split('.').Last(),
-                Level = level.ToString(), Message = message[..Math.Min(2048, message.Length)],
+                Level = level.ToString(), Message = message[..Math.Min(2000, message.Length)],
                 OccurredAtUtc = DateTimeOffset.UtcNow,
                 IssueIdentifier = LogRoutes.Safe(fields?.FirstOrDefault(p => p.Key == "IssueIdentifier").Value?.ToString()),
                 RunId = LogRoutes.Safe(fields?.FirstOrDefault(p => p.Key == "RunId").Value?.ToString())
