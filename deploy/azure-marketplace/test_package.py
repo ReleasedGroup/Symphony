@@ -299,6 +299,13 @@ cp -- "$2" "$SIMULATED_VAULT"
             result = self.validate(config)
             self.assertEqual(result.returncode,0,result.stderr)
 
+    def test_invalid_config_reports_stage_without_input_values(self):
+        result = self.validate(dict(labels=['sensitive-fixture-marker']))
+        self.assertEqual(result.returncode, 1)
+        self.assertIn('failed during validate configuration', result.stderr)
+        self.assertNotIn('sensitive-fixture-marker', result.stderr)
+        self.assertEqual(result.stdout, '')
+
     def test_invalid_config_fails_before_install(self):
         cases = [dict(labels=[]),dict(labels=['bug']),dict(labels=['symphony-approved']*2),
                  dict(labels=['symphony-approved','bad\nlabel']),dict(stallSeconds=1801),
