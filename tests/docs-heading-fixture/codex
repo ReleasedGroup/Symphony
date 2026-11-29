@@ -1,0 +1,28 @@
+#!/usr/bin/env node
+// Synthetic app-server peer. No model call or GitHub transport.
+(async () => {
+const fs = await import("node:fs");
+const readline = await import("node:readline");
+const {default: assert} = await import("node:assert/strict");
+const send = message => console.log(JSON.stringify(message));
+readline.createInterface({input: process.stdin}).on("line", line => {
+  const {method, params, id} = JSON.parse(line);
+  if (method === "initialize") send({id, result:{}});
+  if (method === "model/list") send({id, result:{data:[], nextCursor:null}});
+  if (method === "thread/start") {
+    assert.deepEqual(params.tools, []);
+    send({id, result:{thread:{id:"fixture"}}});
+  }
+  if (method === "turn/start") {
+    assert.ok(params.input[0].text.endsWith("Do not call tools."));
+    assert.deepEqual(fs.readdirSync("/sys/class/net"), ["lo"]);
+    for (const key of ["GITHUB_TOKEN","OPENAI_API_KEY","MARKETPLACE_LEASE_KEY","GH_TOKEN"])
+      assert.equal(process.env[key], undefined);
+    send({id, result:{turn:{id:"fixture-turn"}}});
+    send({method:"item/completed",params:{item:{type:"agentMessage",text:JSON.stringify({old:"## Instalation",replacement:"## Installation"})}}});
+    send({method:"turn/completed",params:{turn:{id:"fixture-turn",status:"completed"}}});
+  }
+  if (method === "shutdown") { send({id,result:{}}); process.exit(0); }
+});
+
+})();

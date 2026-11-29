@@ -5,6 +5,8 @@ COPY . .
 ARG SYMPHONY_RELEASE_TAG
 RUN dotnet publish src/Symphony.Host/Symphony.Host.csproj -c Release -o /app/publish /p:UseAppHost=false "-p:SymphonyReleaseTag=${SYMPHONY_RELEASE_TAG}"
 
+RUN dotnet publish deploy/azure-marketplace/DocsHeadingWorker -c Release -o /app/docs-worker /p:UseAppHost=false
+
 FROM mcr.microsoft.com/dotnet/aspnet:10.0 AS runtime
 ARG CODEX_NPM_VERSION=0.135.0
 
@@ -21,6 +23,7 @@ RUN useradd --create-home --home-dir /home/symphony --shell /bin/bash symphony \
 
 WORKDIR /app
 COPY --from=build /app/publish ./
+COPY --from=build /app/docs-worker /opt/symphony-docs-worker/
 COPY deploy/container/entrypoint.sh /entrypoint.sh
 RUN chmod +x /entrypoint.sh
 
