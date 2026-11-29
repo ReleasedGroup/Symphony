@@ -95,12 +95,16 @@ def read_web(url, hosts):
         page = PageText()
         page.feed(text)
         text = "\n".join(page.fragments)
-    return {"url": url, "text": text[:65536], "truncated": len(text) > 65536}
+    parsed = urlsplit(url)
+    source = urlunsplit((parsed.scheme, parsed.netloc, parsed.path, "", ""))
+    return {"url": source, "text": text[:65536], "truncated": len(text) > 65536}
 
 
-def github_context(action, number, config, token):
+def github_context(action, number, config, token, page=1):
     if type(number) is not int or not 1 <= number <= 2_147_483_647:
         raise ValueError("Supply a positive GitHub issue or pull request number.")
+    if type(page) is not int or not 1 <= page <= 2_147_483_647:
+        raise ValueError("Supply a positive comment page.")
     base = "https://api.github.com/repos/" + "/".join(quote(config[k], safe="") for k in ("githubOwner", "githubRepo"))
     headers = {"Accept": "application/vnd.github+json", "X-GitHub-Api-Version": "2022-11-28"}
     if token:
@@ -114,13 +118,14 @@ def github_context(action, number, config, token):
     result["milestone"] = (issue.get("milestone") or {}).get("title")
     result["labels"] = [label["name"] for label in issue.get("labels", [])]
     def notes(route):
-        rows = get(route + "?per_page=30")
+        rows = get(route + f"?per_page=10&page={page}")
         return [{"author": (row.get("user") or {}).get("login"), "body": row.get("body"),
                  "state": row.get("state"), "url": row.get("html_url")} for row in rows]
     result["comments"] = notes(f"/issues/{number}/comments")
     if action == "github_pull_request":
         result["reviews"] = notes(f"/pulls/{number}/reviews")
         result["reviewComments"] = notes(f"/pulls/{number}/comments")
+    result["nextPage"] = page + 1 if any(len(result.get(k, [])) == 10 for k in ("comments", "reviews", "reviewComments")) else None
     return result
 
 
@@ -141,9 +146,9 @@ def main():
         creds = Path(os.environ["CREDENTIALS_DIRECTORY"])
         if action == "read_web" and set(args) == {"url"} and isinstance(args["url"], str):
             result = read_web(args["url"], set(json.loads((creds / "catalog").read_text())["webHosts"]))
-        elif action in {"github_issue", "github_pull_request"} and set(args) == {"number"}:
+        elif action in {"github_issue", "github_pull_request"} and {"number"} <= set(args) <= {"number", "page"}:
             result = github_context(action, args["number"], json.loads((creds / "config").read_text()),
-                                    (creds / "github").read_text().strip())
+                                    (creds / "github").read_text().strip(), args.get("page", 1))
         else:
             raise ValueError("Unsupported context request.")
         print(json.dumps({"result": result}), flush=True)

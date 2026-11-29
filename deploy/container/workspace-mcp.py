@@ -21,10 +21,10 @@ def tool(name, description, properties, required):
 TOOLS = [
     tool("list_directory", "List a relative issue directory. Use . for the root and offset for the next page.",
          {"path": STRING, "offset": {"type": "integer", "minimum": 0}}, ["path"]),
-    tool("read_file", "Read a UTF-8 worktree file up to 256 KiB and obtain its revision.",
-         {"path": STRING}, ["path"]),
-    tool("write_file", "Save a UTF-8 file. Use its last read revision, or null to create a new file.",
-         {"path": STRING, "text": STRING, "expectedRevision": REVISION}, ["path", "text", "expectedRevision"]),
+    tool("read_file", "Read up to 256 KiB and get the file revision. Select image to view an image or base64 to read arbitrary bytes.",
+         {"path": STRING, "encoding": {"enum": ["utf8", "base64", "image"]}}, ["path"]),
+    tool("write_file", "Save UTF-8 text or base64 bytes. Use the last-read revision, or null for a new file.",
+         {"path": STRING, "text": STRING, "expectedRevision": REVISION, "encoding": {"enum": ["utf8", "base64"]}}, ["path", "text", "expectedRevision"]),
     tool("make_directory", "Create one directory in the issue worktree.", {"path": STRING}, ["path"]),
     tool("delete_file", "Remove a regular file at the revision returned by read_file.",
          {"path": STRING, "expectedRevision": STRING}, ["path", "expectedRevision"]),
@@ -32,10 +32,10 @@ TOOLS = [
     tool("read_tool_config", "Read this issue's persistent Codex config.toml and its revision.", {}, []),
     tool("save_tool_config", "Save issue config.toml. Set web_search and add approved MCP servers and enabled_tools. Changes load on the next Codex session.",
          {"text": STRING, "expectedRevision": STRING}, ["text", "expectedRevision"]),
-    tool("github_issue", "Read an issue and its comments from the installed GitHub repository.",
-         {"number": {"type": "integer", "minimum": 1}}, ["number"]),
-    tool("github_pull_request", "Read a pull request, reviews and comments from the installed GitHub repository.",
-         {"number": {"type": "integer", "minimum": 1}}, ["number"]),
+    tool("github_issue", "Read an issue and a page of comments from the installed repository. Continue using nextPage.",
+         {"number": {"type": "integer", "minimum": 1}, "page": {"type": "integer", "minimum": 1}}, ["number"]),
+    tool("github_pull_request", "Read a pull request and a page of reviews and comments from the installed repository. Continue using nextPage.",
+         {"number": {"type": "integer", "minimum": 1}, "page": {"type": "integer", "minimum": 1}}, ["number"]),
     tool("read_web", "Fetch a public HTTPS page or small image from an approved web host.", {"url": STRING}, ["url"]),
     tool("run_check", "Run a repository check offline on a disposable copy of the assigned worktree.",
          {"check": {"type": "string", "enum": ["dotnet_build", "dotnet_test", "npm_test", "node_test", "python_unittest"]}},
@@ -101,6 +101,8 @@ def serve(worktree):
             if not failed and name_is_image(reply.get("result")):
                 item = reply["result"]
                 content = [{"type": "image", "mimeType": item["mimeType"], "data": item["data"]}]
+                if "revision" in item:
+                    content.append({"type": "text", "text": json.dumps({"revision": item["revision"]})})
             response["result"] = {"isError": failed, "content": content}
         else:
             response["error"] = {"code": -32601, "message": "Unsupported workspace MCP method."}

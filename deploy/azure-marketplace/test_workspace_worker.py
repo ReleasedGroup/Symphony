@@ -1,3 +1,4 @@
+import base64
 import importlib.util
 import json
 import os
@@ -42,6 +43,14 @@ class WorkspaceWorkerTests(unittest.TestCase):
                 files.operate(root, "delete_file", {"path": create["path"], "expectedRevision": result["revision"]})
             files.operate(root, "delete_file", {"path": create["path"], "expectedRevision": updated["revision"]})
             self.assertFalse((root / create["path"]).exists())
+
+    def test_binary_files_round_trip_and_images_are_returned_to_codex(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            value = base64.b64encode(b"\x89PNG\r\n\x1a\nfixture").decode()
+            written = files.operate(tmp, "write_file", {"path":"sample.png", "text":value, "encoding":"base64", "expectedRevision":None})
+            image = files.operate(tmp, "read_file", {"path":"sample.png", "encoding":"image"})
+            self.assertEqual(image, {"kind":"image","mimeType":"image/png","data":value, **written})
+            self.assertEqual(files.operate(tmp, "read_file", {"path":"sample.png","encoding":"base64"})["text"], value)
 
     def test_sibling_links_metadata_and_special_files_are_inaccessible(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -119,6 +128,9 @@ class WorkspaceWorkerTests(unittest.TestCase):
         with patch.object(context, "fetch", side_effect=github):
             result = context.github_context("github_issue", 106, {"githubOwner":"ReleasedGroup","githubRepo":"Symphony"}, "fixture")
             self.assertEqual(result["title"], "Marketplace")
+            self.assertIsNone(result["nextPage"])
+            context.github_context("github_issue", 106, {"githubOwner":"ReleasedGroup","githubRepo":"Symphony"}, "fixture", page=2)
+            self.assertTrue(calls[-1][0].endswith("page=2"))
             self.assertTrue(all(url.startswith("https://api.github.com/repos/ReleasedGroup/Symphony/issues/106") and
                                 hosts == {"api.github.com"} and headers["Authorization"] == "Bearer fixture" for url,hosts,headers in calls))
         with patch.object(context, "fetch", return_value=("https://docs.github.com/", "text/html", b"<p>public</p><script>ignored</script>")) as fetch:

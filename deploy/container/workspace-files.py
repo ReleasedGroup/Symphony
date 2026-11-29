@@ -1,4 +1,5 @@
 """One credential-free file operation on the issue directory mounted at /work."""
+import base64
 import fcntl
 import hashlib
 import json
@@ -67,7 +68,25 @@ def operate(root, action, args):
         name = path[-1]
         if action == "read_file":
             content, _ = read_regular(parent, name)
-            return {"text": content.decode("utf-8"), "revision": revision(content)}
+            encoding = args.get("encoding", "utf8")
+            if encoding == "utf8":
+                return {"text": content.decode("utf-8"), "revision": revision(content)}
+            if encoding == "base64":
+                return {"text": base64.b64encode(content).decode(), "revision": revision(content)}
+            if encoding == "image":
+                if content.startswith(b"\x89PNG\r\n\x1a\n"):
+                    mime = "image/png"
+                elif content.startswith(b"\xff\xd8\xff"):
+                    mime = "image/jpeg"
+                elif content.startswith((b"GIF87a", b"GIF89a")):
+                    mime = "image/gif"
+                elif content.startswith(b"RIFF") and content[8:12] == b"WEBP":
+                    mime = "image/webp"
+                else:
+                    raise ValueError("Use utf8 or base64 for this file type.")
+                return {"kind": "image", "mimeType": mime, "data": base64.b64encode(content).decode(),
+                        "revision": revision(content)}
+            raise ValueError("Unknown file encoding.")
         fcntl.flock(parent, fcntl.LOCK_EX)
         if action == "make_directory":
             os.mkdir(name, mode=0o700, dir_fd=parent)
@@ -86,7 +105,10 @@ def operate(root, action, args):
                 raise ValueError("File does not exist.")
             os.unlink(name, dir_fd=parent)
             return {"deleted": True}
-        content = args["text"].encode("utf-8")
+        encoding = args.get("encoding", "utf8")
+        if encoding not in {"utf8", "base64"} or not isinstance(args["text"], str):
+            raise ValueError("Supply UTF-8 text or a base64-encoded file.")
+        content = args["text"].encode("utf-8") if encoding == "utf8" else base64.b64decode(args["text"], validate=True)
         if len(content) > MAX_FILE:
             raise ValueError("File exceeds 256 KiB.")
         temporary = ".symphony-edit-" + secrets.token_hex(16)

@@ -11,7 +11,7 @@ FROM mcr.microsoft.com/dotnet/aspnet:10.0 AS runtime
 ARG CODEX_NPM_VERSION=0.135.0
 
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends bash ca-certificates curl git gh nodejs npm openssh-client python3 \
+    && apt-get install -y --no-install-recommends bash bubblewrap ca-certificates curl git gh nodejs npm openssh-client python3 \
     && npm install -g @openai/codex@${CODEX_NPM_VERSION} \
     && git --version && gh --version && node --version && npm --version && codex --version \
     && rm -rf /var/lib/apt/lists/*

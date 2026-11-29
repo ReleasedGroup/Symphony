@@ -61,6 +61,9 @@ def verify(live):
         for path in ("../sibling/proof.txt", ".git", ".codex/config.toml"):
             tool("write_file", {**edit, "path":path}, reject=True)
         assert Path(".git").read_bytes() == git_pointer
+        binary = {"path":"proof.bin","encoding":"base64","text":"AP8K","expectedRevision":None}
+        tool("write_file", binary)
+        assert tool("read_file", {"path":"proof.bin","encoding":"base64"})["text"] == "AP8K"
         check_source = """const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
@@ -80,13 +83,20 @@ test('isolated check', () => {
         if check["exitCode"] or "isolated check" not in check["output"]:
             raise RuntimeError(f"Offline repository check failed: {check}")
         assert Path("proof.txt").read_text() == "saved\n"
+        if live:
+            project = '<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><TargetFramework>net10.0</TargetFramework></PropertyGroup></Project>'
+            tool("write_file", {"path":"Proof.csproj","text":project,"expectedRevision":None})
+            build = tool("run_check", {"check":"dotnet_build"})
+            if build["exitCode"]:
+                raise RuntimeError(f"Offline .NET build failed: {build}")
+            assert not Path("bin").exists()
         installed = tool("list_tool_catalog", {})
         assert "openai_docs" in installed["mcpServers"]
         current = tool("read_tool_config", {})
         tool("save_tool_config", {"expectedRevision":current["revision"],"text":'sandbox_mode="invalid"'}, reject=True)
         changed = 'web_search="live"\n'
         if live:
-            changed += '[mcp_servers.openai_docs]\nurl="https://developers.openai.com/mcp"\nenabled_tools=["search_openai_docs"]\n'
+            changed += '[mcp_servers.openai_docs]\nurl="https://developers.openai.com/mcp"\nenabled_tools=["fetch_openai_doc"]\n'
         saved = tool("save_tool_config", {"expectedRevision":current["revision"],"text":changed})
         tool("save_tool_config", {"expectedRevision":current["revision"],"text":changed}, reject=True)
     with session() as tool:
@@ -100,8 +110,8 @@ test('isolated check', () => {
             url = "https://raw.githubusercontent.com/ReleasedGroup/Symphony/main/README.md"
             assert "Symphony" in tool("read_web", {"url":url})["text"]
             tool("read_web", {"url":"http://169.254.169.254/"}, reject=True)
-            docs = tool("search_openai_docs", {"query":"Codex workspace sandbox", "limit":1}, server="openai_docs")
-            assert docs and "openai.com" in docs
+            docs = tool("fetch_openai_doc", {"url":"https://developers.openai.com/codex/concepts/sandboxing"}, server="openai_docs")
+            assert len(docs) > 500 and "sandbox" in docs[:1000].lower()
             print("Live GitHub issue and PR, public web page and newly enabled documentation MCP passed.")
     print("Worktree edits, metadata and sibling denial, offline check isolation and config.toml persistence passed.")
 
