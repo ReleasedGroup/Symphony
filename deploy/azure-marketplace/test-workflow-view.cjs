@@ -6,6 +6,7 @@ const { resolve } = require("node:path");
 const assets = resolve(__dirname, "../../src/Symphony.Host/wwwroot/assets");
 const url = text => "data:text/javascript;base64," + Buffer.from(text).toString("base64");
 const ui = url(fs.readFileSync(resolve(assets, "ui.js"), "utf8"));
+const mcp = url(fs.readFileSync(resolve(assets, "codex-mcp.js"), "utf8").replace('"./ui.js"', JSON.stringify(ui)));
 const elements = new Map(), listeners = {};
 const element = id => {
   if (!elements.has(id)) elements.set(id, { innerHTML: "", value: "", classList: { toggle() {} } });
@@ -13,10 +14,13 @@ const element = id => {
 };
 global.document = { getElementById: element, querySelector() { return null; }, addEventListener(name, fn) { listeners[name] = fn; } };
 let access = "read-only", writes = 0, revision = "abcd", source = "model = \"fixture\"\n";
+let available = [];
 global.fetch = async (path, options) => {
   const headers = new Headers({ "Content-Type": "application/json" });
   let body;
-  if (path === "/api/v1/config") body = ["codex", "host", "tools"];
+  if (path === "/api/v1/config") body = available;
+  else if (path === "/api/v1/config/codex" && !available.includes("codex"))
+    return new Response(JSON.stringify({error: {message: "Upgrade to enable instance configuration."}}), {status: 403, headers});
   else if (path === "/api/v1/workflow") {
     headers.set("X-Symphony-Workflow-Access", access);
     body = { frontMatterText: "tracker: <example>", promptTemplate: "Test instructions", contentRevision: revision };
@@ -27,16 +31,30 @@ global.fetch = async (path, options) => {
   return new Response(JSON.stringify(body), { headers });
 };
 (async () => {
-  const { openConfig, hasDraft } = await import(url(fs.readFileSync(resolve(assets,"configuration.js"),"utf8").replace('"./ui.js"', JSON.stringify(ui))));
+  const { appendMcp } = await import(mcp);
+  const original = '\r\n# Keep this comment\r\n[profile.fixture]\r\nmodel = "custom"';
+  const generated = appendMcp(original, "docs", "https://example.com/mcp", ['list', 'a"b']);
+  assert.equal(generated, original + '\r\n\r\n[mcp_servers."docs"]\r\nurl = "https://example.com/mcp"\r\nenabled_tools = ["list", "a\\"b"]\r\n');
+  assert.equal(appendMcp("", "docs", "https://example.com", []), '[mcp_servers."docs"]\nurl = "https://example.com"\n');
+  assert.equal(appendMcp("# existing\n\n", "docs", "https://example.com", []), '# existing\n\n[mcp_servers."docs"]\nurl = "https://example.com"\n');
+  const { openConfig, hasDraft } = await import(url(fs.readFileSync(resolve(assets, "configuration.js"), "utf8")
+    .replace('"./ui.js"', JSON.stringify(ui)).replace('"./codex-mcp.js"', JSON.stringify(mcp))));
   const panel = element("view-config");
   await openConfig("workflow");
   assert.match(panel.innerHTML, /readonly/); assert.doesNotMatch(panel.innerHTML, /data-edit="save"/);
   assert.match(panel.innerHTML, /&lt;example&gt;/); assert.match(panel.innerHTML, /Reporting options/);
-  access = "scoped";
   const click = action => listeners.click({target: {closest(selector) { return selector === "[data-edit]" ? {dataset: {edit: action}} : null; }}});
+  await openConfig("codex");
+  assert.match(panel.innerHTML, /<h2>config.toml<\/h2>/);
+  assert.match(element("edit-feedback").innerHTML, /Upgrade/); assert.doesNotMatch(panel.innerHTML, /data-edit="mcp"/);
+  available = ["codex", "host", "tools"]; access = "scoped";
+  click("reload"); await new Promise(setImmediate);
+  await openConfig("workflow");
   click("reload"); await new Promise(setImmediate);
   assert.match(panel.innerHTML, /data-edit="save"/);
   await openConfig("codex");
+  assert.match(panel.innerHTML, /<label for="config-source">TOML source/);
+  assert.match(panel.innerHTML, /data-edit="mcp"/);
   const input = element("config-source"); input.id = "config-source"; input.value = "# Draft\n" + source;
   listeners.input({ target: input }); assert.equal(hasDraft(), true);
   await openConfig("host"); await openConfig("codex"); assert.match(panel.innerHTML, /# Draft/);

@@ -9,7 +9,7 @@ const pages = {
   config: ["Configuration", "Edit the files that configure this instance."],
   instance: ["Instance", "Host health, coordination leases and provider limits."]
 };
-let view, snapshot, runtime, health, detail, issueError, selected, syncing = false, automatic = true;
+let view, activeNav, snapshot, runtime, health, detail, issueError, selected, syncing = false, automatic = true;
 let loadGeneration = 0;
 
 function route() {
@@ -17,16 +17,19 @@ function route() {
   if (page === "main") return;
   const next = page === "issue" ? "issues" : Object.hasOwn(pages, page) ? page : "overview";
   if (view === "logs" && next !== "logs") closeLogs();
-  const moved = next !== view;
+  const nav = next === "config" && identifier === "codex" ? "codex" : next;
+  const moved = nav !== activeNav;
+  activeNav = nav;
   view = next;
   document.querySelectorAll("[data-view]").forEach(section => { section.hidden = section.dataset.view !== view; });
   document.querySelectorAll("[data-nav]").forEach(anchor => {
-    if (anchor.dataset.nav === view) anchor.setAttribute("aria-current", "page");
+    if (anchor.dataset.nav === nav) anchor.setAttribute("aria-current", "page");
     else anchor.removeAttribute("aria-current");
   });
-  el("page-title").textContent = pages[view][0];
-  el("page-subtitle").textContent = pages[view][1];
-  document.title = pages[view][0] + " · Symphony Control Room";
+  const [title, subtitle] = nav === "codex" ? ["Codex settings", "Models, web search and MCP servers for new sessions."] : pages[view];
+  el("page-title").textContent = title;
+  el("page-subtitle").textContent = subtitle;
+  document.title = title + " · Symphony Control Room";
   actions();
   if (view === "logs" && moved) void openLogs();
   if (view === "config") void openConfig(identifier);

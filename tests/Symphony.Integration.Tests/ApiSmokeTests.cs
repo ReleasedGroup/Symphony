@@ -522,6 +522,7 @@ public sealed class ApiSmokeTests
     [InlineData("/assets/dashboard.css", "text/css")]
     [InlineData("/assets/dashboard.js", "text/javascript")]
     [InlineData("/assets/configuration.js", "text/javascript")]
+    [InlineData("/assets/codex-mcp.js", "text/javascript")]
     [InlineData("/assets/logs.js", "text/javascript")]
     [InlineData("/assets/ui.js", "text/javascript")]
     [InlineData("/assets/fonts/dm-sans.woff2", "font/woff2")]

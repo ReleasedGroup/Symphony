@@ -1,4 +1,5 @@
 import { el, html, icon, request, send } from "./ui.js";
+import { addMcpServer } from "./codex-mcp.js";
 
 const files = {
   workflow: ["WORKFLOW.md", "YAML + Markdown", "file-text"],
@@ -20,7 +21,7 @@ export async function openConfig(key) {
     available = ["workflow", ...result.data.filter(k => Object.hasOwn(files, k))];
   } catch { /* The workflow endpoint also supports older installs. Each file reports its own errors. */ }
   if (selected !== active) return;
-  if (!available.includes(active)) active = "workflow";
+  if (!available.includes(active) && active !== "codex") active = "workflow";
   if (!entries.has(active)) await read(active);
   draw();
 }
@@ -45,8 +46,8 @@ async function read(key) {
 
 function guidance(key, entry) {
   if (key === "codex") return entry?.managed ?
-    "New sessions use this TOML. Add an HTTPS MCP to the tool catalog, then enable its URL and tools here. The deployment supplies the provider and sandbox." :
-    "New Codex sessions load this TOML from the service account’s Codex home. Configure models, MCP servers and tools here.";
+    "Edit the instance TOML or add an MCP from the tool catalog. The deployment supplies the provider and sandbox." :
+    "Edit the service account’s TOML directly or use the form to add an HTTPS MCP server.";
   if (key === "tools") return "Register HTTPS MCP endpoints and their allowed tools, and the hosts workers may read. Changes apply to subsequent tool calls and sessions.";
   if (key === "host") return entry?.managed ?
     "Set logging levels, coordination lease TTL and runtime defaults. Restart Symphony to apply startup settings. Azure supplies identity, storage and HTTP binding." :
@@ -62,6 +63,7 @@ function draw() {
   const choice = available.map(k => `<a href="#config/${k}" class="file-choice" ${active === k ? 'aria-current="page"' : ""}>
     ${icon(files[k][2])}<span><strong>${files[k][0]}</strong><small>${files[k][1]}</small></span>${entries.get(k)?.dirty ? '<b title="Unsaved changes">●</b>' : ""}</a>`).join("");
   const field = active === "workflow" ? workflowPart : "text";
+  const label = active === "codex" ? "TOML source" : active !== "workflow" ? name : field === "frontMatterText" ? "Workflow YAML" : "Worker instructions";
   const revision = entry?.original?.contentRevision || entry?.original?.revision;
   el("view-config").innerHTML = `<div class="config-grid"><nav class="panel file-list" aria-label="Configuration files"><h2>Files</h2>${choice}</nav>
     <section class="panel editor" id="workflow-editor"><div class="editor-head"><span class="file-icon">${icon(glyph)}</span>
@@ -70,8 +72,10 @@ function draw() {
     ${active === "workflow" && entry?.original ? `<div class="segment" aria-label="Workflow sections">
       <button data-part="frontMatterText" aria-pressed="${field === "frontMatterText"}">Workflow YAML</button>
       <button data-part="promptTemplate" aria-pressed="${field === "promptTemplate"}">Worker instructions</button></div>` : ""}
-    ${entry?.original ? `<label class="sr-only" for="config-source">${active === "workflow" ? field === "frontMatterText" ? "Workflow YAML" : "Worker instructions" : name}</label>
-      <textarea id="config-source" class="source" spellcheck="false" autocapitalize="off" autocomplete="off" ${entry.busy || entry.readOnly ? "readonly" : ""}>${html(entry.draft[field])}</textarea>
+    ${entry?.original ? `<div class="${active === "codex" ? "source-toolbar" : "sr-only"}"><label for="config-source">${label}</label>
+      ${active === "codex" && !entry.readOnly ? `<button class="button" data-edit="mcp" ${entry.busy ? "disabled" : ""}>${icon("plug")} Add MCP server</button>` : ""}</div>
+      <textarea id="config-source" class="source" spellcheck="false" autocapitalize="off" autocomplete="off" ${entry.busy || entry.readOnly ? "readonly" : ""}>
+${html(entry.draft[field])}</textarea>
       <div class="editor-meta"><span>${icon("git-branch")} Revision <code>${html(revision?.slice(0, 9).toLowerCase() || "unknown")}</code></span>
       <span id="line-count"></span></div>` : entry?.message ? "" : '<p class="loading">Reading file…</p>'}
     ${entry?.masked ? '<p class="notice">Credentials are masked. Leave their placeholders at the same keys to preserve them.</p>' : ""}
@@ -98,14 +102,17 @@ function chrome() {
   if (validate) validate.disabled = entry.busy;
 }
 
-document.addEventListener("input", event => {
-  if (event.target.id !== "config-source") return;
+function changeSource(value) {
   const entry = entries.get(active);
   if (!entry || entry.readOnly || entry.busy) return;
-  entry.draft[active === "workflow" ? workflowPart : "text"] = event.target.value;
+  entry.draft[active === "workflow" ? workflowPart : "text"] = value;
   entry.dirty = ["frontMatterText", "promptTemplate", "text"].some(k => entry.draft[k] !== entry.original[k]);
   entry.message = ""; entry.error = false;
   chrome();
+}
+
+document.addEventListener("input", event => {
+  if (event.target.id === "config-source") changeSource(event.target.value);
 });
 
 async function write(key, validate) {
@@ -131,8 +138,23 @@ document.addEventListener("click", event => {
   const action = event.target.closest("[data-edit]")?.dataset.edit;
   if (action === "reload" && (!entries.get(active)?.dirty || window.confirm("Discard your unsaved changes and reload this file?"))) void read(active);
   if (action === "save" || action === "validate") void write(active, action === "validate");
+  if (action === "mcp") void insertMcp();
   if (action === "report") void reporting();
 });
+
+async function insertMcp() {
+  const entry = entries.get("codex");
+  if (active !== "codex" || !entry?.draft || entry.busy || entry.readOnly) return;
+  const text = entry.draft.text;
+  const updated = await addMcpServer(text, entry.original.revision, entry.managed);
+  if (updated === undefined || active !== "codex" || entries.get("codex") !== entry || entry.draft.text !== text) return;
+  const source = el("config-source");
+  source.value = updated;
+  changeSource(updated);
+  source.focus();
+  source.setSelectionRange(source.value.length, source.value.length);
+  source.scrollTop = source.scrollHeight;
+}
 
 async function reporting() {
   const dialog = document.createElement("dialog");

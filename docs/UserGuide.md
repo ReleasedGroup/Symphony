@@ -110,7 +110,11 @@ Important settings:
 - `hooks.*`: lifecycle hooks and timeout
 - `server.port`: optional HTTP bind override
 
-Open **Configuration** to edit workflow YAML and instructions, the host’s `appsettings.json`, or the Codex service account’s `config.toml`. Marketplace operators can also register HTTPS MCPs and allowed tools in the catalog. Validate a draft before saving, or navigate to another file without losing the draft. Masked values preserve the credential at its original key. If another operator saves first, copy your draft and reload the current file before reapplying it.
+Open **Codex settings** in the main navigation to edit the service account’s `config.toml`. Change a model, web search mode or existing MCP directly in **TOML source**. To connect an HTTPS MCP, choose **Add MCP server**. On Marketplace, select a server and its tools from the saved catalog. On a self-managed instance, enter its name, URL and optional tool list. **Add to draft** validates the proposed TOML. **Save changes** writes the file for new Codex sessions.
+
+![Codex settings with the OpenAI documentation MCP enabled in a sample instance](images/codex-settings.png)
+
+Open **Configuration** for workflow YAML and instructions, the host’s `appsettings.json`, and the Marketplace tool catalog. Switching files keeps unsaved drafts. Leave masked credentials at their original keys to preserve their values. If another operator saves first, copy your draft and reload the current file before reapplying it.
 
 `tracker.api_key` supports `$ENV_VAR` indirection. Symphony validates that required secrets exist without logging their values.
 
