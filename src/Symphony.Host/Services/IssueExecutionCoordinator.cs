@@ -197,8 +197,9 @@ public sealed class IssueExecutionCoordinator(
                     }
                     catch (Exception ex) when (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
                     {
+                        isEligible = false;
                         logger.LogWarning(
-                            "Continuation eligibility refresh failed for issue {IssueIdentifier}, run {RunId}; preserving successful outcome and normal continuation retry.",
+                            "Continuation eligibility refresh failed for issue {IssueIdentifier}, run {RunId}; stopping continuation because eligibility could not be verified.",
                             request.Issue.Identifier, request.RunId);
                     }
                 }
@@ -208,7 +209,7 @@ public sealed class IssueExecutionCoordinator(
                     releaseClaim = true;
                     releaseStatus = RunStatusNames.Succeeded;
                     await AppendEventAsync(dbContext, request, "continuation_stopped", LogLevel.Information,
-                        "Issue is no longer eligible for execution; continuation stopped.", cancellationToken);
+                        "Issue eligibility was not confirmed; continuation stopped.", cancellationToken);
                 }
                 else
                 {
