@@ -10,7 +10,7 @@ A standard public IP with a predictable Azure DNS name, a dedicated network and 
 
 SQLite and Git worktrees stay on local managed-disk-backed storage, not an Azure Files network share. The plan intentionally avoids autoscaling. Deploy a new isolated instance with distinct credentials and state for each repository. The OS disk is detached on VM deletion; arrange backups and disk cleanup as part of your retention policy. A VM, managed disk and public IP incur Azure charges.
 
-The single VM is the execution and recovery unit for one repository. Git worktrees, the SQLite database and offline builds need local disk and a Docker host. Caddy provides public TLS and OAuth2 Proxy enforces Entra operator access. File operations and repository checks start short-lived local workers. GitHub reads and reviewed writes use separate on-demand host services with different credentials. A VM outage pauses work on that repository until the instance and its disk recover.
+The single VM is the execution and recovery unit for one repository. Git worktrees, the SQLite database and offline builds need local disk and a Docker host. Caddy provides public TLS and OAuth2 Proxy enforces Entra operator access. File operations and repository checks start short-lived local workers. On-demand host services handle GitHub reads and reviewed writes using the repository PAT supplied during setup. A VM outage pauses work on that repository until the instance and its disk recover.
 
 Azure Managed Run Command installs Docker, pulls the selected Symphony digest and copies the host installer and helpers from that image. It checks each host file against the SHA-256 manifest in the Marketplace ZIP before executing the installer. The same release supplies the engine, MCP tools and host services. The Azure template provisions one compute host for all of these services.
 
@@ -43,7 +43,7 @@ flowchart LR
    - **Create dedicated identity and vault** creates a new user-assigned managed identity, a dedicated RBAC-enabled Key Vault, three provider secret records and a Key Vault Secrets User grant scoped to that vault. Azure requires permission to deploy the resources and assign that role. Enter provider-issued values in the masked fields; they are ARM `secureString` inputs to the secret resources, not VM configuration or deployment outputs. Do not enable ARM request/response debugging. Use a fresh resource group; redeploying this mode can create new secret versions. The vault has soft delete and purge protection.
    - **Use existing identity and vault references** accepts the identity resource ID and three provider secret URIs. Grant the identity read access to the selected secrets. The deploying principal needs permission to attach it, and the VM must reach the vault's data endpoint. This is the default for direct ARM callers omitting `credentialMode`.
    - Both credential modes use three provider credentials.
-   - A fine-grained GitHub token scoped to the configured repository. Grant read access to Issues, Contents and Pull requests so Symphony can read the issue, clone the repository and include linked PR context. [Create a fine-grained GitHub token](https://github.com/settings/personal-access-tokens/new)
+   - One fine-grained GitHub PAT scoped to the configured repository. Grant **Issues**, **Contents** and **Pull requests** read and write access for approved issue edits, branch creation, PRs and merges. For external publication, the setup PAT needs read access to those resources. [Create a fine-grained GitHub token](https://github.com/settings/personal-access-tokens/new)
    - An approved OpenAI API key issued by the operator's [OpenAI Platform project](https://platform.openai.com/api-keys). Use a dedicated budgeted project. The wizard stores the value; it does not mint either provider's credential.
    - The Entra web application client secret.
    - For **Issue dispatch**, leave **Standalone** selected to run on this VM. **Managed by a signing controller** additionally requires a dedicated signing key shared with that controller. The wizard can generate a key in a new vault or accept an existing secret URI.
@@ -74,19 +74,19 @@ Direct ARM deployments default to `dispatchMode=standalone`. For an existing sig
 
 ### Switch a running preview to standalone
 
-Marketplace install records from v0.1.23 use managed dispatch. Restarting that release or replaying its installer preserves that choice. The host migration below works with the original v0.1.23 launcher or a managed installation whose launcher matches this checkout. It preserves the installed engine digest, instance generation, workflow, Codex configuration, SQLite database and Git worktrees.
+Marketplace install records from v0.1.23 use managed dispatch. Restarting that release or replaying its installer preserves that choice. The host migration below works with the original v0.1.23 launcher or a managed installation whose launcher matches this checkout. The v0.1.23 migration pairs the new launcher with its matching digest-pinned engine. It saves the old launcher, image reference and installation record for rollback. The instance generation, workflow, Codex configuration, SQLite database and Git worktrees stay on the VM.
 
 1. Review the open issues carrying every execution label. Stop renewals from any controller and retire any other dispatcher for this execution scope. A standalone instance can claim eligible work as soon as you resume it.
 2. Call `POST /api/v1/management/drain?timeout_ms=30000` through the operator gateway. Wait for HTTP 200 and `quiescent=true`. Back up the disk using your normal recovery procedure.
-3. Place `migrate-standalone.sh` and `bootstrap.sh` from the same reviewed release checkout in a root-owned directory on the VM. Run the following as a VM administrator from that directory.
+3. Place `migrate-standalone.sh` and `bootstrap.sh` from the same reviewed release checkout in a root-owned directory on the VM. Set `SYMPHONY_RELEASE_IMAGE` to its full image reference from `symphony-container-image.txt`. Preload private preview images using an identity with pull access to that registry. Run the following from the reviewed directory.
 
 ```sh
 sudo systemctl stop symphony-marketplace.service
-sudo bash ./migrate-standalone.sh apply
+sudo bash ./migrate-standalone.sh apply "$SYMPHONY_RELEASE_IMAGE"
 sudo systemctl start symphony-marketplace.service
 ```
 
-4. Check that the service is active and the management status still reports `paused=true` and `dispatchDeniedReason=null`. Call `POST /api/v1/management/resume` to start polling immediately. A v0.1.23 engine reports the selected mode in the systemd journal on startup. New engine releases also expose `dispatchMode` in the API and dashboard.
+4. Check that the service is active and the management status still reports `paused=true` and `dispatchDeniedReason=null`. Call `POST /api/v1/management/resume` to start polling immediately. The journal, management status and dashboard’s **Instance** view show the selected dispatch mode. The migrated preview uses its setup PAT for reviewed publication.
 
 To return to managed dispatch, drain and stop the service, run `sudo bash ./migrate-standalone.sh rollback`, then start the service. The saved record and launcher live in the root-only `/etc/symphony-marketplace/dispatch-before-standalone` directory. A managed restart requires a fresh valid renewal before resuming. Keep the original signing secret available for rollback.
 
@@ -117,7 +117,7 @@ The `run_check` tool supports .NET build and test, Node's test runner, npm test 
 
 ### Publishing GitHub changes
 
-For publication on the VM, supply the **Reviewed GitHub actions token URL** in the Marketplace wizard. Use a separate fine-grained token limited to the installed repository, with Issues, Contents and Pull requests set to read and write. The VM identity needs secret read access. The publisher receives the value through a private systemd credential. The model and worktree workers receive the operation result.
+**From this VM** uses the setup GitHub PAT for reviewed issue edits, branches, PRs and merges. Leave **Override the GitHub publication token** blank. To use a dedicated writer identity, enter its Key Vault secret URI in the override field. The publisher receives the token through a private systemd credential. Codex reads repository context through the workspace MCP and receives publication receipts. The raw `github_graphql` tool is disabled for Marketplace agent sessions.
 
 Codex reads the base SHA using `github_base_branch` and uses `github_publication_actions` to discover action fields. It can create an issue and edit, comment on or close its assigned issue. It can also create an issue branch, publish a ready PR with UTF-8 file changes, update the PR's files or description, comment and merge. PR changes apply to the assigned issue's Symphony branches in the installed repository. A merge checks the reviewed head SHA, the configured base and GitHub's mergeability. Branch rules still apply. Each proposal expires in two hours.
 
@@ -125,7 +125,7 @@ Codex reads the base SHA using `github_base_branch` and uses `github_publication
 2. On the VM, run `sudo symphony-github-publication review --id "$id"`. Check the repository, base, issue, action and every file or text change. Obtain the immutable repository ID from `gh api repos/OWNER/REPO --jq .node_id` using a trusted account.
 3. Approve the reviewed proposal with `sudo symphony-github-publication approve --id "$id" --confirm "$digest" --repository-id "$repo_id"`. Codex calls `github_execute_approved` with the ID and digest and reads the receipt with `github_publication_status`. Approval applies to this one action.
 
-If the write credential is bound to an operator environment, leave the wizard's writer URL empty. After Codex requests execution, run `sudo symphony-github-publication claim --id "$id" --confirm "$digest"` on the VM. Transfer that JSON over an authenticated operator channel. Use the matching release's publisher on the credentialed machine and record its JSON receipt on the VM.
+For external publication, choose **From an operator environment** in the wizard. Install records created before this field existed continue using their configured override or external publication until explicitly migrated. After Codex requests execution, run `sudo symphony-github-publication claim --id "$id" --confirm "$digest"` on the VM. Transfer that JSON over an authenticated operator channel. Use the matching release's publisher on the credentialed machine and record its JSON receipt on the VM.
 
 ```sh
 python3 -I -B deploy/azure-marketplace/github_publication.py publish \

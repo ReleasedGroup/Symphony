@@ -211,7 +211,7 @@ The current v1 trust posture is permissive:
 - user-input requests fail the run immediately
 - unsupported dynamic tool calls return a structured failure result and the session continues
 - supported tool execution failures return a structured failure result and are recorded as `tool_call_failed`
-- `github_graphql` is advertised and uses Symphony's configured GitHub endpoint and PAT
+- Self-managed sessions advertise `github_graphql` using Symphony’s configured GitHub endpoint and PAT. Azure Marketplace sessions use the workspace MCP for GitHub reads and reviewed writes. One repository-scoped setup PAT can serve both.
 
 `github_graphql` accepts either:
 

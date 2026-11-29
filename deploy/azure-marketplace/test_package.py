@@ -49,13 +49,42 @@ class MarketplacePackageTest(unittest.TestCase):
         self.assertIn('MarketplaceReporting__ProofHash=$options_hash', script)
         self.assertNotIn('MarketplaceReporting__Proof=$options_proof', script)
 
-    def test_separate_writer_reference_and_versioned_aliases(self):
+    def test_writer_may_share_the_setup_pat_or_use_a_dedicated_reference(self):
         tracker = self.config()["githubSecret"]
-        self.assertEqual(self.validate({"githubWriteSecret": tracker + "/" + "a" * 32}).returncode, 1)
+        self.assertEqual(self.validate({"githubWriteSecret": tracker + "/" + "a" * 32}).returncode, 0)
         writer = tracker.rsplit("/", 1)[0] + "/reviewed-writer"
         self.assertEqual(self.validate({"githubWriteSecret": writer}).returncode, 0)
         self.assertNotEqual(self.validate({"githubWriteSecret": writer, "publisherSecret": writer}).returncode, 0)
+        for name in ('codexSecret', 'oidcSecret', 'leaseSecret'):
+            self.assertNotEqual(self.validate({"githubWriteSecret": self.config()[name]}).returncode, 0)
+        self.assertNotEqual(self.validate({"githubPublicationMode": "external", "githubWriteSecret": writer}).returncode, 0)
+        self.assertNotEqual(self.validate({"githubPublicationMode": "unknown"}).returncode, 0)
 
+    def test_publication_uses_the_setup_token_by_default_and_preserves_external_publication(self):
+        params = self.template['parameters']
+        fields = {e['name']: e for step in self.ui['parameters']['steps'] for e in step['elements']}
+        self.assertEqual(params['githubPublicationMode']['defaultValue'], 'vm')
+        self.assertEqual(fields['githubPublicationMode']['defaultValue'], 'From this VM')
+        self.assertIn("githubPublicationMode, 'vm'", fields['githubWriteSecret']['visible'])
+        source = self.bootstrap.read_text()
+        start = source.index('publication_mode=$(p ')
+        block = source[start:source.index('mv /run/symphony-publication/writer.new', start)]
+        block = block.replace('/run/symphony-publication/writer.new', 'writer.new')
+        fixture = """set -eu
+gh=setup-fixture
+p() { jq -er "$1" config.json; }
+secret() { test "$1" = .githubWriteSecret; printf '%s' override-fixture; }
+"""
+        for record, expected in [({'githubPublicationMode': 'vm'}, 'setup-fixture'),
+                                 ({'githubPublicationMode': 'vm', 'githubWriteSecret': 'override'}, 'override-fixture'),
+                                 ({'githubPublicationMode': 'external'}, ''), ({}, ''),
+                                 ({'githubWriteSecret': 'legacy-override'}, 'override-fixture')]:
+            with self.subTest(record=record), tempfile.TemporaryDirectory() as directory:
+                path = Path(directory)
+                (path / 'config.json').write_text(json.dumps(record))
+                result = subprocess.run(['bash', '-c', fixture + block], cwd=path, capture_output=True, text=True)
+                self.assertEqual((result.returncode, result.stdout, result.stderr), (0, '', ''))
+                self.assertEqual((path / 'writer.new').read_text(), expected)
 
     def test_wizard_uses_installer_instructions_and_limits(self):
         step = next(step for step in self.ui['parameters']['steps'] if step['name'] == 'workflow')
@@ -458,9 +487,11 @@ cp -- "$2" "$SIMULATED_VAULT"
             original_bytes = json.dumps(original).encode()
             config.write_bytes(original_bytes)
 
-            def run(action):
-                return subprocess.run(['bash', '-c', 'source "$1"; migrate_files "$2" "$3" "$4" "$5"',
-                    '--', script, action, path, launcher, self.bootstrap], capture_output=True)
+            release = 'ghcr.io/example/symphony@sha256:' + 'b' * 64
+            def run(action, image=None):
+                argument = (release if action == 'apply' else '') if image is None else image
+                return subprocess.run(['bash', '-c', 'source "$1"; migrate_files "$2" "$3" "$4" "$5" "$6"',
+                    '--', script, action, path, launcher, self.bootstrap, argument], capture_output=True)
 
             launcher.write_text(source + '# local edit\n')
             self.assertNotEqual(run('apply').returncode, 0)
@@ -468,9 +499,12 @@ cp -- "$2" "$SIMULATED_VAULT"
             launcher.write_text(source)
             for _ in range(2):
                 self.assertEqual(run('apply').returncode, 0)
-                self.assertEqual(json.loads(config.read_bytes()), {**original, 'dispatchMode': 'standalone', 'leaseSecret': ''})
+                self.assertEqual(json.loads(config.read_bytes()), {**original, 'dispatchMode': 'standalone',
+                                 'leaseSecret': '', 'githubPublicationMode': 'vm', 'symphonyImage': release})
                 self.assertEqual(config.stat().st_mode & 0o777, 0o600)
             standalone = config.read_bytes()
+            self.assertNotEqual(run('apply', original['symphonyImage']).returncode, 0)
+            self.assertEqual(config.read_bytes(), standalone)
             config.write_text(json.dumps({**original, 'githubRepo': 'changed'}))
             self.assertNotEqual(run('rollback').returncode, 0)
             self.assertEqual(json.loads(config.read_bytes())['githubRepo'], 'changed')

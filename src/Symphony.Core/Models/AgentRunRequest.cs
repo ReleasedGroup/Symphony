@@ -13,4 +13,5 @@ public sealed record AgentRunRequest(
     string ThreadSandbox,
     string TurnSandboxPolicy,
     int ReadTimeoutMs,
-    TrackerQuery? TrackerQuery = null);
+    TrackerQuery? TrackerQuery = null,
+    bool AllowGitHubGraphQlTool = true);

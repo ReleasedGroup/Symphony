@@ -16,6 +16,7 @@ jq -e '
   def id: type == "string" and test("^[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}$");
   def image: type == "string" and test("^[a-z0-9]+([.:-][a-z0-9]+)+(/[a-z0-9]+([._-][a-z0-9]+)*)+@sha256:[a-f0-9]{64}$");
   def secret: type == "string" and test("^https://[a-z0-9-]{3,24}\\.vault\\.azure\\.net/secrets/[A-Za-z0-9-]{1,127}(/[0-9a-fA-F]{32})?$");
+  def secretname: ascii_downcase | split("/")[0:5] | join("/");
   def interval($a;$b): type == "number" and . == floor and . >= $a and . <= $b;
   (.tenantId|id) and (.entraClientId|id) and (.entraOperatorGroupId|id) and (.identityClientId|id) and
   (.fqdn|test("^[a-z0-9]([a-z0-9-]{1,61}[a-z0-9])?\\.[a-z0-9]+\\.cloudapp\\.azure\\.com$")) and
@@ -33,9 +34,14 @@ jq -e '
   (if (.dispatchMode == "standalone") then (.leaseSecret == null or .leaseSecret == "")
    elif (has("dispatchMode")|not) or .dispatchMode == "managed" then (.leaseSecret|secret)
    else false end) and
-  ([.githubSecret,.codexSecret,.oidcSecret,.leaseSecret,.publisherSecret,.githubWriteSecret]
+  ((has("githubPublicationMode")|not) or .githubPublicationMode == "vm" or
+    (.githubPublicationMode == "external" and (.githubWriteSecret == null or .githubWriteSecret == ""))) and
+  ([.githubSecret,.codexSecret,.oidcSecret,.leaseSecret,.publisherSecret]
    | map(select(. != null and . != "")) | all(.[];secret) and
-     (map(ascii_downcase | split("/")[0:5] | join("/")) | length == (unique|length)))
+     (map(secretname) | length == (unique|length))) and
+  (.githubWriteSecret == null or .githubWriteSecret == "" or
+    ((.githubWriteSecret | secret) and ((.githubWriteSecret | secretname) as $writer |
+     all(.codexSecret,.oidcSecret,.leaseSecret,.publisherSecret; . == null or . == "" or secretname != $writer))))
 ' <<<"$config" >/dev/null 2>/dev/null
 # GitHub branch checks beyond the UI regex. Reject ambiguous revisions and traversal.
 branch=$(jq -r '.baseBranch' <<<"$config")
@@ -245,11 +251,19 @@ EOF
 chmod 0755 "$state/git-askpass"
 codex=$(secret .codexSecret)
 install -d -m 0700 /run/symphony-publication
-if [[ -n $(jq -r '.githubWriteSecret // empty' config.json) ]]; then
-  secret .githubWriteSecret > /run/symphony-publication/writer.new
-else
-  : > /run/symphony-publication/writer.new
-fi
+publication_mode=$(p 'if has("githubPublicationMode") then .githubPublicationMode
+                      elif (.githubWriteSecret // "") == "" then "external" else "vm" end')
+case "$publication_mode" in
+  vm)
+    if [[ -n $(jq -r '.githubWriteSecret // empty' config.json) ]]; then
+      secret .githubWriteSecret > /run/symphony-publication/writer.new
+    else
+      printf '%s' "$gh" > /run/symphony-publication/writer.new
+    fi
+    ;;
+  external) : > /run/symphony-publication/writer.new ;;
+  *) echo 'Unknown GitHub publication mode.' >&2; exit 5 ;;
+esac
 mv /run/symphony-publication/writer.new /run/symphony-publication/writer
 if [[ -n $(jq -r '.publisherSecret // empty' config.json) ]]; then
   install -d -m 0700 /run/symphony-docs-publisher /run/symphony-docs-model

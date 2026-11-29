@@ -180,7 +180,8 @@ public sealed class IssueExecutionCoordinator(
                     request.WorkflowDefinition.Runtime.Codex.ThreadSandbox,
                     request.WorkflowDefinition.Runtime.Codex.TurnSandboxPolicy,
                     request.WorkflowDefinition.Runtime.Codex.ReadTimeoutMs,
-                    trackerQuery),
+                    trackerQuery,
+                    AllowGitHubGraphQlTool: reporting is null),
                 (update, token) => PersistAgentUpdateAsync(request, update, token),
                 cancellationToken);
 

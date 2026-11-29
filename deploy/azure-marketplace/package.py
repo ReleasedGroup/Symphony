@@ -45,7 +45,7 @@ SPECS = {
     'oidcSecret': ('Entra client secret URL', 'HTTPS Key Vault secret URI. Enter the reference, not the secret.', None, None, 'identity'),
     'leaseSecret': ('Managed lease signing secret URL', 'Existing controller signing key, minimum 32 characters. Enter its Key Vault URI only.', None, None, 'identity'),
     'publisherSecret': ('Optional draft publisher PAT secret URL', 'Existing Key Vault reference for a separate, single-repository draft publisher PAT. Leave blank to disable the profile.', '', None, 'identity'),
-    'githubWriteSecret': ('Reviewed GitHub actions token URL (optional)', 'Key Vault reference for a token restricted to this repository with Issues, Contents and Pull requests write access. Leave blank to publish from an approved operator environment.', '', None, 'identity'),
+    'githubWriteSecret': ('Override the GitHub publication token (optional)', 'Leave blank to use the GitHub token supplied during setup. To use another repository-scoped token, enter its Key Vault secret URI.', '', None, 'identity'),
     'githubOwner': ('GitHub owner', 'GitHub organisation or account name.', None, r'^[A-Za-z0-9][A-Za-z0-9-]{0,38}$', 'workflow'),
     'githubRepo': ('GitHub repository', 'Repository name, without owner or URL. Deploy a separate instance per repository.', None, r'^[A-Za-z0-9_][A-Za-z0-9_.-]{0,99}$', 'workflow'),
     'baseBranch': ('Base branch', 'The existing branch from which Symphony creates worktrees.', 'main', r'^[A-Za-z0-9][A-Za-z0-9/_.-]{0,127}$', 'workflow'),
@@ -207,6 +207,7 @@ def resources():
         (nic, identity), identity={'type': 'UserAssigned', 'userAssignedIdentities': expr(f"createObject({resolved_identity}, createObject())")})
     config = {
         'fqdn': v('fqdn'), 'tenantId': 'subscription().tenantId', 'dispatchMode': p('dispatchMode'),
+        'githubPublicationMode': p('githubPublicationMode'),
         'identityClientId': f"reference({resolved_identity}, '{IDENTITY}').clientId",
         'labels': f"split({p('executionLabels')}, ',')",
         **{x: p(x) for x in SPECS if x not in {'dnsLabel', 'sshPublicKey', 'identityResourceId', 'executionLabels', *SECRET_INPUTS}},
@@ -248,6 +249,8 @@ def main_template(symphony_image=None):
     params['credentialMode'] = dict(type='string', defaultValue='existing', allowedValues=['provision', 'existing'])
     params['dispatchMode'] = dict(type='string', defaultValue='standalone', allowedValues=['standalone', 'managed'],
         metadata=dict(description='Standalone polls GitHub on startup. Managed requires signed renewals from your controller.'))
+    params['githubPublicationMode'] = dict(type='string', defaultValue='vm', allowedValues=['vm', 'external'],
+        metadata=dict(description='Publish reviewed actions on the VM using the setup GitHub token or in an operator environment.'))
     params['leaseKeyMode'] = dict(type='string', defaultValue='supplied',
         allowedValues=['generate', 'existing', 'supplied'],
         metadata=dict(description='Generate in the application vault, use an existing secret URI, or supply the legacy secure parameter.'))
@@ -316,6 +319,13 @@ def ui(symphony_image=None):
             dict(label='Standalone', value='standalone'),
             dict(label='Managed by a signing controller', value='managed')])))
     outputs['dispatchMode'] = expr(dispatch)
+    publication = "steps('identity').githubPublicationMode"
+    id_step.append(dict(name='githubPublicationMode', type='Microsoft.Common.DropDown',
+        label='Publish approved GitHub changes', defaultValue='From this VM',
+        toolTip='The VM uses the setup GitHub token. Grant Issues, Contents and Pull requests read and write access in the selected repository.',
+        constraints=dict(required=True, allowedValues=[
+            dict(label='From this VM', value='vm'), dict(label='From an operator environment', value='external')])))
+    outputs['githubPublicationMode'] = expr(publication)
     lease_mode = "steps('identity').leaseKeyMode"
     use_lease = f"and({managed}, or({existing}, equals({lease_mode}, 'existing')))"
     id_step.append(dict(name='leaseKeyMode', type='Microsoft.Common.DropDown',
@@ -370,6 +380,10 @@ def ui(symphony_image=None):
         built[step]['elements'].append(text)
         call = f"steps('{step}').{key}"
         outputs[key] = expr(f'int({call})' if key in INTEGERS else call)
+        if key == 'githubWriteSecret':
+            on_vm = f"equals({publication}, 'vm')"
+            text['visible'] = expr(on_vm)
+            outputs[key] = expr(f"if({on_vm}, {call}, '')")
         if key == 'identityResourceId' or key in SECRET_INPUTS:
             show = use_lease if key == 'leaseSecret' else existing
             text['visible'] = expr(show)

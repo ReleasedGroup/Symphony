@@ -723,7 +723,7 @@ public sealed partial class CodexAgentRunner(
         ToolCallRequest toolCall,
         CancellationToken cancellationToken)
     {
-        if (!toolCall.Name.Equals("github_graphql", StringComparison.OrdinalIgnoreCase))
+        if (!request.AllowGitHubGraphQlTool || !toolCall.Name.Equals("github_graphql", StringComparison.OrdinalIgnoreCase))
         {
             return new { success = false, error = "unsupported_tool_call" };
         }
@@ -882,7 +882,7 @@ public sealed partial class CodexAgentRunner(
 
     private static object BuildCapabilities(AgentRunRequest request)
     {
-        return request.TrackerQuery is null
+        return !request.AllowGitHubGraphQlTool || request.TrackerQuery is null
             ? new { }
             : new
             {
@@ -892,7 +892,7 @@ public sealed partial class CodexAgentRunner(
 
     private static object[] BuildAdvertisedTools(AgentRunRequest request)
     {
-        if (request.TrackerQuery is null)
+        if (!request.AllowGitHubGraphQlTool || request.TrackerQuery is null)
         {
             return [];
         }

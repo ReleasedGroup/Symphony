@@ -413,6 +413,45 @@ public sealed class CodexAgentRunnerTests
     }
 
     [Fact]
+    public async Task MarketplaceRun_ShouldKeepTrackerRefreshAndRejectUnadvertisedGraphQlCalls()
+    {
+        var workspace = Directory.CreateDirectory(Path.Combine(Path.GetTempPath(), $"{Guid.NewGuid():N}-runner")).FullName;
+        var python = OperatingSystem.IsWindows() ? "python" : "python3";
+        using var harness = new AppServerHarness(workspace, $"{python} -u fake-app-server.py");
+        await File.WriteAllTextAsync(Path.Combine(workspace, "fake-app-server.py"), """
+            import json, sys
+            def send(message):
+                print(json.dumps(message), flush=True)
+            for line in sys.stdin:
+                request = json.loads(line)
+                method = request["method"]
+                if method == "initialize":
+                    assert not request["params"]["capabilities"].get("tools")
+                    send({"id": request["id"], "result": {}})
+                elif method == "thread/start":
+                    assert not request["params"]["tools"]
+                    send({"id": request["id"], "result": {"thread": {"id": "thread-1"}}})
+                elif method == "turn/start":
+                    send({"id": request["id"], "result": {"turn": {"id": "turn-1"}}})
+                    send({"id": "tool-1", "method": "item/tool/call", "params": {
+                        "name": "github_graphql", "input": {"query": "query { viewer { login } }"}}})
+                    reply = json.loads(sys.stdin.readline())["result"]
+                    assert not reply["success"] and reply["error"] == "unsupported_tool_call"
+                    send({"method": "turn/completed", "params": {"message": "done"}})
+                elif method == "shutdown":
+                    send({"id": request["id"], "result": {}})
+                    break
+            """);
+        var tracker = new SequencedTrackerClient(["Closed"]);
+        var request = CreateRequest("reviewed", "#17", workspace, harness.Command, 30_000, maxTurns: 2,
+            trackerQuery: CreateTrackerQuery()) with { AllowGitHubGraphQlTool = false };
+        var result = await CreateRunner(tracker).RunIssueAsync(request);
+        Assert.True(result.Success, result.Stderr);
+        Assert.Equal(0, tracker.GraphQlCalls);
+        Assert.True(tracker.RefreshCount > 0);
+    }
+
+    [Fact]
     public async Task RunIssueAsync_ShouldClassifySupportedToolFailuresAsToolCallFailed()
     {
         if (!RuntimeInformation.IsOSPlatform(OSPlatform.Windows))
@@ -941,6 +980,7 @@ public sealed class CodexAgentRunnerTests
             graphQlResult ?? new GitHubGraphQlExecutionResult(true, "{\"data\":{\"viewer\":{\"login\":\"nick\"}}}");
 
         public int RefreshCount { get; private set; }
+        public int GraphQlCalls { get; private set; }
 
         public Task<IReadOnlyList<NormalizedIssue>> FetchCandidateIssuesAsync(TrackerQuery query, CancellationToken cancellationToken = default)
             => Task.FromResult<IReadOnlyList<NormalizedIssue>>([]);
@@ -958,6 +998,7 @@ public sealed class CodexAgentRunnerTests
 
         public Task<GitHubGraphQlExecutionResult> ExecuteGitHubGraphQlAsync(TrackerQuery query, string graphQlDocument, string? variablesJson, CancellationToken cancellationToken = default)
         {
+            GraphQlCalls++;
             return Task.FromResult(configuredGraphQlResult);
         }
     }

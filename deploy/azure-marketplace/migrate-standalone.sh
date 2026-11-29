@@ -4,8 +4,25 @@ set -euo pipefail
 umask 077
 fail() { echo "$*" >&2; exit 1; }
 
+verify_image() (
+  local image=$1 bootstrap=$2
+  [[ $image =~ ^[a-z0-9]+([.:-][a-z0-9]+)+(/[a-z0-9]+([._-][a-z0-9]+)*)+@sha256:[a-f0-9]{64}$ ]] ||
+    fail 'Supply the digest-pinned Symphony image from the matching release.'
+  docker image inspect "$image" >/dev/null 2>&1 || docker pull "$image" >/dev/null
+  tmp=$(mktemp -d)
+  container=''
+  trap 'if [[ -n $container ]]; then docker rm -v "$container" >/dev/null; fi; rm -rf -- "$tmp"' EXIT
+  container=$(docker create --network none --read-only --cap-drop ALL "$image")
+  docker cp "$container:/opt/symphony/marketplace-host/." "$tmp/"
+  [[ -z $(find "$tmp" ! -type f ! -type d -print -quit) ]] || fail 'Unexpected file type in image host programs.'
+  cmp -s "$tmp/bootstrap.sh" "$bootstrap" || fail 'The selected engine and reviewed host launcher must come from the same release.'
+  for file in docs_intake.py docs_draft_broker.py docs_service.py docs_isolation.py workspace_broker.py workspace_context.py github_publication.py markdown_drafts.py tool-catalog.json; do
+    cmp -s "$tmp/$file" "/usr/local/lib/symphony-docs/$file" || fail "Host helper $file also needs an upgrade. Use a fresh installation."
+  done
+)
+
 migrate_files() (
-  local action=$1 config_dir=$2 launcher=$3 bootstrap=$4
+  local action=$1 config_dir=$2 launcher=$3 bootstrap=$4 image=${5:-}
   cd "$config_dir"
   exec 9>dispatch-maintenance.lock
   flock -n 9 || fail 'Another dispatch migration is in progress.'
@@ -14,9 +31,9 @@ migrate_files() (
   staged_launcher=$(mktemp "${launcher}.XXXXXX")
   trap 'rm -rf -- "$tmp"; rm -f -- "$staged_launcher"' EXIT
   hash() { sha256sum -- "$1" | cut -d' ' -f1; }
-  # v0.1.23 and its dispatch-only host update share the same engine and worker interfaces.
+  # v0.1.23 and this update share the same worker sockets, host helpers and database schema.
   legacy=e49f35bc4e5dc15ffecbdf94f3450e46bd822c5ce235695f42b68c9bc2d29b40
-  compatible=36e277dd0f3f8cc1d16825bf2446bd2326fc509901adb23170bcb578dba8e7a4
+  compatible=01b105b58a9d44f443f2710ba542c225f3759f392a23b07b67fa50afa5ef956a
   current=$(hash "$launcher")
   if [[ $action == apply ]]; then
     awk '$0 == "cat > /usr/local/sbin/symphony-marketplace-start <<\047RUN\047" {copy=1; next}
@@ -31,6 +48,7 @@ migrate_files() (
       fail 'The installed launcher and release are incompatible. Use the matching release or a fresh installation.'
     if jq -e '.dispatchMode == "standalone"' config.json >/dev/null; then
       [[ $current == "$updated" ]] || fail 'Standalone configuration has a different launcher.'
+      [[ -z $image || $image == "$(jq -er .symphonyImage config.json)" ]] || fail 'Use the release upgrade procedure to replace an existing standalone image.'
       echo 'Standalone configuration is already installed.'
       exit 0
     fi
@@ -40,11 +58,14 @@ migrate_files() (
     mkdir "$tmp/saved"
     cp -- config.json "$tmp/saved/config.json"
     cp -- "$launcher" "$tmp/saved/launcher"
+    jq --arg image "$image" '.dispatchMode = "standalone" | .leaseSecret = "" |
+       .githubPublicationMode //= "vm" | if $image != "" then .symphonyImage = $image else . end' \
+       config.json > "$tmp/saved/standalone.json"
     printf '%s\n' "$updated" > "$tmp/saved/standalone.sha256"
     mv -T -- "$tmp/saved" "$backup"
   fi
 
-  jq '.dispatchMode = "standalone" | .leaseSecret = ""' "$backup/config.json" > "$tmp/config.json"
+  cp -- "$backup/standalone.json" "$tmp/config.json"
   cmp -s config.json "$backup/config.json" || cmp -s config.json "$tmp/config.json" ||
     fail 'Installation settings have changed since the backup. Inspect them before continuing.'
   saved=$(hash "$backup/launcher")
@@ -58,6 +79,7 @@ migrate_files() (
     echo 'Restored the saved managed configuration. Start Symphony to apply it.'
   else
     [[ $updated == "$expected" ]] || fail 'Use the same release checkout that created this migration backup.'
+    [[ -z $image || $image == "$(jq -er .symphonyImage "$tmp/config.json")" ]] || fail 'The image differs from the saved migration.'
     # A new launcher reading the old record still waits for signed renewals.
     install -m 0700 "$tmp/launcher" "$staged_launcher"
     mv -fT -- "$staged_launcher" "$launcher"
@@ -67,10 +89,16 @@ migrate_files() (
 )
 
 if [[ ${BASH_SOURCE[0]} == "$0" ]]; then
-  [[ $# == 1 && ( $1 == apply || $1 == rollback ) ]] || fail 'Usage: migrate-standalone.sh apply|rollback'
+  [[ ( $# == 1 || $# == 2 ) && $1 == apply || $# == 1 && $1 == rollback ]] ||
+    fail 'Usage: migrate-standalone.sh apply [release-image@sha256:digest] | rollback'
   (( EUID == 0 )) || fail 'Run as the Marketplace VM administrator.'
   bundle=$(dirname -- "$(realpath -- "${BASH_SOURCE[0]}")")
   [[ $(systemctl show -p ActiveState --value symphony-marketplace.service) == inactive ]] ||
     fail 'Drain Symphony and stop symphony-marketplace.service before changing dispatch.'
-  migrate_files "$1" /etc/symphony-marketplace /usr/local/sbin/symphony-marketplace-start "$bundle/bootstrap.sh"
+  image=${2:-}
+  if [[ $1 == apply ]]; then
+    [[ -n $image ]] || image=$(jq -er .symphonyImage /etc/symphony-marketplace/config.json)
+    verify_image "$image" "$bundle/bootstrap.sh"
+  fi
+  migrate_files "$1" /etc/symphony-marketplace /usr/local/sbin/symphony-marketplace-start "$bundle/bootstrap.sh" "$image"
 fi

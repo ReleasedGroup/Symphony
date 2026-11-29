@@ -18,7 +18,7 @@ Symphony for Azure is Released's deployment package for teams that want to run C
 
 Configure a GitHub repository, base branch, required issue labels and workload limits at deployment. Operators in your designated Entra group can review runtime status through the portal and use the protected API. Azure Key Vault provides access to the configured credentials through a managed identity.
 
-Each instance targets one GitHub repository. Standalone dispatch starts polling on boot and claims eligible issues carrying all configured labels. Teams that already coordinate instances through a signing controller can select managed dispatch during setup.
+Each instance targets one GitHub repository. Standalone dispatch starts polling on boot and claims eligible issues carrying all configured labels. The setup GitHub PAT also publishes approved issue changes, branches, pull requests and merges when it has the corresponding repository permissions. Teams that already coordinate instances through a signing controller can select managed dispatch during setup.
 
 Deployment requires an Azure subscription with the applicable resource permissions and quota, a single-tenant Entra application and operator group, and credentials for GitHub and an OpenAI API project. The workload calls GitHub and OpenAI services. Azure infrastructure and third-party API usage may incur separate charges.
 
