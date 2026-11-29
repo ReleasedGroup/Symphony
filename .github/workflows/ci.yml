@@ -38,6 +38,7 @@ jobs:
         run: |
           docker build --build-arg SYMPHONY_RELEASE_TAG=v0.0.0-ci-fixture --platform linux/amd64 --tag symphony:ci .
           bash deploy/container/smoke-test.sh symphony:ci v0.0.0-ci-fixture
+          sudo python3 -I -B tests/marketplace-workspace/smoke.py symphony:ci
 
       - name: Test Azure Marketplace package
         if: runner.os == 'Linux'

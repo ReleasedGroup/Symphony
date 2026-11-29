@@ -8,6 +8,7 @@ internal sealed record InstalledWorkflow(string Owner, string Repo, string BaseB
 {
     internal int? Port { get; init; }
     private string WorkspaceRoot { get; init; } = "./workspaces";
+    private string CodexCommand { get; init; } = "codex app-server";
     private string Sandbox { get; init; } = "danger-full-access";
     private string[] Labels { get; init; } = [];
     private int PollIntervalMs { get; init; } = SymphonyDefaults.PollIntervalMs;
@@ -33,6 +34,7 @@ internal sealed record InstalledWorkflow(string Owner, string Repo, string BaseB
         {
             WorkspaceRoot = "/var/lib/symphony/workspaces",
             Sandbox = "workspace-write",
+            CodexCommand = "/opt/symphony/marketplace-codex app-server",
             Labels = config.GetProperty("labels").Deserialize<string[]>()!,
             PollIntervalMs = checked(config.GetProperty("pollSeconds").GetInt32() * 1000),
             MaxAgents = config.GetProperty("maxAgents").GetInt32(),
@@ -73,7 +75,7 @@ internal sealed record InstalledWorkflow(string Owner, string Repo, string BaseB
             server:
               port: {{Port?.ToString(CultureInfo.InvariantCulture) ?? "null"}}
             codex:
-              command: codex app-server
+              command: {{CodexCommand}}
               turn_timeout_ms: {{TurnTimeoutMs}}
               approval_policy: never
               thread_sandbox: {{Sandbox}}

@@ -45,7 +45,7 @@ git check-ref-format --branch "$branch" >/dev/null
 if [[ ${1:-} == --validate-only ]]; then exit 0; fi
 stage='install inactive documentation profile'
 install -d -m 0755 /usr/local/lib/symphony-docs
-for component in docs_intake.py docs_draft_broker.py docs_service.py docs_isolation.py; do
+for component in docs_intake.py docs_draft_broker.py docs_service.py docs_isolation.py workspace_broker.py workspace_context.py tool-catalog.json; do
   printf '%s' "${SYMPHONY_DOCS_PROFILE_B64:?}" | base64 -d | gzip -dc | jq -er --arg name "$component" '.[$name]' |
     base64 -d > "/usr/local/lib/symphony-docs/$component.new"
   chmod 0644 "/usr/local/lib/symphony-docs/$component.new"
@@ -53,6 +53,9 @@ for component in docs_intake.py docs_draft_broker.py docs_service.py docs_isolat
 done
 stage='prepare service files'
 install -d -m 0700 /etc/symphony-marketplace /var/lib/symphony-marketplace
+if [[ ! -e /etc/symphony-marketplace/tool-catalog.json ]]; then
+  install -m 0444 /usr/local/lib/symphony-docs/tool-catalog.json /etc/symphony-marketplace/tool-catalog.json
+fi
 cd /etc/symphony-marketplace
 printf '%s\n' "$config" > config.new
 # This is install-only; do not overwrite a live instance or rotate its lease generation on replays.
@@ -137,6 +140,21 @@ model_provider = "marketplace_openai"
 approval_policy = "never"
 sandbox_mode = "workspace-write"
 check_for_update_on_startup = false
+web_search = "live"
+developer_instructions = "Use symphony_workspace for issue files, offline checks, GitHub issue and pull request context, approved web pages, and the issue config.toml. Use web search for other public sources. Report any checks that need unavailable dependencies."
+
+[features]
+shell_tool = false
+unified_exec = false
+apply_patch_freeform = false
+
+[mcp_servers.symphony_workspace]
+command = "/usr/bin/python3"
+args = ["-I", "-B", "/opt/symphony/workspace-mcp.py"]
+env_vars = ["SYMPHONY_MARKETPLACE_WORKTREE"]
+required = true
+startup_timeout_sec = 20
+tool_timeout_sec = 290
 
 [sandbox_workspace_write]
 network_access = false
@@ -161,6 +179,12 @@ codex_mount="type=bind,source=$state/codex-config.toml,target=$codex_home/config
 data_mount='type=volume,source=symphony-marketplace-data,target=/var/lib/symphony'
 codex_state="type=volume,source=symphony-marketplace-codex,target=$codex_home"
 offline=(docker run --rm --network none --cap-drop ALL --security-opt no-new-privileges)
+worker_uid=$("${offline[@]}" --entrypoint /usr/bin/id "$symphony" -u)
+[[ $worker_uid =~ ^[1-9][0-9]*$ ]] || exit 9
+systemctl start symphony-workspace.socket symphony-context.socket
+chown "$worker_uid" /run/symphony-workspace/{broker,context}.sock
+catalog_mount='type=bind,source=/etc/symphony-marketplace/tool-catalog.json,target=/config/tool-catalog.json,readonly'
+worker_mount='type=bind,source=/run/symphony-workspace,target=/run/symphony-workspace,readonly'
 jq -c '{githubOwner,githubRepo,baseBranch,labels,pollSeconds,maxAgents,turnSeconds,stallSeconds,maxTurns,workflowInstructions}
   | with_entries(select(.value != null))' config.json |
   "${offline[@]}" -i "$symphony" install --marketplace-workflow > "$tmp/workflow"
@@ -172,11 +196,11 @@ policy_mount="type=bind,source=$state/installed-WORKFLOW.md,target=/config/insta
   "$symphony" --own-volumes
 # Exercise the same mounts as the engine under its normal, unprivileged account.
 if ! "${offline[@]}" --entrypoint /bin/sh -e "CODEX_HOME=$codex_home" \
-  --mount "$data_mount" --mount "$codex_state" --mount "$codex_mount" --mount "$policy_mount" "$symphony" \
+  --mount "$data_mount" --mount "$codex_state" --mount "$codex_mount" --mount "$policy_mount" --mount "$worker_mount" --mount "$catalog_mount" "$symphony" \
   -ec '/opt/symphony/marketplace-storage.sh --prepare-instance &&
        test -r "$CODEX_HOME/config.toml" && codex --version && codex app-server --help && codex features list &&
        /opt/symphony/check-codex-worktree.sh /var/lib/symphony/workspaces/worktrees' >/dev/null; then
-  echo 'Symphony storage or Codex CLI preflight failed. Check the image version and volume permissions.' >&2
+  echo 'Symphony storage or the isolated Codex workspace check failed. Check the image version, worktree volume and worker service.' >&2
   exit 9
 fi
 oauth_version=$(docker run --rm --network none "$oauth" --version)
@@ -249,7 +273,7 @@ for name in symphony-mp-edge symphony-mp-auth symphony-mp-engine; do
 done
 docker run -d --name symphony-mp-engine --network symphony-engine --cap-drop ALL \
   --security-opt no-new-privileges --pids-limit 512 --env-file "$tmp/engine.env" \
-  --mount "$data_mount" --mount "$codex_state" --mount "$codex_mount" --mount "$policy_mount" \
+  --mount "$data_mount" --mount "$codex_state" --mount "$codex_mount" --mount "$policy_mount" --mount "$worker_mount" --mount "$catalog_mount" \
   -v "$state/git-askpass":/opt/git-askpass:ro "$symphony" >/dev/null
 docker create --name symphony-mp-auth --network symphony-edge --ip 172.29.111.3 \
   --read-only --cap-drop ALL --security-opt no-new-privileges --env-file "$tmp/oauth.env" "$oauth" \
@@ -337,8 +361,8 @@ chmod 0700 /usr/local/sbin/symphony-marketplace-start
 cat >/etc/systemd/system/symphony-marketplace.service <<'UNIT'
 [Unit]
 Description=Symphony Marketplace instance
-Requires=docker.service
-After=docker.service network-online.target
+Requires=docker.service symphony-workspace.socket symphony-context.socket
+After=docker.service symphony-workspace.socket symphony-context.socket network-online.target
 Wants=network-online.target
 StartLimitIntervalSec=600
 StartLimitBurst=3
@@ -359,6 +383,66 @@ ExecStop=-/usr/bin/docker stop -t 300 symphony-mp-engine
 WantedBy=multi-user.target
 UNIT
 getent passwd symphony-docs >/dev/null || useradd --system --no-create-home --shell /usr/sbin/nologin symphony-docs
+cat > /etc/systemd/system/symphony-workspace.socket <<'WORKER_SOCKET'
+[Unit]
+Description=Private Symphony issue workspace broker
+[Socket]
+ListenStream=/run/symphony-workspace/broker.sock
+SocketMode=0600
+DirectoryMode=0711
+Accept=yes
+MaxConnections=16
+RemoveOnStop=yes
+WORKER_SOCKET
+cat > /etc/systemd/system/symphony-workspace@.service <<'WORKER_SERVICE'
+[Unit]
+Description=Isolated Symphony issue workspace operation
+[Service]
+StandardInput=socket
+StandardOutput=socket
+StandardError=journal
+UMask=0077
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+RestrictAddressFamilies=AF_UNIX
+RuntimeMaxSec=280
+LoadCredential=config:/etc/symphony-marketplace/config.json
+ExecStart=/usr/bin/python3 -I -B /usr/local/lib/symphony-docs/workspace_broker.py
+WORKER_SERVICE
+cat > /etc/systemd/system/symphony-context.socket <<'CONTEXT_SOCKET'
+[Unit]
+Description=Private Symphony repository and web reads
+[Socket]
+ListenStream=/run/symphony-workspace/context.sock
+SocketMode=0600
+DirectoryMode=0711
+Accept=yes
+MaxConnections=16
+RemoveOnStop=yes
+CONTEXT_SOCKET
+cat > /etc/systemd/system/symphony-context@.service <<'CONTEXT_SERVICE'
+[Service]
+DynamicUser=yes
+StandardInput=socket
+StandardOutput=socket
+StandardError=journal
+UMask=0077
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+CapabilityBoundingSet=
+IPAddressDeny=169.254.169.254
+RuntimeMaxSec=60
+LoadCredential=config:/etc/symphony-marketplace/config.json
+LoadCredential=catalog:/etc/symphony-marketplace/tool-catalog.json
+LoadCredential=github:/run/symphony-markdown/github
+ExecStart=/usr/bin/python3 -I -B /usr/local/lib/symphony-docs/workspace_context.py
+CONTEXT_SERVICE
 cat > /etc/systemd/system/symphony-docs-isolation.socket <<'DOCS_UNIT'
 [Unit]
 Description=Private worker socket for the README correction

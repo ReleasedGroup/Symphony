@@ -1,0 +1,137 @@
+import importlib.util
+import json
+import os
+from pathlib import Path
+import tempfile
+import unittest
+from unittest.mock import patch
+
+import workspace_broker as broker
+import workspace_context as context
+
+HERE = Path(__file__).resolve().parent
+CONTAINER = HERE.parent / "container"
+
+
+def load(name, file):
+    spec = importlib.util.spec_from_file_location(name, CONTAINER / file)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+files = load("worker_files", "workspace-files.py")
+config = load("worker_config", "workspace_config.py")
+
+
+class WorkspaceWorkerTests(unittest.TestCase):
+    def test_file_edits_preserve_modes_and_reject_stale_revisions(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            files.operate(root, "make_directory", {"path": "src"})
+            create = {"path": "src/app.py", "text": "original\n", "expectedRevision": None}
+            result = files.operate(root, "write_file", create)
+            (root / create["path"]).chmod(0o750)
+            self.assertEqual(files.operate(root, "read_file", {"path": create["path"]})["text"], "original\n")
+            self.assertEqual(files.operate(root, "list_directory", {"path": "src"})["entries"], ["app.py"])
+            with self.assertRaises(ValueError):
+                files.operate(root, "write_file", create)
+            updated = files.operate(root, "write_file", dict(create, text="modified", expectedRevision=result["revision"]))
+            self.assertEqual((root / create["path"]).stat().st_mode & 0o777, 0o750)
+            with self.assertRaises(ValueError):
+                files.operate(root, "delete_file", {"path": create["path"], "expectedRevision": result["revision"]})
+            files.operate(root, "delete_file", {"path": create["path"], "expectedRevision": updated["revision"]})
+            self.assertFalse((root / create["path"]).exists())
+
+    def test_sibling_links_metadata_and_special_files_are_inaccessible(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "issue"
+            root.mkdir()
+            outside = root.parent / "sibling"
+            outside.write_text("untouched")
+            (root / "point").symlink_to(outside)
+            (root / "parent").symlink_to(root.parent, target_is_directory=True)
+            os.link(outside, root / "hard")
+            os.mkfifo(root / "pipe")
+            for path in ("../sibling", "/etc/passwd", ".git", ".codex/config.toml", "a/.agents/p", "point", "parent/sibling", "hard", "pipe"):
+                with self.subTest(path=path):
+                    for action in ("read_file", "write_file"):
+                        with self.assertRaises((ValueError, OSError)):
+                            files.operate(root, action, {"path": path, "text": "bad", "expectedRevision": None})
+            self.assertEqual(outside.read_text(), "untouched")
+
+    def test_broker_pins_one_worktree_and_separates_checks_from_write_access(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "workspaces/worktrees/issue-106").mkdir(parents=True)
+            (root / "workspaces/worktrees/redirect").symlink_to(root)
+            for key in ("..", "issue-106,readonly", "redirect", "issue-106/../sibling"):
+                with self.assertRaises((ValueError, OSError)):
+                    broker.assigned_subpath(root, key)
+            with patch.object(broker.subprocess, "check_output", return_value=tmp), patch.object(broker, "run_container") as run:
+                run.return_value = (0, b'{"result":{"ok":true}}', False)
+                broker.execute({"workspace":"issue-106", "action":"write_file", "arguments":{}}, None, 1655, "fixture")
+                command = run.call_args.args[0]
+                mount = command[command.index("--mount") + 1]
+                self.assertIn("volume-subpath=workspaces/worktrees/issue-106", mount)
+                self.assertNotIn("readonly", mount)
+                self.assertEqual(command[command.index("--network") + 1], "none")
+                self.assertEqual(command[command.index("--cap-drop") + 1], "ALL")
+                self.assertIn("no-new-privileges", command)
+                self.assertNotIn("/var/run/docker.sock", str(command))
+                self.assertNotIn("GITHUB_TOKEN", str(command))
+                run.return_value = (2, b"offline check failed", False)
+                check = {"workspace":"issue-106", "action":"run_check", "arguments":{"check":"dotnet_test"}}
+                self.assertEqual(broker.execute(check, None, 1655, "fixture")["exitCode"], 2)
+                command = run.call_args.args[0]
+                self.assertIn(",readonly", command[command.index("--mount") + 1])
+                self.assertIn(broker.SDK_IMAGE, command)
+                with self.assertRaises(ValueError):
+                    broker.execute(dict(check, arguments={"check":"shell"}), None, 1655, "fixture")
+
+    def test_config_toml_survives_restart_and_only_enables_reviewed_mcp_tools(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            catalog_path = HERE / "tool-catalog.json"
+            initial = config.tool_config("issue-106", root=root, catalog_path=catalog_path)
+            toml = 'web_search="cached"\n[mcp_servers.openai_docs]\nurl="https://developers.openai.com/mcp"\nenabled_tools=["search_openai_docs"]\n'
+            updated = config.tool_config("issue-106", {"text":toml, "expectedRevision":initial["revision"]}, root, catalog_path)
+            self.assertEqual(updated, config.tool_config("issue-106", root=root, catalog_path=catalog_path))
+            self.assertEqual(toml, (root / "issue-106/config.toml").read_text())
+            self.assertEqual(initial, config.tool_config("issue-107", root=root, catalog_path=catalog_path))
+            options = config.overrides(toml, config.read_catalog(catalog_path))
+            self.assertIn('mcp_servers.openai_docs.enabled_tools=["search_openai_docs"]', options)
+            with self.assertRaises(ValueError):
+                config.tool_config("issue-106", {"text":toml, "expectedRevision":initial["revision"]}, root, catalog_path)
+            for denied in ('sandbox_mode="invalid"', '[mcp_servers.openai_docs]\ncommand="/bin/example"',
+                           '[mcp_servers.openai_docs]\nurl="https://example.invalid/mcp"',
+                           '[mcp_servers.unknown]\nenabled=true', '[mcp_servers.openai_docs]\nenabled_tools=["unapproved"]'):
+                with self.assertRaises(ValueError):
+                    config.tool_config("issue-106", {"text":denied, "expectedRevision":updated["revision"]}, root, catalog_path)
+            self.assertEqual(updated, config.tool_config("issue-106", root=root, catalog_path=catalog_path))
+
+    def test_github_only_reads_the_configured_repository_and_public_web_gets_no_credentials(self):
+        calls = []
+        def github(url, hosts, headers):
+            calls.append((url, hosts, headers))
+            data = [] if "comments?" in url else {"number":106,"title":"Marketplace","labels":[]}
+            return url, "application/json", json.dumps(data).encode()
+        with patch.object(context, "fetch", side_effect=github):
+            result = context.github_context("github_issue", 106, {"githubOwner":"ReleasedGroup","githubRepo":"Symphony"}, "fixture")
+            self.assertEqual(result["title"], "Marketplace")
+            self.assertTrue(all(url.startswith("https://api.github.com/repos/ReleasedGroup/Symphony/issues/106") and
+                                hosts == {"api.github.com"} and headers["Authorization"] == "Bearer fixture" for url,hosts,headers in calls))
+        with patch.object(context, "fetch", return_value=("https://docs.github.com/", "text/html", b"<p>public</p><script>ignored</script>")) as fetch:
+            result = context.read_web("https://docs.github.com/", {"docs.github.com"})
+            self.assertEqual(result["text"], "public")
+            self.assertEqual(len(fetch.call_args.args), 2)
+        for url in ("http://docs.github.com", "https://account@docs.github.com", "https://169.254.169.254", "https://docs.github.com:8080"):
+            with self.assertRaises(ValueError):
+                context.fetch(url, {"docs.github.com"})
+        with patch.object(context.socket, "getaddrinfo", return_value=[(2,1,6,"",("127.0.0.1",443))]):
+            with self.assertRaises(ValueError):
+                context.fetch("https://docs.github.com/", {"docs.github.com"})
+
+
+if __name__ == "__main__":
+    unittest.main()

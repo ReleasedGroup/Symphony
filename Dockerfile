@@ -11,7 +11,7 @@ FROM mcr.microsoft.com/dotnet/aspnet:10.0 AS runtime
 ARG CODEX_NPM_VERSION=0.135.0
 
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends bash ca-certificates curl git gh nodejs npm openssh-client \
+    && apt-get install -y --no-install-recommends bash ca-certificates curl git gh nodejs npm openssh-client python3 \
     && npm install -g @openai/codex@${CODEX_NPM_VERSION} \
     && git --version && gh --version && node --version && npm --version && codex --version \
     && rm -rf /var/lib/apt/lists/*
@@ -25,8 +25,10 @@ WORKDIR /app
 COPY --from=build /app/publish ./
 COPY --from=build /app/docs-worker /opt/symphony-docs-worker/
 COPY deploy/container/entrypoint.sh /entrypoint.sh
-COPY deploy/container/marketplace-storage.sh deploy/container/check-codex-worktree.sh /opt/symphony/
-RUN chmod 0555 /entrypoint.sh /opt/symphony/*.sh \
+COPY deploy/container/marketplace-storage.sh deploy/container/check-codex-worktree.sh deploy/container/marketplace-codex /opt/symphony/
+COPY deploy/container/workspace-files.py deploy/container/workspace_config.py deploy/container/workspace-mcp.py deploy/container/check-workspace-tools.py /opt/symphony/
+RUN chmod 0555 /entrypoint.sh /opt/symphony/*.sh /opt/symphony/marketplace-codex \
+    && chmod 0444 /opt/symphony/*.py \
     && chmod -R a+rX /app /opt/symphony-docs-worker
 
 ENV ASPNETCORE_URLS=http://0.0.0.0:8080
