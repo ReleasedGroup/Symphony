@@ -197,4 +197,10 @@ if __name__ == "__main__":
     except ValueError:
         print("Issue config.toml needs review. Starting with the installed tool defaults.", file=sys.stderr)
         args = overrides(DEFAULT, catalog, settings.get("web_search", "live"))
+    # The CLI automatically records project trust after a writable thread/start if
+    # none was supplied. Resolve both Git worktree lookup keys at session precedence:
+    # repository-local config stays disabled and Codex does not rewrite operator TOML.
+    project_paths = (WORKTREES / key, WORKTREES.parent / "repo")
+    projects = ", ".join(json.dumps(str(path)) + ' = {trust_level = "untrusted"}' for path in project_paths)
+    args.extend(["-c", "projects={" + projects + "}"])
     os.execvp("codex", ["codex", *args, "app-server"])

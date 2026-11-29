@@ -34,6 +34,7 @@ def session():
             effective = rpc("config/read", {"includeLayers": False})["config"]
             assert effective["model_reasoning_effort"] == "low"
             assert effective["mcp_servers"]["fixture_docs"]["enabled"] is False
+            assert effective["projects"][os.getcwd()]["trust_level"] == "untrusted"
         thread = rpc("thread/start", {"cwd":os.getcwd(), "ephemeral":True, "sandbox":"workspace-write", "approvalPolicy":"never"})
         def tool(name, args, *, server="symphony_workspace", reject=False):
             result = rpc("mcpServer/tool/call", {"threadId":thread["thread"]["id"], "server":server, "tool":name, "arguments":args})

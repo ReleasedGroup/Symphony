@@ -1,5 +1,6 @@
 using System.Threading.Channels;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Data.Sqlite;
 using Symphony.Infrastructure.Persistence.Sqlite;
 using Symphony.Infrastructure.Persistence.Sqlite.Entities;
 
@@ -42,6 +43,10 @@ internal sealed class HostLogWriter(IServiceScopeFactory scopes) : BackgroundSer
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
         var batch = new List<EventLogEntity>(128);
+        using var diagnostics = scopes.CreateScope();
+        // This category is deliberately outside the capture filter.
+        var fallback = diagnostics.ServiceProvider.GetRequiredService<ILoggerFactory>().CreateLogger("SymphonyJournal");
+        bool unavailable = false;
         while (await queue.Reader.WaitToReadAsync(stoppingToken))
         {
             while (batch.Count < 128 && queue.Reader.TryRead(out var entry)) batch.Add(entry);
@@ -57,9 +62,13 @@ internal sealed class HostLogWriter(IServiceScopeFactory scopes) : BackgroundSer
                     db.EventLog.AddRange(batch);
                     await db.SaveChangesAsync(stoppingToken);
                     batch.Clear();
+                    unavailable = false;
                 }
-                catch (DbUpdateException) when (!stoppingToken.IsCancellationRequested)
+                catch (Exception ex) when (!stoppingToken.IsCancellationRequested && ex is DbUpdateException or SqliteException or IOException)
                 {
+                    if (!unavailable)
+                        fallback.LogWarning("The SQLite journal is unavailable ({Failure}). Host log capture will retry.", ex.GetType().Name);
+                    unavailable = true;
                     await Task.Delay(TimeSpan.FromSeconds(2), stoppingToken);
                 }
             }
@@ -71,8 +80,10 @@ internal sealed class HostLogWriter(IServiceScopeFactory scopes) : BackgroundSer
         queue.Writer.TryComplete();
         if (ExecuteTask is not null)
         {
-            try { await ExecuteTask.WaitAsync(cancellationToken); }
-            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { }
+            using var flush = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            flush.CancelAfter(TimeSpan.FromSeconds(3));
+            try { await ExecuteTask.WaitAsync(flush.Token); }
+            catch (OperationCanceledException) when (flush.IsCancellationRequested) { }
         }
         await base.StopAsync(cancellationToken);
     }

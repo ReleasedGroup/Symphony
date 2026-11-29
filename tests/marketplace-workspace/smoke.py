@@ -95,6 +95,7 @@ def run(image):
                 docker(*offline, *extra, "--entrypoint", "/bin/sh", image, "-ec", """
 /opt/symphony/marketplace-storage.sh --prepare-instance
 python3 -I -B /opt/fixture-dashboard.py
+revision=$(sha256sum "$CODEX_HOME/config.toml")
 cd /var/lib/symphony/workspaces
 git init -qb main repo
 git -C repo -c user.name=Fixture -c user.email=fixture@example.invalid commit --allow-empty -qm fixture
@@ -105,6 +106,7 @@ echo sibling > worktrees/sibling/proof.txt
 cd worktrees/issue-106
 python3 -I -B /opt/fixture-verify.py --check-instance
 test "$(cat ../sibling/proof.txt)" = sibling
+test "$revision" = "$(sha256sum "$CODEX_HOME/config.toml")"
 """)
             finally:
                 server.shutdown()

@@ -70,7 +70,34 @@ public class ControlRoomTests
     }
 
     [Fact]
-    [Trait("Spec", "17.4")]
+    [Trait("Spec", "17.6")]
+    public async Task HostJournalSurvivesAnUnavailableSinkAndRetriesTheBufferedRecord()
+    {
+        var dir = Directory.CreateTempSubdirectory();
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+        var ct = timeout.Token;
+        try
+        {
+            var builder = WebApplication.CreateBuilder();
+            builder.Services.AddDbContext<SymphonyDbContext>(o => o.UseSqlite("Data Source=" + Path.Combine(dir.FullName, "late.db")));
+            await using var app = builder.Build();
+            using var writer = new HostLogWriter(app.Services.GetRequiredService<IServiceScopeFactory>());
+            await writer.StartAsync(ct);
+            // The database exists before its schema. The first attempted batch must survive that error.
+            var capture = writer.CreateLogger("Symphony.Host.Fixture");
+            Microsoft.Extensions.Logging.LoggerExtensions.LogInformation(capture, "Journal recovery fixture.");
+            await using var scope = app.Services.CreateAsyncScope();
+            var db = scope.ServiceProvider.GetRequiredService<SymphonyDbContext>();
+            while (!File.Exists(Path.Combine(dir.FullName, "late.db"))) await Task.Delay(20, ct);
+            await db.Database.MigrateAsync(ct);
+            while (!await db.EventLog.AnyAsync(e => e.Message == "Journal recovery fixture.", ct)) await Task.Delay(50, ct);
+            await writer.StopAsync(ct);
+        }
+        finally { Microsoft.Data.Sqlite.SqliteConnection.ClearAllPools(); dir.Delete(true); }
+    }
+
+    [Fact]
+    [Trait("Spec", "17.6")]
     public async Task LiveJournalResumesFromLastEventIdAndExportsOnlyMatchingRedactedRecords()
     {
         const string origin = "https://operator.example";
