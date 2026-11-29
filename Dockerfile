@@ -14,6 +14,7 @@ RUN apt-get update \
     && rm -rf /var/lib/apt/lists/*
 
 RUN useradd --create-home --home-dir /home/symphony --shell /bin/bash symphony \
+    && install -d -m 0700 -o symphony -g symphony /home/symphony/.codex \
     && mkdir -p /config /var/lib/symphony/data /var/lib/symphony/workspaces \
     && chown -R symphony:symphony /config /var/lib/symphony /home/symphony
 

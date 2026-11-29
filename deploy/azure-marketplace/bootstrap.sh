@@ -359,4 +359,5 @@ UNIT
 stage='register service'
 systemctl daemon-reload
 stage='start service'
-systemctl enable --now symphony-marketplace.service >/dev/null
+systemctl enable --now symphony-marketplace.service >/dev/null || exit 1
+systemctl is-active --quiet symphony-marketplace.service || exit 1
