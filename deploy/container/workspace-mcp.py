@@ -1,0 +1,125 @@
+"""Codex stdio MCP server for the worktree assigned at process launch."""
+import json
+import os
+from pathlib import Path
+import socket
+import sys
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from workspace_config import assigned_key, read_catalog, tool_config
+SOCKET = "/run/symphony-workspace/broker.sock"
+MAX_FRAME = 2 * 1024 * 1024
+STRING = {"type": "string"}
+REVISION = {"type": ["string", "null"]}
+PUBLICATION_TOOLS = {"github_publication_actions", "github_propose", "github_execute_approved", "github_publication_status"}
+
+
+def tool(name, description, properties, required):
+    return {"name": name, "description": description, "inputSchema": {
+        "type": "object", "properties": properties, "required": required, "additionalProperties": False}}
+
+
+TOOLS = [
+    tool("list_directory", "List a relative issue directory. Use . for the root and offset for the next page.",
+         {"path": STRING, "offset": {"type": "integer", "minimum": 0}}, ["path"]),
+    tool("read_file", "Read up to 256 KiB and get the file revision. Select image to view an image or base64 to read arbitrary bytes.",
+         {"path": STRING, "encoding": {"enum": ["utf8", "base64", "image"]}}, ["path"]),
+    tool("write_file", "Save UTF-8 text or base64 bytes. Use the last-read revision, or null for a new file.",
+         {"path": STRING, "text": STRING, "expectedRevision": REVISION, "encoding": {"enum": ["utf8", "base64"]}}, ["path", "text", "expectedRevision"]),
+    tool("make_directory", "Create one directory in the issue worktree.", {"path": STRING}, ["path"]),
+    tool("delete_file", "Remove a regular file at the revision returned by read_file.",
+         {"path": STRING, "expectedRevision": STRING}, ["path", "expectedRevision"]),
+    tool("list_tool_catalog", "List approved MCP endpoints, tool names and web hosts.", {}, []),
+    tool("read_tool_config", "Read this issue's persistent Codex config.toml and its revision.", {}, []),
+    tool("save_tool_config", "Save issue config.toml. Set web_search and add approved MCP servers and enabled_tools. Changes load on the next Codex session.",
+         {"text": STRING, "expectedRevision": STRING}, ["text", "expectedRevision"]),
+    tool("github_issue", "Read an issue and a page of comments from the installed repository. Continue using nextPage.",
+         {"number": {"type": "integer", "minimum": 1}, "page": {"type": "integer", "minimum": 1}}, ["number"]),
+    tool("github_base_branch", "Read the configured base branch, its current SHA and the immutable repository ID.", {}, []),
+    tool("github_publication_actions", "List supported GitHub actions and their required fields. File changes use path and complete UTF-8 text.", {}, []),
+    tool("github_propose", "Submit an exact GitHub action for operator review. Use the same requestKey to recover a submission.",
+         {"requestKey": STRING, "operation": STRING, "details": {"type": "object"}}, ["requestKey", "operation", "details"]),
+    tool("github_execute_approved", "Request execution of an independently approved action with its complete digest.",
+         {"id": STRING, "digest": STRING}, ["id", "digest"]),
+    tool("github_publication_status", "Read a submission's review state and its GitHub receipt.", {"id": STRING}, ["id"]),
+    tool("github_pull_request", "Read a pull request and a page of reviews and comments from the installed repository. Continue using nextPage.",
+         {"number": {"type": "integer", "minimum": 1}, "page": {"type": "integer", "minimum": 1}}, ["number"]),
+    tool("read_web", "Fetch a public HTTPS page or small image from an approved web host.", {"url": STRING}, ["url"]),
+    tool("run_check", "Run a repository check offline on a disposable copy of the assigned worktree.",
+         {"check": {"type": "string", "enum": ["dotnet_build", "dotnet_test", "npm_test", "node_test", "python_unittest"]}},
+         ["check"]),
+]
+
+
+def call(worktree, name, arguments):
+    spec = next((item["inputSchema"] for item in TOOLS if item["name"] == name), None)
+    if (not spec or not isinstance(arguments, dict) or
+            not set(spec["required"]) <= arguments.keys() <= spec["properties"].keys()):
+        raise ValueError("Invalid workspace tool or arguments.")
+    if name == "list_tool_catalog":
+        return {"result": read_catalog()}
+    if name in {"read_tool_config", "save_tool_config"}:
+        return {"result": tool_config(worktree, arguments if name == "save_tool_config" else None)}
+    endpoint = SOCKET
+    if name in {"github_issue", "github_pull_request", "github_base_branch", "read_web"}:
+        endpoint = "/run/symphony-workspace/context.sock"
+    elif name in PUBLICATION_TOOLS:
+        endpoint = "/run/symphony-workspace/publication.sock"
+    frame = json.dumps({"workspace": worktree, "action": name, "arguments": arguments}).encode() + b"\n"
+    if len(frame) > MAX_FRAME:
+        raise ValueError("Workspace request too large.")
+    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as connection:
+        connection.settimeout(290)
+        connection.connect(endpoint)
+        connection.sendall(frame)
+        with connection.makefile("rb") as reader:
+            response = reader.readline(MAX_FRAME + 1)
+        if not response.endswith(b"\n") or len(response) > MAX_FRAME:
+            raise ValueError("Workspace worker returned an incomplete response.")
+        return json.loads(response)
+
+
+def name_is_image(result):
+    return isinstance(result, dict) and result.get("kind") == "image"
+
+
+def serve(worktree):
+    while frame := sys.stdin.buffer.readline(MAX_FRAME + 1):
+        if len(frame) > MAX_FRAME or not frame.endswith(b"\n"):
+            return
+        request = json.loads(frame)
+        if "id" not in request:
+            continue
+        method = request.get("method")
+        params = request.get("params", {})
+        response = {"jsonrpc": "2.0", "id": request["id"]}
+        if method == "initialize":
+            # The supported features are identical across these MCP revisions.
+            version = params.get("protocolVersion")
+            response["result"] = {"protocolVersion": version if version in {"2024-11-05", "2025-03-26", "2025-06-18", "2025-11-25"} else "2025-06-18",
+                                  "capabilities": {"tools": {}}, "serverInfo": {"name": "symphony_workspace", "version": "1"}}
+        elif method == "tools/list":
+            response["result"] = {"tools": TOOLS}
+        elif method == "ping":
+            response["result"] = {}
+        elif method == "tools/call":
+            try:
+                reply = call(worktree, params["name"], params.get("arguments", {}))
+            except (KeyError, ValueError, OSError) as exc:
+                reply = {"error": str(exc)}
+            failed = "error" in reply
+            body = reply["error"] if failed else json.dumps(reply["result"], ensure_ascii=False)
+            content = [{"type": "text", "text": body}]
+            if not failed and name_is_image(reply.get("result")):
+                item = reply["result"]
+                content = [{"type": "image", "mimeType": item["mimeType"], "data": item["data"]}]
+                if "revision" in item:
+                    content.append({"type": "text", "text": json.dumps({"revision": item["revision"]})})
+            response["result"] = {"isError": failed, "content": content}
+        else:
+            response["error"] = {"code": -32601, "message": "Unsupported workspace MCP method."}
+        print(json.dumps(response), flush=True)
+
+
+if __name__ == "__main__":
+    serve(assigned_key(os.environ.get("SYMPHONY_MARKETPLACE_WORKTREE", "")))

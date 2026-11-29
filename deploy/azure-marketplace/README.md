@@ -10,6 +10,29 @@ A standard public IP with a predictable Azure DNS name, a dedicated network and 
 
 SQLite and Git worktrees stay on local managed-disk-backed storage, not an Azure Files network share. The plan intentionally avoids autoscaling. Deploy a new isolated instance with distinct credentials and state for each repository. The OS disk is detached on VM deletion; arrange backups and disk cleanup as part of your retention policy. A VM, managed disk and public IP incur Azure charges.
 
+The single VM is the execution and recovery unit for one repository. Git worktrees, the SQLite database and offline builds need local disk and a Docker host. Caddy provides public TLS and OAuth2 Proxy enforces Entra operator access. File operations and repository checks start short-lived local workers. GitHub reads and reviewed writes use separate on-demand host services with different credentials. A VM outage pauses work on that repository until the instance and its disk recover.
+
+Azure Managed Run Command installs Docker, pulls the selected Symphony digest and copies the host installer and helpers from that image. It checks each host file against the SHA-256 manifest in the Marketplace ZIP before executing the installer. The same release supplies the engine, MCP tools and host services. The Azure template provisions one compute host for all of these services.
+
+```mermaid
+flowchart LR
+    Operator -->|HTTPS| Caddy
+    subgraph VM["One Ubuntu VM per repository"]
+        Startup["Host startup"] --> Symphony
+        Caddy --> Auth["OAuth2 Proxy"] --> Symphony --> Codex["Codex app-server"]
+        Symphony --> Disk[("SQLite and Git worktrees")]
+        Codex --> Workers["Isolated file and build workers"] --> Disk
+        Codex --> Reads["Repository and web reads"]
+        Codex --> Publisher["Reviewed GitHub actions"]
+    end
+    Startup -->|managed identity| Vault["Azure Key Vault"]
+    Auth --> Entra["Microsoft Entra ID"]
+    Codex --> OpenAI["OpenAI API"]
+    Reads --> GitHub
+    Reads --> Web["Approved web hosts"]
+    Publisher --> GitHub
+```
+
 ## Before installing
 
 1. Choose an Azure public-cloud region and a globally available DNS label within that region. The deployment will use `https://<label>.<region>.cloudapp.azure.com/`. Use a new resource group and substitute the actual region programmatic name (for example `australiaeast`).
@@ -20,7 +43,7 @@ SQLite and Git worktrees stay on local managed-disk-backed storage, not an Azure
    - **Create dedicated identity and vault** creates a new user-assigned managed identity, a dedicated RBAC-enabled Key Vault, three provider secret records and a Key Vault Secrets User grant scoped to that vault. Azure requires permission to deploy the resources and assign that role. Enter provider-issued values in the masked fields; they are ARM `secureString` inputs to the secret resources, not VM configuration or deployment outputs. Do not enable ARM request/response debugging. Use a fresh resource group; redeploying this mode can create new secret versions. The vault has soft delete and purge protection.
    - **Use existing identity and vault references** accepts the identity resource ID and four secret URIs. Grant the identity read access to just those four secrets; do not grant directory or Azure management access. The deploying principal needs permission to attach it, and the VM must reach the vault's data endpoint. This is the default for direct ARM callers omitting `credentialMode`.
    - Both modes require the following credentials and a lease key:
-   - A [fine-grained GitHub token](https://github.com/settings/personal-access-tokens/new) scoped to the configured repository with Issues and Contents read permissions. Do not start with repo write or Actions administration permissions.
+   - A fine-grained GitHub token scoped to the configured repository. Grant read access to Issues, Contents and Pull requests so Symphony can read the issue, clone the repository and include linked PR context. [Create a fine-grained GitHub token](https://github.com/settings/personal-access-tokens/new)
    - An approved OpenAI API key issued by the operator's [OpenAI Platform project](https://platform.openai.com/api-keys). Use a dedicated budgeted project. The wizard stores the value; it does not mint either provider's credential.
    - The Entra web application client secret.
    - A dedicated managed lease signing key shared with your authorised signing controller. For a new deployment the wizard generates it by default; to attach to an existing controller, supply its Key Vault secret URI. Do not reuse the GitHub or Codex secret.
@@ -55,11 +78,48 @@ Use an Azure CLI user with delegated app registration, group and enterprise app 
 
 ## Codex CLI configuration and authentication
 
-The digest-pinned Symphony image includes Codex CLI. The VM provisions a read-only `/home/symphony/.codex/config.toml` and sets `CODEX_HOME` explicitly. A distinct Responses API provider reads `OPENAI_API_KEY` directly in app-server, without relying on a saved Codex login. It keeps workspace-write with shell network access off and filters deployment secrets out of Codex's child shell environment. Symphony's lease and issue-label checks are unchanged.
+The release image pins Codex CLI. The protected model process uses the Responses API and reads its model key directly. The operator-installed base configuration at `/home/symphony/.codex/config.toml` sets workspace-write, turns off shell networking and registers the Symphony workspace MCP. The Marketplace launcher removes the tracker token, lease key and Git askpass from the Codex process environment.
 
-In the Azure wizard, enter either a project API key in the masked vault-provisioning field or its HTTPS Key Vault **secret URI** in **Codex API key secret URL**. Use an approved OpenAI Platform project key, not a personal ChatGPT login. Startup checks the CLI and configuration offline without credentials, then the VM identity reads the secret and supplies it to the engine as `OPENAI_API_KEY`. It does not write the key to `config.toml` or save a Codex login. Host root and Docker administrators are trusted; Docker's container metadata can expose environment variables to those administrators. Do not share raw container inspection output. Shell filtering is not a new isolation boundary.
+**Issue files and checks.** Codex uses `symphony_workspace` to list, read, create, edit and remove worktree files. The host broker starts an unprivileged container with only the assigned worktree mounted. Each worker has a read-only root, a private temporary directory, dropped capabilities and no network. File edits verify the last-read revision and replace the file atomically. The tools reject symlinks, hardlinks, traversal and protected Git and Codex metadata. Each file can contain up to 256 KiB. Use UTF-8 or base64 to read and write files. The image read mode displays PNG, JPEG, GIF and WebP files to Codex.
 
-The offline preflight proves the CLI is present and can load the configuration; it does not validate the key, quota or model access. Verify those only with an explicitly approved task in the disposable lab. An absent, unreadable or malformed Key Vault secret fails startup. For rotation, point at a new version using the approved maintenance plan, or rotate the value of an unversioned reference and perform a controlled restart.
+The `run_check` tool supports .NET build and test, Node's test runner, npm test and Python unittest. Checks run on a disposable copy. The source mount is read-only, and dependencies must already be available to the offline check. The host fetches the pinned Microsoft .NET SDK image on first use. Each check reports its exit code and up to 32 KiB of output. The deployment preflight calls the installed Codex app-server to write and read a file and reject a sibling path and Git metadata. This works on the Ubuntu Marketplace VM where Docker denies the namespace required by Codex's built-in shell sandbox.
+
+**GitHub and web.** Symphony uses the repository-scoped tracker token for polling and cloning. The context service sends it to the GitHub API to read issues, pull requests and paginated reviews and comments for Codex. Codex can fetch HTTPS text pages and small images from approved public hosts and use provider-backed live web search. File and test workers run without deployment credentials.
+
+### Publishing GitHub changes
+
+For publication on the VM, supply the **Reviewed GitHub actions token URL** in the Marketplace wizard. Use a separate fine-grained token limited to the installed repository, with Issues, Contents and Pull requests set to read and write. The VM identity needs secret read access. The publisher receives the value through a private systemd credential. The model and worktree workers receive the operation result.
+
+Codex reads the base SHA using `github_base_branch` and uses `github_publication_actions` to discover action fields. It can create an issue and edit, comment on or close its assigned issue. It can also create an issue branch, publish a ready PR with UTF-8 file changes, update the PR's files or description, comment and merge. PR changes apply to the assigned issue's Symphony branches in the installed repository. A merge checks the reviewed head SHA, the configured base and GitHub's mergeability. Branch rules still apply. Each proposal expires in two hours.
+
+1. Codex calls `github_propose` with a unique request key and the complete action. It gives the operator the returned ID and SHA-256 digest. Retrying the request key retrieves the same proposal.
+2. On the VM, run `sudo symphony-github-publication review --id "$id"`. Check the repository, base, issue, action and every file or text change. Obtain the immutable repository ID from `gh api repos/OWNER/REPO --jq .node_id` using a trusted account.
+3. Approve the reviewed proposal with `sudo symphony-github-publication approve --id "$id" --confirm "$digest" --repository-id "$repo_id"`. Codex calls `github_execute_approved` with the ID and digest and reads the receipt with `github_publication_status`. Approval applies to this one action.
+
+If the write credential is bound to an operator environment, leave the wizard's writer URL empty. After Codex requests execution, run `sudo symphony-github-publication claim --id "$id" --confirm "$digest"` on the VM. Transfer that JSON over an authenticated operator channel. Use the matching release's publisher on the credentialed machine and record its JSON receipt on the VM.
+
+```sh
+python3 -I -B deploy/azure-marketplace/github_publication.py publish \
+  --confirm "$digest" --repository "$owner/$repo" --repository-id "$repo_id" \
+  --base "$base" < claimed.json > receipt.json
+sudo symphony-github-publication record --id "$id" --confirm "$digest" < receipt.json
+```
+
+Use one trusted external publisher and keep its persistent replay journal. Repeating a completed submission returns the stored receipt. If a request stopped while applying, inspect the issue, comment, branch or PR on GitHub and reconcile the exact effect before recording its receipt. GitHub comments, new issues and PR bodies carry the proposal ID. Branch names include both the assigned issue and proposal ID. The reviewed `read_issue` and `read_pull_request` operations also support private repository reads through the operator credential.
+
+**Codex tool configuration.** Each issue has a persistent `/home/symphony/.codex/issues/<issue-key>/config.toml`. Codex can inspect the tool catalog, read this file and save a new revision with `list_tool_catalog`, `read_tool_config` and `save_tool_config`. The next Codex session for that issue loads the chosen web search mode and MCP tools. Other issues retain their own choices. This configuration enables two OpenAI documentation tools.
+
+```toml
+web_search = "live"
+
+[mcp_servers.openai_docs]
+url = "https://developers.openai.com/mcp"
+enabled_tools = ["search_openai_docs", "fetch_openai_doc"]
+```
+
+The initial catalog includes the OpenAI documentation and Microsoft Learn HTTPS MCPs. In **Configuration → tool-catalog.json**, register a reviewed HTTPS endpoint, its allowed tool names and any public web hosts. Open **Codex settings → Add MCP server**, choose the catalog entry and tools, then select **Add to draft** and **Save changes**. You can also edit the full TOML source there. The issue-local TOML can select approved tools and override the instance web search mode. Remove an instance MCP from its TOML before revoking its catalog entry. Previously saved issue selections are rechecked when the next session starts. The context service reads the current catalog on each new connection.
+
+Marketplace readiness exercises the file tools without model credentials. An API-key-backed model turn and provider-managed web search require valid model access and quota. Key Vault references are fetched before service startup. For rotation, point at a new version using the approved maintenance plan, or rotate an unversioned reference and perform a controlled restart.
 
 ## Configure and package
 
@@ -77,7 +137,28 @@ In **Hosting**, choose **Generate new key pair** to have Azure create the recove
 
 Run Microsoft's [ARM template test toolkit](https://learn.microsoft.com/en-us/azure/azure-resource-manager/templates/test-toolkit) and the [Create UI Definition sandbox](https://learn.microsoft.com/en-us/azure/azure-resource-manager/managed-applications/test-createuidefinition). Validate the template with `az deployment group validate` and test a disposable customer-tenant deployment before submitting the ZIP under the Partner Center [Azure Application solution template plan](https://learn.microsoft.com/en-us/partner-center/marketplace-offers/plan-azure-app-solution-template). Test the generated-key download, both existing-key choices, both credential modes, least-privilege vault role and the administrator helper in that preview/lab. Offline tests cannot verify portal handoff or Graph consent. Run Command waits for engine health and an anonymous HTTPS 401 through the gateway. A failed startup fails provisioning; check the command's instance view and VM systemd logs.
 
-Set the GitHub owner, repository, branch, labels, polling interval, turn and stall timeouts and concurrency in the Azure wizard. Labels are **AND** conditions and must include `symphony-approved`; only authorised repository owners should apply it. The workflow snapshot is mounted read-only; remote edits are not enabled. The dashboard displays this locked snapshot. Under **Edit reporting options**, trusted operators can choose test, documentation, and handoff summaries. New dispatches append only the selected built-in instructions. Settings persist on the data volume. Concurrent edits require reloading the latest revision. To change wizard-supported settings, drain the instance, take a tested state backup, and install in a fresh resource group with the revised settings. The installer does not accept an arbitrary replacement prompt. The template does not edit labels, issues, pull requests, or environment access. It rejects a changed configuration on redeployment to an existing instance; for this pilot recreate in a fresh group after draining and taking a tested state backup. Swapping credentials by rotating values at existing unversioned secret references requires an authorised coordinated restart.
+## Configure and edit the instance workflow
+
+The Marketplace wizard and `setup-symphony.sh` use the same Symphony installer to generate the initial workflow. Set the repository, base branch, execution labels, instructions and runtime limits in **GitHub and runtime**. Fresh installs poll every 600 seconds, allow five concurrent agents and allow 20 turns per run. The one-hour turn timeout and five-minute stall timeout are separate controls. Azure supplies the instance identity, private listener, Key Vault references and durable container paths.
+
+The default instructions cover issue comments and attachments, dependencies, build and test, a ready-for-review PR with `Closes #xx`, and review follow-up after an AI response or 30 minutes. Codex publishes changes through the reviewed GitHub actions above. The repository permissions, branch rules and managed lease govern execution.
+
+After deployment, sign in as an Entra operator and open **Configuration**. Each file has **Validate**, **Save changes** and **Reload** controls. The editor keeps drafts while switching files and returns HTTP 409 for a stale revision. **Reporting options** controls optional test, documentation and handoff summaries.
+
+| File | Operator settings | When changes apply |
+| --- | --- | --- |
+| `WORKFLOW.md` | Worker instructions, labels, milestones, issue filters and states, polling, concurrency, turns, retry backoff, per-state capacity, cleanup policy and hook/Codex timeouts | Next workflow access |
+| `config.toml` | Codex model, reasoning, context limits, instructions, web search and catalogued HTTPS MCPs | Next Codex session |
+| `appsettings.json` | Logging levels, polling/capacity defaults and coordination lease TTL | Logging reloads live. Restart for startup options. |
+| `tool-catalog.json` | Reviewed MCP URLs with allowed tools and public web host names | New tool connections and sessions |
+
+Execution requires every configured label, including `symphony-approved`. The installed profile accepts one to ten distinct labels, a polling interval of 30000–3600000 milliseconds, one to five concurrent agents and a positive turn limit. Azure owns repository identity and base branch, worktree paths, host bindings, credentials, executable hooks, the model provider and worker isolation.
+
+The installer seeds `/var/lib/symphony/config/WORKFLOW.md` and `appsettings.json` on the data volume and `/home/symphony/.codex/config.toml` on the Codex volume. The active files survive service restarts. Read-only installation records supply the workflow and worker policy. The launcher marks repository-local configuration as untrusted for each session so Codex leaves the operator’s TOML revision intact. The operator tool catalog lives at `/var/lib/symphony-marketplace/tools/tool-catalog.json` on the existing VM disk.
+
+**Live logs** and the optional **Log drawer** open on a snapshot. Turn on **Follow live** to receive new host and worker events over a single connection for that tab. Pausing or hiding the tab closes the connection. Resuming catches up from the last durable event ID. Search, level and exact issue filters apply to the stream and the NDJSON export. The viewer shows the latest 200 matching records. Export includes all matching retained rows up to its starting cursor. These routes use the same Entra operator gateway as the configuration editor.
+
+Use the Marketplace ZIP with its matching Symphony image. Earlier deployments with a single read-only workflow retain their existing editor mode. To replace installation-level settings, drain the instance, back up state and install in a fresh resource group with the revised inputs. Coordinate a restart when rotating a credential at an existing unversioned vault reference.
 
 Deployment outputs:
 
@@ -92,10 +173,10 @@ Deployment outputs:
 ## Admission and security boundaries
 
 - Initial boot starts the service, not a job. Use an independently authorised managed lease controller to issue and renew signed, generation-bound leases through the protected management API. This package does not provision, impersonate or start that controller. Stop its renewals and use the existing pause/drain procedure for a planned shutdown. No approval is inferred from installing the package. The managed status API reports lease state; existing Symphony management semantics are unchanged.
-- The provided default workflow is for routine source-code maintenance in a trusted repository, with workspace-write sandboxing, no job-provided install hooks and no automatic merge/deploy policy. The contained engine and its child processes are not a hard hostile-code multi-tenant boundary. In particular the engine must resolve the signing key, Docker host administrators can inspect container configuration, and agents run inside the engine container. Do not share the VM, credentials, trust domain or execution labels with untrusted tenants or unreviewed issues. A hostile-workload offering needs separately isolated agent runtime and a separate verifier or signing trust boundary.
+- The provided default workflow is for routine source-code maintenance in a trusted repository, with workspace-write sandboxing and repository-controlled review and merge permissions. The model process runs in the engine. File operations and repository checks run in separate per-worktree containers. The engine must resolve the signing key and Docker host administrators can inspect its configuration. The instance remains a single-repository trust boundary. Do not share the VM, credentials, trust domain or execution labels with untrusted tenants or unreviewed issues. A hostile-workload offering needs separately isolated agent runtime and a separate verifier or signing trust boundary.
 - The VM identity is used by the host to read Key Vault; Docker forwarding to IMDS is blocked before any container starts. No host identities, privileged containers or host-mounted Docker control are provided to the worker. Keep the existing network and ingress rules and do not expose the raw engine listener. Restrict who can run Azure VM Run Command.
 - Cross-origin state-changing requests and requests with neither same-origin context nor bearer auth are blocked at ingress. API routes require the gateway's auth even if a caller supplies identity-looking headers. Management API methods are for the approved group only and a lease renewal still requires the Symphony signature. Do not publish a no-auth status API.
-- This is a pilot package, not evidence of a tested Azure install or Microsoft certification. Verify anonymous portal redirect, anonymous API 401, correct signed Entra cookie and bearer access, wrong issuer/audience and missing-group denial, failure of cross-origin mutation, absence of ports 22/8080, managed identity isolation, private repo clone, Codex Linux sandbox support, idle boot without lease, expiry/pause/drain, and managed-disk persistence across controlled reboot. Run tests with a disposable non-production repo, test credentials and synthetic issues only. Keep the offer unpublished until those checks pass.
+- This is a pilot package, not evidence of a tested Azure install or Microsoft certification. Verify anonymous portal redirect, anonymous API 401, correct signed Entra cookie and bearer access, wrong issuer/audience and missing-group denial, failure of cross-origin mutation, absence of ports 22/8080, managed identity isolation, private repo clone, isolated Codex workspace edits and offline repository checks, idle boot without lease, expiry/pause/drain, and managed-disk persistence across controlled reboot. Run tests with a disposable non-production repo, test credentials and synthetic issues only. Keep the offer unpublished until those checks pass.
 
 The wizard checks the DNS label in the selected subscription and region before review. A failed check requires a retry. This check does not reserve the label. Azure makes the final allocation when creating the public IP, including for direct ARM deployments.
 
@@ -105,12 +186,12 @@ Copy the literal Tracking ID from Partner Center → Symphony → Plan overview 
 
 Supply the Key Vault HTTPS secret URI for a separate fine-grained GitHub PAT restricted to the one configured repository. The publisher needs issue read, contents write and pull-request write access. The host identity needs read access to this individual secret. Enter only the reference in the installer. The publisher and model service receive different systemd credentials. The worker receives neither credential. The model relay accepts only Responses requests to api.openai.com and requests a text-only answer. Codex proposes the replacement heading. The worker accepts one exact JSON edit and the publisher independently compares the entire proposed README with the approved base.
 
-The timer is disabled on install. To opt in on the VM, record the repository's immutable GitHub node ID in a root-owned, mode 0644 file at /etc/symphony-docs-approved-repository and enable symphony-docs.timer. Remove that file and stop and disable the timer to revoke approval. An open issue must contain exactly docs-install-heading-v1 as its body and carry symphony-approved plus every configured label. This preview can propose only the specific README.md installation heading correction in a draft PR.
+The timer is disabled on install. To opt in on the VM, record the repository's immutable GitHub node ID in a root-owned, mode 0644 file at /etc/symphony-docs-approved-repository and enable symphony-docs.timer. Remove that file and stop and disable the timer to revoke approval. An open issue must contain exactly docs-install-heading-v1 as its body and carry symphony-approved plus every label in its installation record. This preview can propose only the specific README.md installation heading correction in a draft PR.
 
 ### Optional Markdown formatting drafts
 
 On a fresh install the formatting timer is installed and disabled. A VM administrator can opt in once for the configured repository with `sudo systemctl enable --now symphony-markdown.timer`. Disable and revoke active processing with `sudo systemctl disable --now symphony-markdown.timer`. The service stops with the timer or Marketplace service. Restarting a disabled timer requires administrator action.
 
-Every five minutes the profile reads open GitHub issues bearing `symphony-approved` and every configured label. A fixed SQL expression normalizes CRLF and produces one final newline. It treats the entire body as plain text. Before storing the proposal, the controller reads the issue again and checks its revision, labels, state and a 30-second deadline. Drafts are historical proposals for human review. Revocation stops new proposals and does not erase previously reviewed revisions.
+Every five minutes the profile reads open GitHub issues bearing `symphony-approved` and every label in its installation record. A fixed SQL expression normalizes CRLF and produces one final newline. It treats the entire body as plain text. Before storing the proposal, the controller reads the issue again and checks its revision, labels, state and a 30-second deadline. Drafts are historical proposals for human review. Revocation stops new proposals and does not erase previously reviewed revisions.
 
 On the VM, an administrator can inspect drafts using a read-only SQLite connection to `/var/lib/symphony-markdown/drafts.sqlite`. The `drafts` table contains repository, issue number, revision hash and proposed Markdown. Handle issue text as untrusted content when viewing or copying it. The profile makes only GitHub GET requests and uses the configured tracker credential. It does not edit issues, start Codex, or renew the general dispatcher lease.

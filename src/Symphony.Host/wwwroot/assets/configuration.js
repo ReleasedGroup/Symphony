@@ -1,0 +1,197 @@
+import { el, html, icon, request, send } from "./ui.js";
+import { addMcpServer } from "./codex-mcp.js";
+
+const files = {
+  workflow: ["WORKFLOW.md", "YAML + Markdown", "file-text"],
+  codex: ["config.toml", "Codex", "file-code"],
+  host: ["appsettings.json", "Symphony host", "brackets"],
+  tools: ["tool-catalog.json", "Marketplace tools", "plug"]
+};
+const entries = new Map();
+let active = "workflow", available = ["workflow", "codex", "host"], workflowPart = "frontMatterText";
+const endpoint = key => key === "workflow" ? "/api/v1/workflow" : "/api/v1/config/" + key;
+export const hasDraft = () => [...entries.values()].some(entry => entry.dirty);
+
+export async function openConfig(key) {
+  active = Object.hasOwn(files, key) ? key : "workflow";
+  draw();
+  const selected = active;
+  try {
+    const result = await request("/api/v1/config");
+    available = ["workflow", ...result.data.filter(k => Object.hasOwn(files, k))];
+  } catch { /* The workflow endpoint also supports older installs. Each file reports its own errors. */ }
+  if (selected !== active) return;
+  if (!available.includes(active) && active !== "codex") active = "workflow";
+  if (!entries.has(active)) await read(active);
+  draw();
+}
+
+function fromDocument(key, data, access) {
+  return { original: data, draft: structuredClone(data), readOnly: access === "read-only",
+    managed: access === "scoped" || data.managed, dirty: false, busy: false, message: "", error: false,
+    masked: key === "workflow" ? data.hasMaskedTrackerApiKey : data.hasMaskedValues };
+}
+
+async function read(key) {
+  const prior = entries.get(key);
+  if (prior?.busy) return;
+  entries.set(key, { ...prior, busy: true });
+  draw();
+  try {
+    const { data, headers } = await request(endpoint(key));
+    entries.set(key, fromDocument(key, data, headers.get("X-Symphony-Workflow-Access")));
+  } catch (error) { entries.set(key, { ...prior, busy: false, error: true, message: error.message }); }
+  if (key === active) draw();
+}
+
+function guidance(key, entry) {
+  if (key === "codex") return entry?.managed ?
+    "Edit the instance TOML or add an MCP from the tool catalog. The deployment supplies the provider and sandbox." :
+    "Edit the service account’s TOML directly or use the form to add an HTTPS MCP server.";
+  if (key === "tools") return "Register HTTPS MCP endpoints and their allowed tools, and the hosts workers may read. Changes apply to subsequent tool calls and sessions.";
+  if (key === "host") return entry?.managed ?
+    "Set logging levels, coordination lease TTL and runtime defaults. Restart Symphony to apply startup settings. Azure supplies identity, storage and HTTP binding." :
+    "Set host options, logging, storage and coordination. Environment overrides take precedence. Restart Symphony to apply startup settings.";
+  return entry?.managed ?
+    "Edit worker instructions, tracker filters, polling, capacity, retries, cleanup and timeouts. Azure supplies the repository, worktree paths, hooks and sandbox." :
+    "Symphony reloads workflow settings and worker instructions on its next workflow access.";
+}
+
+function draw() {
+  const panel = el("view-config"), oldSource = el("config-source");
+  const sameFile = panel.dataset.file === active;
+  const focused = sameFile && document.activeElement && panel.contains(document.activeElement) ? document.activeElement : null;
+  const entry = entries.get(active);
+  const [name, type, glyph] = files[active];
+  const choice = available.map(k => `<a href="#config/${k}" class="file-choice" ${active === k ? 'aria-current="page"' : ""}>
+    ${icon(files[k][2])}<span><strong>${files[k][0]}</strong><small>${files[k][1]}</small></span>${entries.get(k)?.dirty ? '<b title="Unsaved changes">●</b>' : ""}</a>`).join("");
+  const field = active === "workflow" ? workflowPart : "text";
+  const label = active === "codex" ? "TOML source" : active !== "workflow" ? name : field === "frontMatterText" ? "Workflow YAML" : "Worker instructions";
+  const revision = entry?.original?.contentRevision || entry?.original?.revision;
+  panel.dataset.file = active;
+  panel.innerHTML = `<div class="config-grid"><nav class="panel file-list" aria-label="Configuration files"><h2>Files</h2>${choice}</nav>
+    <section class="panel editor" id="workflow-editor"><div class="editor-head"><span class="file-icon">${icon(glyph)}</span>
+      <div><h2>${name}</h2><small>${type}</small></div><span class="editor-state" id="edit-state"></span></div>
+    <p class="editor-guidance">${html(guidance(active, entry))}</p>
+    ${active === "workflow" && entry?.original ? `<div class="segment" aria-label="Workflow sections">
+      <button data-part="frontMatterText" aria-pressed="${field === "frontMatterText"}">Workflow YAML</button>
+      <button data-part="promptTemplate" aria-pressed="${field === "promptTemplate"}">Worker instructions</button></div>` : ""}
+    ${entry?.original ? `<div class="${active === "codex" ? "source-toolbar" : "sr-only"}"><label for="config-source">${label}</label>
+      ${active === "codex" && !entry.readOnly ? `<button class="button" data-edit="mcp" ${entry.busy ? "disabled" : ""}>${icon("plug")} Add MCP server</button>` : ""}</div>
+      <textarea id="config-source" class="source" spellcheck="false" autocapitalize="off" autocomplete="off" ${entry.busy || entry.readOnly ? "readonly" : ""}>
+${html(entry.draft[field])}</textarea>
+      <div class="editor-meta"><span>${icon("git-branch")} Revision <code>${html(revision?.slice(0, 9).toLowerCase() || "unknown")}</code></span>
+      <span id="line-count"></span></div>` : entry?.message ? "" : '<p class="loading">Reading file…</p>'}
+    ${entry?.masked ? '<p class="notice">Credentials are masked. Leave their placeholders at the same keys to preserve them.</p>' : ""}
+    ${entry?.readOnly ? '<p class="notice">This installation exposes a read-only workflow.</p>' : ""}
+    <div class="editor-feedback" id="edit-feedback" role="status"></div>
+    <div class="editor-actions"><button class="button" data-edit="reload" ${entry?.busy ? "disabled" : ""}>${icon("refresh")} Reload</button>
+    ${active === "workflow" && (entry?.managed || entry?.readOnly) ? '<button class="button" data-edit="report">Reporting options</button>' : ""}
+    <span class="spacer"></span>
+    ${entry?.original && !entry?.readOnly ? '<button class="button" data-edit="validate">Validate</button><button class="button primary" data-edit="save">Save changes</button>' : ""}
+    </div></section></div>`;
+  chrome();
+  const source = el("config-source");
+  if (sameFile && oldSource && source) {
+    source.setSelectionRange(oldSource.selectionStart, oldSource.selectionEnd);
+    source.scrollTop = oldSource.scrollTop;
+  }
+  if (focused && focused === oldSource && source) source.focus({ preventScroll: true });
+  else if (focused?.dataset.edit) {
+    const action = panel.querySelector(`[data-edit="${focused.dataset.edit}"]`);
+    (action && !action.disabled ? action : source)?.focus({ preventScroll: true });
+  }
+}
+
+function chrome() {
+  const entry = entries.get(active);
+  el("edit-state").textContent = entry?.busy ? "Working…" : entry?.dirty ? "Unsaved changes" : entry?.original ? "Saved" : "";
+  el("edit-state").classList.toggle("dirty", !!entry?.dirty);
+  const feedback = el("edit-feedback"), msg = entry?.message || (entry?.original?.validationError?.message || entry?.original?.validationError);
+  feedback.innerHTML = msg ? `<div class="notice ${entry?.error || entry?.original?.validationError ? "error" : "success"}">${html(msg)}</div>` : "";
+  const source = el("config-source");
+  if (source) el("line-count").textContent = source.value.split("\n").length + " lines";
+  const save = document.querySelector('[data-edit="save"]'), validate = document.querySelector('[data-edit="validate"]');
+  if (save) save.disabled = !entry.dirty || entry.busy;
+  if (validate) validate.disabled = entry.busy;
+}
+
+function changeSource(value) {
+  const entry = entries.get(active);
+  if (!entry || entry.readOnly || entry.busy) return;
+  entry.draft[active === "workflow" ? workflowPart : "text"] = value;
+  entry.dirty = ["frontMatterText", "promptTemplate", "text"].some(k => entry.draft[k] !== entry.original[k]);
+  entry.message = ""; entry.error = false;
+  chrome();
+}
+
+document.addEventListener("input", event => {
+  if (event.target.id === "config-source") changeSource(event.target.value);
+});
+
+async function write(key, validate) {
+  const entry = entries.get(key);
+  if (!entry?.draft || entry.busy || entry.readOnly) return;
+  entry.busy = true; entry.message = ""; draw();
+  try {
+    const body = key === "workflow" ? entry.draft : { text: entry.draft.text, expectedRevision: entry.original.revision };
+    const data = await send(endpoint(key) + (validate ? "/validate" : ""), validate ? "POST" : "PUT", body);
+    if (data.valid === false) throw new Error(data.error.message);
+    if (validate) { entry.message = "Validation passed."; entry.error = false; }
+    else {
+      Object.assign(entry, fromDocument(key, data, entry.managed ? "scoped" : null));
+      entry.message = files[key][0] + " saved.";
+    }
+  } catch (error) { entry.error = true; entry.message = error.message; }
+  finally { entry.busy = false; if (active === key) draw(); }
+}
+
+document.addEventListener("click", event => {
+  const part = event.target.closest("[data-part]")?.dataset.part;
+  if (part) { workflowPart = part; draw(); document.querySelector(`[data-part="${part}"]`)?.focus(); return; }
+  const action = event.target.closest("[data-edit]")?.dataset.edit;
+  if (action === "reload" && (!entries.get(active)?.dirty || window.confirm("Discard your unsaved changes and reload this file?"))) void read(active);
+  if (action === "save" || action === "validate") void write(active, action === "validate");
+  if (action === "mcp") void insertMcp();
+  if (action === "report") void reporting();
+});
+
+async function insertMcp() {
+  const entry = entries.get("codex");
+  if (active !== "codex" || !entry?.draft || entry.busy || entry.readOnly) return;
+  const text = entry.draft.text;
+  const updated = await addMcpServer(text, entry.original.revision, entry.managed);
+  if (updated === undefined || active !== "codex" || entries.get("codex") !== entry || entry.draft.text !== text) return;
+  const source = el("config-source");
+  source.value = updated;
+  changeSource(updated);
+  source.focus();
+  source.setSelectionRange(source.value.length, source.value.length);
+  source.scrollTop = source.scrollHeight;
+}
+
+async function reporting() {
+  const dialog = document.createElement("dialog");
+  dialog.setAttribute("aria-labelledby", "reporting-title");
+  dialog.innerHTML = '<form method="dialog"><h2 id="reporting-title">Worker reporting options</h2><fieldset disabled><legend>Include in future handoffs</legend></fieldset><p role="status">Loading…</p><div class="editor-actions"><button class="button">Close</button><button type="button" class="button primary" disabled>Save options</button></div></form>';
+  document.body.append(dialog); dialog.addEventListener("close", () => dialog.remove(), { once: true }); dialog.showModal();
+  const status = dialog.querySelector("[role=status]"), fieldset = dialog.querySelector("fieldset"), save = dialog.querySelector(".primary");
+  try {
+    const { data } = await request("/api/v1/reporting-options");
+    for (const [key, text] of Object.entries(data.instructions)) {
+      const label = document.createElement("label"), checkbox = document.createElement("input");
+      checkbox.type = "checkbox"; checkbox.value = key; checkbox.checked = data.selected.includes(key);
+      label.append(checkbox, text); fieldset.append(label);
+    }
+    status.textContent = ""; fieldset.disabled = save.disabled = false;
+    save.onclick = async () => {
+      fieldset.disabled = save.disabled = true;
+      try {
+        const result = await send("/api/v1/reporting-options", "PUT", { revision: data.revision,
+          selected: [...fieldset.querySelectorAll(":checked")].map(c => c.value) });
+        data.revision = result.revision; status.textContent = "Saved for future handoffs.";
+      } catch (error) { status.textContent = error.message; }
+      finally { fieldset.disabled = save.disabled = false; }
+    };
+  } catch (error) { status.textContent = error.message; }
+}

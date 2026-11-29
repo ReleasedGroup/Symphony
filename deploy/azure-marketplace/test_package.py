@@ -25,14 +25,50 @@ class MarketplacePackageTest(unittest.TestCase):
     def test_dashboard_workflow_editor(self):
         subprocess.run(['node', str(package.ROOT / 'test-workflow-view.cjs')], check=True)
 
-    def test_reporting_gateway_proof_and_immutable_policy(self):
+    def test_dashboard_live_log_lifecycle(self):
+        subprocess.run(['node', str(package.ROOT / 'test-log-view.cjs')], check=True)
+
+    def test_workspace_preflight_exercises_real_codex_mcp_operations(self):
+        container = package.ROOT.parent / 'container'
+        script = (container / 'check-codex-worktree.sh').read_text()
+        self.assertIn('trap ', script)
+        probe = (container / 'check-workspace-tools.py').read_text()
+        for value in ('thread/start', 'workspace-write', 'mcpServer/tool/call', 'write_file', 'read_file', '../outside.txt', '.git'):
+            self.assertIn(value, probe)
+        self.assertIn('check-workspace-tools.py', script)
+
+    def test_scoped_workflow_and_reporting_edits_use_the_operator_gateway(self):
         script = self.bootstrap.read_text()
         self.assertIn('request_header -X-Symphony-Options-Proof', script)
-        self.assertIn('request_header /api/v1/reporting-options X-Symphony-Options-Proof {env.SYMPHONY_OPTIONS_PROOF}', script)
+        self.assertIn('@operatorSettings path /api/v1/workflow /api/v1/workflow/validate /api/v1/reporting-options', script)
+        self.assertIn('request_header @operatorSettings X-Symphony-Options-Proof {env.SYMPHONY_OPTIONS_PROOF}', script)
         self.assertIn('reverse_proxy symphony-mp-auth:4180', script)
-        self.assertIn(':/config/WORKFLOW.md:ro', script)
+        self.assertIn('target=/config/installed-WORKFLOW.md,readonly', script)
+        self.assertIn('MarketplaceReporting__InstalledWorkflowPath=/config/installed-WORKFLOW.md', script)
+        self.assertIn('SYMPHONY_WORKFLOW_PATH=/var/lib/symphony/config/WORKFLOW.md', script)
         self.assertIn('MarketplaceReporting__ProofHash=$options_hash', script)
         self.assertNotIn('MarketplaceReporting__Proof=$options_proof', script)
+
+    def test_separate_writer_reference_and_versioned_aliases(self):
+        tracker = self.config()["githubSecret"]
+        self.assertEqual(self.validate({"githubWriteSecret": tracker + "/" + "a" * 32}).returncode, 1)
+        writer = tracker.rsplit("/", 1)[0] + "/reviewed-writer"
+        self.assertEqual(self.validate({"githubWriteSecret": writer}).returncode, 0)
+        self.assertNotEqual(self.validate({"githubWriteSecret": writer, "publisherSecret": writer}).returncode, 0)
+
+
+    def test_wizard_uses_installer_instructions_and_limits(self):
+        step = next(step for step in self.ui['parameters']['steps'] if step['name'] == 'workflow')
+        fields = {field['name']: field for field in step['elements']}
+        params = self.template['parameters']
+        self.assertTrue(fields['workflowInstructions']['multiLine'])
+        self.assertEqual(fields['workflowInstructions']['defaultValue'], package.DEFAULT_INSTRUCTIONS)
+        self.assertEqual(params['workflowInstructions']['defaultValue'], package.DEFAULT_INSTRUCTIONS)
+        for name, default in [('pollSeconds', 600), ('maxAgents', 5), ('maxTurns', 20), ('turnSeconds', 3600)]:
+            self.assertEqual(int(fields[name]['defaultValue']), default)
+            self.assertEqual(params[name]['defaultValue'], default)
+        self.assertEqual(self.validate(dict(workflowInstructions='A multiline prompt.\n---\n$example', maxTurns=7)).returncode, 0)
+        self.assertEqual(self.validate().returncode, 0)  # Older deployment record.
 
     def config(self):
         image = 'ghcr.io/example/symphony@sha256:' + 'a' * 64
@@ -120,7 +156,36 @@ class MarketplacePackageTest(unittest.TestCase):
         run = resources[-1]['properties']
         self.assertTrue(run['treatFailureAsDeploymentFailure'])
         self.assertFalse(run['asyncExecution'])
-        self.assertEqual(self.bootstrap.read_bytes(),base64.b64decode(self.template['variables']['bootstrap']))
+        entry = (package.ROOT / 'install-image.sh').read_bytes()
+        self.assertEqual(entry, base64.b64decode(self.template['variables']['bootstrap']))
+        self.assertIn(b'docker cp "$container:/opt/symphony/marketplace-host/."', entry)
+        self.assertNotIn('markdownProfileExport', self.template['variables'])
+
+    def test_template_authenticates_host_programs_before_execution(self):
+        manifest = base64.b64decode(self.template['variables']['hostManifest'])
+        subprocess.run(['sha256sum', '--strict', '--check', '--quiet', '-'], input=manifest, cwd=package.ROOT, check=True)
+        self.assertEqual({line.split()[1].decode() for line in manifest.splitlines()}, set(package.HOST_COMPONENTS))
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            for name in ('apt-get', 'docker'):
+                stub = root / name
+                stub.write_text('#!/bin/sh\nexit 0\n' if name == 'apt-get' else
+                                '#!/bin/sh\ncase "$1" in\ncreate) echo fixture;;\n'
+                                'cp) cp "$FIXTURE_RELEASE"/* "$3";;\nesac\n')
+                stub.chmod(0o755)
+            release = root / 'release'
+            release.mkdir()
+            for name in package.HOST_COMPONENTS:
+                (release / name).write_bytes((package.ROOT / name).read_bytes())
+            marker = root / 'ran'
+            (release / 'bootstrap.sh').write_text('touch "$FIXTURE_MARKER"\n')
+            env = dict(os.environ, PATH=str(root) + ':' + os.environ['PATH'], FIXTURE_RELEASE=str(release),
+                       SYMPHONY_CONFIG_B64=base64.b64encode(json.dumps(self.config()).encode()).decode(),
+                       SYMPHONY_HOST_MANIFEST_B64=base64.b64encode(manifest).decode(), FIXTURE_MARKER=str(marker))
+            result = subprocess.run(['bash', package.ROOT / 'install-image.sh'], env=env, capture_output=True)
+            self.assertEqual(result.returncode, 3)
+            self.assertIn(b'matching release image digest', result.stderr)
+            self.assertFalse(marker.exists())
 
     def test_wizard_deploys_with_azure_recovery_public_key(self):
         wizard = self.ui['parameters']
@@ -364,6 +429,7 @@ cp -- "$2" "$SIMULATED_VAULT"
         cases = [dict(labels=[]),dict(labels=['bug']),dict(labels=['symphony-approved']*2),
                  dict(labels=['symphony-approved','bad\nlabel']),dict(stallSeconds=1801),
                  dict(turnSeconds=7201),dict(maxAgents=6),dict(pollSeconds=29),dict(pollSeconds=30.5),
+                 dict(maxTurns=0),dict(maxTurns=1.5),dict(maxTurns=2**31),dict(workflowInstructions=' \n'),dict(workflowInstructions=[]),
                  dict(githubOwner='github.com/other'),dict(githubRepo='x/other'),
                  dict(baseBranch='foo/../main'),dict(baseBranch='main@{1}'),dict(baseBranch='HEAD'),
                  dict(symphonyImage='ghcr.io/example/symphony:latest'),
@@ -391,10 +457,19 @@ cp -- "$2" "$SIMULATED_VAULT"
         self.assertFalse(options['sandbox_workspace_write']['network_access'])
         self.assertIn('OPENAI_API_KEY', options['shell_environment_policy']['exclude'])
         self.assertNotIn('$codex', config)
-        self.assertIn('target=$codex_home/config.toml,readonly', s)
+        self.assertIn('target=/config/installed-codex.toml,readonly', s)
+        self.assertIn('MarketplaceReporting__InstalledCodexPath=/config/installed-codex.toml', s)
+        self.assertIn('SYMPHONY_HOST_SETTINGS=/var/lib/symphony/config/appsettings.json', s)
+        self.assertIn('/api/v1/config/* /api/v1/logs /api/v1/logs/*', s)
         self.assertIn('CODEX_HOME=$codex_home', s)
         self.assertIn('OPENAI_API_KEY=$codex', s)
-        preflight = s.split('if ! docker run --rm --network none', 1)[1].split('\nfi\n', 1)[0]
+        preflight = s.split('if ! "${offline[@]}"', 1)[1].split('\nfi\n', 1)[0]
+        self.assertIn('offline=(docker run --rm --network none --cap-drop ALL', s)
+        self.assertIn('/opt/symphony/marketplace-storage.sh --prepare-instance', preflight)
+        self.assertIn('/opt/symphony/check-codex-worktree.sh /var/lib/symphony/workspaces/worktrees', preflight)
+        for mount in ('data_mount', 'codex_state', 'codex_mount', 'policy_mount', 'worker_mount', 'catalog_mount'):
+            self.assertIn(f'--mount "${mount}"', preflight)
+            self.assertIn(f'--mount "${mount}"', s.split('docker run -d --name symphony-mp-engine', 1)[1].split('docker create', 1)[0])
         self.assertIn('codex app-server --help', preflight)
         self.assertIn('codex features list', preflight)
         self.assertNotIn('engine.env', preflight)
@@ -404,17 +479,15 @@ cp -- "$2" "$SIMULATED_VAULT"
     def test_runtime_keeps_gate_and_unpublished_engine_port(self):
         s = self.bootstrap.read_text()
         self.assertIn('ManagedLease__Enabled=true',s)
-        self.assertIn('thread_sandbox: workspace-write',s)
-        self.assertIn('turn_sandbox_policy: workspace-write',s)
-        self.assertIn('---\nWork only on the approved software maintenance issue',s)
+        self.assertIn('install --marketplace-workflow',s)
         self.assertIn('169.254.169.254/32 -j DROP',s)
         self.assertIn('== 401',s)
         self.assertIn('https://login.microsoftonline.com/$tenant/v2.0',s)
         self.assertIn('--skip-jwt-bearer-tokens=true',s)
         self.assertIn('--allowed-group="$operators" --oidc-groups-claim=groups',s)
         self.assertIn('--bearer-token-login-fallback=false',s)
-        self.assertIn('header /api/v1/workflow X-Symphony-Workflow-Access read-only', s)
-        self.assertIn('respond @workflowWrite 403',s)
+        self.assertIn('respond @crossOrigin 403',s)
+        self.assertIn('respond @missingOrigin 403',s)
         self.assertNotIn('socket', ''.join(line for line in s.splitlines() if line.startswith('  -v')))
         self.assertNotIn('-p 8080:',s)
         subprocess.run(['bash','-n',self.bootstrap],check=True)

@@ -96,7 +96,6 @@ internal static class SymphonyInstallCommand
         }
 
         var instanceId = BuildInstanceId(repo, installFolder);
-        var remoteUrl = $"https://github.com/{owner}/{repo}.git";
 
         Directory.CreateDirectory(installFolder);
         await CopyBundleAsync(bundleRoot, installFolder, cancellationToken);
@@ -117,7 +116,7 @@ internal static class SymphonyInstallCommand
 
         await File.WriteAllTextAsync(
             Path.Combine(installFolder, WorkflowFileName),
-            RenderWorkflow(owner, repo, baseBranch, remoteUrl, port),
+            new InstalledWorkflow(owner, repo, baseBranch) { Port = port }.Render(),
             Utf8WithoutBom,
             cancellationToken);
 
@@ -633,64 +632,6 @@ internal static class SymphonyInstallCommand
         });
     }
 
-    private static string RenderWorkflow(string owner, string repo, string baseBranch, string remoteUrl, int port)
-    {
-        return $$"""
-            ---
-            tracker:
-              kind: github
-              endpoint: https://api.github.com/graphql
-              api_key: $GITHUB_TOKEN
-              owner: {{YamlQuote(owner)}}
-              repo: {{YamlQuote(repo)}}
-              milestone: null
-              include_pull_requests: true
-              labels: []
-              active_states:
-                - Open
-                - In Progress
-              terminal_states:
-                - Closed
-            polling:
-              interval_ms: 600000
-            agent:
-              max_concurrent_agents: 5
-              max_turns: 20
-              max_retry_backoff_ms: 300000
-              max_concurrent_agents_by_state: {}
-            server:
-              port: {{port}}
-            codex:
-              command: codex app-server
-              turn_timeout_ms: 3600000
-              approval_policy: never
-              thread_sandbox: danger-full-access
-              turn_sandbox_policy: danger-full-access
-              read_timeout_ms: 5000
-              stall_timeout_ms: 300000
-            workspace:
-              root: ./workspaces
-              shared_clone_path: ./workspaces/repo
-              worktrees_root: ./workspaces/worktrees
-              base_branch: {{YamlQuote(baseBranch)}}
-              remote_url: {{YamlQuote(remoteUrl)}}
-            hooks:
-              after_create: null
-              before_run: null
-              after_run: null
-              before_remove: null
-              timeout_ms: 60000
-            ---
-
-            You are working on a GitHub issue for this repository.
-
-            - Read the issue details, comments, linked pull requests, and attachments before making changes.
-            - Implement the requested change in the current worktree with minimal, correct, and safe edits.
-            - Run relevant build and test commands before finishing.
-            - Publish a pull request that references the issue when the work is ready for review.
-            """;
-    }
-
     private static string RenderWindowsRunScript(string executableFileName)
     {
         return $$"""
@@ -725,11 +666,6 @@ internal static class SymphonyInstallCommand
             cd "$SCRIPT_DIR"
             exec "$SCRIPT_DIR/{{executableFileName}}" "$@"
             """;
-    }
-
-    private static string YamlQuote(string value)
-    {
-        return $"'{value.Replace("'", "''", StringComparison.Ordinal)}'";
     }
 
     private static string GetPreferredRunCommand()

@@ -1,0 +1,249 @@
+import json
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import Mock, patch
+
+import github_publication as publication
+
+REPO = "example/fixture"
+REPO_ID = "R_test"
+CONFIG = {"githubOwner": "example", "githubRepo": "fixture", "baseBranch": "main"}
+BASE = "a" * 40
+HEAD = "b" * 40
+BRANCH = "symphony/issue-11-" + "f" * 32
+MERGE = "c" * 40
+
+
+class GithubPublicationTests(unittest.TestCase):
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.root = Path(directory.name)
+        self.db = publication.db_open(self.root / "actions.sqlite")
+        self.addCleanup(self.db.close)
+
+    def propose(self, action, details, key="test-request"):
+        return publication.propose(self.db, "11", key, action, details, CONFIG, "generation-one")
+
+    def approved(self, action, details):
+        status = self.propose(action, details)
+        record = status["id"], status["digest"]
+        publication.transition(self.db, *record, "pending", "approved", repository_id=REPO_ID)
+        publication.transition(self.db, *record, "approved", "requested", workspace="11")
+        return publication.transition(self.db, *record, "requested", "applying")
+
+    def test_operator_approval_is_exact_atomic_and_issue_scoped(self):
+        info = {"title": "Test issue", "body": "Evidence"}
+        request = self.propose("create_issue", info)
+        self.assertEqual(request, self.propose("create_issue", info))
+        with self.assertRaises(ValueError):
+            self.propose("create_issue", {**info, "body": "Changed"})
+        with self.assertRaises(ValueError):
+            publication.lookup(self.db, request["id"], workspace="12")
+        for state, digest in (("approved", request["digest"]), ("pending", "0" * 64)):
+            with self.assertRaises(ValueError):
+                publication.transition(self.db, request["id"], digest, state, "requested")
+        claimed = self.approved("create_issue", info)
+        self.assertEqual(claimed["repositoryId"], REPO_ID)
+        with self.assertRaises(ValueError):
+            publication.transition(self.db, request["id"], request["digest"], "requested", "applying")
+        self.assertEqual(claimed["manifest"]["details"], info)
+        with self.assertRaises(ValueError):
+            publication.complete(self.db, request["id"], request["digest"], request)
+
+    def test_expiration_and_protected_paths(self):
+        request = self.propose("create_branch", {"baseSha": BASE})
+        with patch.object(publication.time, "time", return_value=2**40), self.assertRaises(ValueError):
+            publication.transition(self.db, request["id"], request["digest"], "pending", "approved")
+        for path in (
+            ".git/config",
+            "src/../x",
+            ".github/workflows/job.yml",
+            "/outside",
+            "a/.codex/config.toml",
+        ):
+            with self.subTest(path=path), self.assertRaises(ValueError):
+                publication.validate(
+                    "update_pull_request",
+                    {
+                        "number": 9,
+                        "message": "update",
+                        "headSha": HEAD,
+                        "files": [{"path": path, "text": "test"}],
+                    },
+                )
+        with self.assertRaises(ValueError):
+            publication.validate(
+                "merge_pull_request", {"number": 9, "headSha": HEAD, "baseSha": BASE, "force": True}
+            )
+
+    def test_native_writer_retries_share_one_claim_and_receipt(self):
+        request = self.propose("create_issue", {"title": "Fixture", "body": "Details"})
+        args = self.db, request["id"], request["digest"], "11", CONFIG, "fixture-token"
+
+        def api(method, path, body=None):
+            if method == "GET":
+                return {"node_id": REPO_ID, "full_name": REPO}
+            retry = publication.execute_approved(*args, api_factory=factory)
+            self.assertEqual(retry["state"], "applying")
+            return {"number": 15, "html_url": "https://github.com/example/fixture/issues/15"}
+
+        factory = Mock(return_value=api)
+        with self.assertRaises(ValueError):
+            publication.execute_approved(*args, api_factory=factory)
+        factory.assert_not_called()
+        publication.transition(
+            self.db, request["id"], request["digest"], "pending", "approved", repository_id=REPO_ID
+        )
+        result = publication.execute_approved(*args, api_factory=factory)
+        self.assertEqual(result["receipt"]["number"], 15)
+        self.assertEqual(publication.execute_approved(*args, api_factory=factory), result)
+        factory.assert_called_once_with("fixture-token")
+
+    def test_external_receipt_recovery_never_repeats_a_mutation(self):
+        claimed = self.approved("create_issue", {"title": "Fixture", "body": "Details"})
+        api = Mock(
+            side_effect=[
+                {"node_id": REPO_ID, "full_name": REPO},
+                {
+                    "number": 12,
+                    "html_url": "https://github.com/example/fixture/issues/12",
+                    "updated_at": "now",
+                },
+            ]
+        )
+
+        def send():
+            return publication.publish_once(
+                claimed, claimed["digest"], REPO, REPO_ID, "main", api, self.root / "journal.sqlite"
+            )
+
+        result = send()
+        self.assertEqual(send(), result)
+        self.assertEqual(api.call_count, 2)
+        arg = self.db, claimed["id"], claimed["digest"], result
+        self.assertEqual(publication.complete(*arg), publication.complete(*arg))
+        self.assertEqual(result["number"], 12)
+
+    def test_ambiguous_failure_requires_reconciliation(self):
+        claimed = self.approved("comment_issue", {"body": "Working on this"})
+        api = Mock(side_effect=OSError("connection interrupted"))
+        args = claimed, claimed["digest"], REPO, REPO_ID, "main", api, self.root / "external.sqlite"
+        with self.assertRaises(OSError):
+            publication.publish_once(*args)
+        with self.assertRaisesRegex(ValueError, "already attempted"):
+            publication.publish_once(*args)
+        self.assertEqual(api.call_count, 1)
+
+    def test_merge_requires_the_approved_repository_branch_head_base_and_github_status(self):
+        claimed = self.approved("merge_pull_request", {"headSha": HEAD, "baseSha": BASE, "number": 9})
+        manifest = claimed["manifest"]
+        meta = {"full_name": REPO, "node_id": REPO_ID, "allow_squash_merge": True}
+        pr = {
+            "number": 9,
+            "state": "open",
+            "base": {"ref": "main", "repo": meta},
+            "head": {"ref": BRANCH, "repo": meta, "sha": HEAD},
+            "mergeable": True,
+            "mergeable_state": "clean",
+            "draft": False,
+            "html_url": "https://github.com/example/fixture/pull/9",
+        }
+
+        def apply(candidate, base=BASE, repo_id=REPO_ID):
+            api = Mock(
+                side_effect=[meta, candidate, {"object": {"sha": base}}, {"merged": True, "sha": MERGE}]
+            )
+            self.last_api = api
+            return publication.execute(api, manifest, claimed["digest"], REPO, repo_id, "main")
+
+        for candidate, base, identity in (
+            (pr, HEAD, REPO_ID),
+            (pr, BASE, "R_other"),
+            ({**pr, "draft": True}, BASE, REPO_ID),
+            ({**pr, "mergeable_state": "blocked"}, BASE, REPO_ID),
+            ({**pr, "head": {**pr["head"], "sha": BASE}}, BASE, REPO_ID),
+            ({**pr, "head": {**pr["head"], "ref": "another-branch"}}, BASE, REPO_ID),
+        ):
+            with (
+                self.subTest(candidate=candidate, base=base, identity=identity),
+                self.assertRaises(ValueError),
+            ):
+                apply(candidate, base, identity)
+            self.assertTrue(all(call.args[0] == "GET" for call in self.last_api.call_args_list))
+        result = apply(pr)
+        self.assertEqual(result["mergeSha"], MERGE)
+        self.last_api.assert_called_with(
+            "PUT", "/repos/example/fixture/pulls/9/merge", {"sha": HEAD, "merge_method": "squash"}
+        )
+
+    def test_followup_commit_preserves_executable_mode_and_only_fast_forwards(self):
+        changes = [
+            {"path": "scripts/run.sh", "text": "echo verified\n"},
+            {"path": "new.md", "text": "fixture"},
+        ]
+        claimed = self.approved(
+            "update_pull_request", {"number": 9, "message": "Update", "headSha": HEAD, "files": changes}
+        )
+        meta = {"full_name": REPO, "node_id": REPO_ID}
+        pr = {
+            "number": 9,
+            "state": "open",
+            "head": {"ref": BRANCH, "repo": meta, "sha": HEAD},
+            "base": {"ref": "main", "repo": meta},
+            "html_url": "https://github.com/example/fixture/pull/9",
+        }
+        directory = {"path": "scripts", "type": "tree", "mode": "040000", "sha": "subtree"}
+        executable = {"path": "run.sh", "type": "blob", "mode": "100755", "sha": "file"}
+
+        def transport(method, path, body=None):
+            if path.endswith("/pulls/9"):
+                return pr
+            if path.endswith("/git/commits/" + HEAD):
+                return {"tree": {"sha": "tree"}}
+            if path.endswith("/git/trees/tree"):
+                return {"tree": [directory]}
+            if path.endswith("/git/trees/subtree"):
+                return {"tree": [executable]}
+            if method == "POST" and path.endswith("/git/trees"):
+                self.assertEqual([entry["mode"] for entry in body["tree"]], ["100755", "100644"])
+                return {"sha": "new-tree"}
+            if method == "POST" and path.endswith("/git/commits"):
+                self.assertEqual(body["parents"], [HEAD])
+                return {"sha": MERGE}
+            if method == "PATCH":
+                self.assertTrue(path.endswith("/git/refs/heads/" + BRANCH))
+                self.assertEqual(body, {"sha": MERGE, "force": False})
+                return {"object": {"sha": MERGE}}
+            self.assertEqual(path, "/repos/" + REPO)
+            return meta
+
+        args = claimed["manifest"], claimed["digest"], REPO, REPO_ID, "main"
+        self.assertEqual(publication.execute(transport, *args)["headSha"], MERGE)
+        executable["mode"] = "120000"
+        api = Mock(side_effect=transport)
+        with self.assertRaisesRegex(ValueError, "regular files"):
+            publication.execute(api, *args)
+        self.assertTrue(all(call.args[0] == "GET" for call in api.call_args_list))
+
+    def test_read_receipt_exposes_the_real_private_item_to_its_worktree(self):
+        claimed = self.approved("read_issue", {"page": 1})
+        issue = {
+            "number": 11,
+            "title": "Issue",
+            "body": "Description",
+            "state": "open",
+            "updated_at": "now",
+            "html_url": "https://github.com/example/fixture/issues/11",
+            "labels": [],
+        }
+        api = Mock(side_effect=[{"node_id": REPO_ID, "full_name": REPO}, issue, [{"body": "Started"}]])
+        result = publication.execute(api, claimed["manifest"], claimed["digest"], REPO, REPO_ID, "main")
+        self.assertEqual(result["item"]["title"], "Issue")
+        self.assertEqual(result["item"]["comments"][0]["body"], "Started")
+        self.assertNotIn("GITHUB_TOKEN", json.dumps(result))
+
+
+if __name__ == "__main__":
+    unittest.main()

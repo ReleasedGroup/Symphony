@@ -1,0 +1,129 @@
+"""Exercise actual Codex MCP calls in a disposable, assigned Git worktree."""
+from contextlib import contextmanager
+import json
+import os
+from pathlib import Path
+import signal
+import subprocess
+import sys
+
+
+@contextmanager
+def session():
+    proc = subprocess.Popen(["/opt/symphony/marketplace-codex", "app-server"], stdin=subprocess.PIPE,
+                            stdout=subprocess.PIPE, text=True, start_new_session=True)
+    identifier = 0
+    def rpc(method, params):
+        nonlocal identifier
+        identifier += 1
+        proc.stdin.write(json.dumps({"id": identifier, "method": method, "params": params}) + "\n")
+        proc.stdin.flush()
+        for line in proc.stdout:
+            reply = json.loads(line)
+            if reply.get("id") == identifier:
+                if "error" in reply:
+                    raise RuntimeError(f"{method}: {reply['error']}")
+                return reply["result"]
+        raise RuntimeError("Codex closed its protocol stream.")
+    try:
+        rpc("initialize", {"clientInfo":{"name":"symphony-worker-verification","version":"1"},
+                           "capabilities":{"experimentalApi":True}})
+        proc.stdin.write('{"method":"initialized","params":{}}\n')
+        proc.stdin.flush()
+        if "--check-instance" in sys.argv:
+            effective = rpc("config/read", {"includeLayers": False})["config"]
+            assert effective["model_reasoning_effort"] == "low"
+            assert effective["mcp_servers"]["fixture_docs"]["enabled"] is False
+            assert effective["projects"][os.getcwd()]["trust_level"] == "untrusted"
+        thread = rpc("thread/start", {"cwd":os.getcwd(), "ephemeral":True, "sandbox":"workspace-write", "approvalPolicy":"never"})
+        def tool(name, args, *, server="symphony_workspace", reject=False):
+            result = rpc("mcpServer/tool/call", {"threadId":thread["thread"]["id"], "server":server, "tool":name, "arguments":args})
+            if bool(result.get("isError")) != reject:
+                raise RuntimeError(f"{server}.{name}: {result['content']}")
+            if reject:
+                return
+            text = result["content"][0].get("text", "")
+            return json.loads(text) if server == "symphony_workspace" else text
+        yield tool
+    finally:
+        if proc.poll() is None:
+            os.killpg(proc.pid, signal.SIGTERM)
+            try:
+                proc.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                os.killpg(proc.pid, signal.SIGKILL)
+                proc.wait()
+
+
+def verify(live):
+    git_pointer = Path(".git").read_bytes()
+    with session() as tool:
+        edit = {"path":"proof.txt","text":"saved\n","expectedRevision":None}
+        revision = tool("write_file", edit)["revision"]
+        data = tool("read_file", {"path":"proof.txt"})
+        assert data == {"text":"saved\n","revision":revision}
+        tool("write_file", edit, reject=True)
+        for path in ("../sibling/proof.txt", ".git", ".codex/config.toml"):
+            tool("write_file", {**edit, "path":path}, reject=True)
+        assert Path(".git").read_bytes() == git_pointer
+        binary = {"path":"proof.bin","encoding":"base64","text":"AP8K","expectedRevision":None}
+        tool("write_file", binary)
+        assert tool("read_file", {"path":"proof.bin","encoding":"base64"})["text"] == "AP8K"
+        check_source = """const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const os = require('node:os');
+test('isolated check', () => {
+  assert.equal(fs.readFileSync('proof.txt', 'utf8'), 'saved\\n');
+  assert.throws(() => fs.writeFileSync('/work/proof.txt', 'unexpected'));
+  assert.equal(fs.existsSync('/var/lib/symphony/workspaces/worktrees/sibling/proof.txt'), false);
+  assert.equal(fs.existsSync('/var/run/docker.sock'), false);
+  for (const key of ['OPENAI_API_KEY','GITHUB_TOKEN','MARKETPLACE_LEASE_KEY'])
+    assert.equal(process.env[key], undefined);
+  assert.deepEqual(Object.keys(os.networkInterfaces()).filter(name => name !== 'lo'), []);
+});
+"""
+        tool("write_file", {"path":"proof.test.js","text":check_source,"expectedRevision":None})
+        check = tool("run_check", {"check":"node_test"})
+        if check["exitCode"] or "isolated check" not in check["output"]:
+            raise RuntimeError(f"Offline repository check failed: {check}")
+        assert Path("proof.txt").read_text() == "saved\n"
+        if live:
+            project = '<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><TargetFramework>net10.0</TargetFramework></PropertyGroup></Project>'
+            tool("write_file", {"path":"Proof.csproj","text":project,"expectedRevision":None})
+            build = tool("run_check", {"check":"dotnet_build"})
+            if build["exitCode"]:
+                raise RuntimeError(f"Offline .NET build failed: {build}")
+            assert not Path("bin").exists()
+        installed = tool("list_tool_catalog", {})
+        assert "openai_docs" in installed["mcpServers"]
+        current = tool("read_tool_config", {})
+        tool("save_tool_config", {"expectedRevision":current["revision"],"text":'sandbox_mode="invalid"'}, reject=True)
+        changed = 'web_search="live"\n'
+        if live:
+            changed += '[mcp_servers.openai_docs]\nurl="https://developers.openai.com/mcp"\nenabled_tools=["fetch_openai_doc"]\n'
+        saved = tool("save_tool_config", {"expectedRevision":current["revision"],"text":changed})
+        tool("save_tool_config", {"expectedRevision":current["revision"],"text":changed}, reject=True)
+    with session() as tool:
+        assert tool("read_tool_config", {}) == saved
+        assert tool("read_file", {"path":"proof.txt"})["text"] == "saved\n"
+        if live:
+            issue = tool("github_issue", {"number":106})
+            assert issue["number"] == 106 and issue["html_url"] == "https://github.com/ReleasedGroup/Symphony/issues/106"
+            pr = tool("github_pull_request", {"number":107})
+            assert pr["number"] == 107 and pr["html_url"] == "https://github.com/ReleasedGroup/Symphony/pull/107"
+            url = "https://raw.githubusercontent.com/ReleasedGroup/Symphony/main/README.md"
+            assert "Symphony" in tool("read_web", {"url":url})["text"]
+            tool("read_web", {"url":"http://169.254.169.254/"}, reject=True)
+            docs = tool("fetch_openai_doc", {"url":"https://developers.openai.com/codex/concepts/sandboxing"}, server="openai_docs")
+            assert len(docs) > 500 and "sandbox" in docs[:1000].lower()
+            print("Live GitHub issue and PR, public web page and newly enabled documentation MCP passed.")
+    print("Worktree edits, metadata and sibling denial, offline check isolation and config.toml persistence passed.")
+
+
+if __name__ == "__main__":
+    def timed_out(_signal, _frame):
+        raise TimeoutError("Workspace integration timed out.")
+    signal.signal(signal.SIGALRM, timed_out)
+    signal.alarm(280)
+    verify(sys.argv[1:] == ["--live-context"])

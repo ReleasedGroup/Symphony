@@ -2,12 +2,17 @@
 """Generate the Marketplace solution template and its matching Azure portal UI."""
 import argparse
 import base64
+import hashlib
 import json
 import re
 from pathlib import Path
 import zipfile
 
 ROOT = Path(__file__).resolve().parent
+HOST_COMPONENTS = ("bootstrap.sh", "docs_draft_broker.py", "docs_intake.py", "docs_isolation.py",
+                   "docs_service.py", "github_publication.py", "markdown_drafts.py", "tool-catalog.json",
+                   "workspace_broker.py", "workspace_context.py")
+DEFAULT_INSTRUCTIONS = (ROOT.parent / 'package' / 'default-instructions.md').read_text(encoding='utf-8').strip()
 NETWORK = '2024-05-01'
 COMPUTE = '2024-11-01'
 IDENTITY = '2023-01-31'
@@ -40,21 +45,25 @@ SPECS = {
     'oidcSecret': ('Entra client secret URL', 'HTTPS Key Vault secret URI. Enter the reference, not the secret.', None, None, 'identity'),
     'leaseSecret': ('Managed lease signing secret URL', 'Existing controller signing key, minimum 32 characters. Enter its Key Vault URI only.', None, None, 'identity'),
     'publisherSecret': ('Optional draft publisher PAT secret URL', 'Existing Key Vault reference for a separate, single-repository draft publisher PAT. Leave blank to disable the profile.', '', None, 'identity'),
+    'githubWriteSecret': ('Reviewed GitHub actions token URL (optional)', 'Key Vault reference for a token restricted to this repository with Issues, Contents and Pull requests write access. Leave blank to publish from an approved operator environment.', '', None, 'identity'),
     'githubOwner': ('GitHub owner', 'GitHub organisation or account name.', None, r'^[A-Za-z0-9][A-Za-z0-9-]{0,38}$', 'workflow'),
     'githubRepo': ('GitHub repository', 'Repository name, without owner or URL. Deploy a separate instance per repository.', None, r'^[A-Za-z0-9_][A-Za-z0-9_.-]{0,99}$', 'workflow'),
     'baseBranch': ('Base branch', 'The existing branch from which Symphony creates worktrees.', 'main', r'^[A-Za-z0-9][A-Za-z0-9/_.-]{0,127}$', 'workflow'),
     'executionLabels': ('Execution labels', 'Comma-separated, no spaces around commas. Include symphony-approved; every label must be present.', 'symphony-approved', r'^[A-Za-z0-9][A-Za-z0-9_.: -]{0,49}(,[A-Za-z0-9][A-Za-z0-9_.: -]{0,49}){0,9}$', 'workflow'),
     'pollSeconds': ('Polling interval in seconds', '30 to 3600 seconds.', '600', r'^[1-9][0-9]{1,3}$', 'workflow'),
-    'turnSeconds': ('Agent turn timeout in seconds', '60 to 7200 seconds.', '1800', r'^[1-9][0-9]{1,3}$', 'workflow'),
+    'turnSeconds': ('Agent turn timeout in seconds', '60 to 7200 seconds.', '3600', r'^[1-9][0-9]{1,3}$', 'workflow'),
     'stallSeconds': ('Stall timeout in seconds', '30 to 3600 seconds and no greater than the turn timeout.', '300', r'^[1-9][0-9]{1,3}$', 'workflow'),
-    'maxAgents': ('Maximum concurrent agents', 'One to five on this single-VM plan.', '1', r'^[1-5]$', 'workflow'),
+    'maxAgents': ('Maximum concurrent agents', 'One to five on this single-VM plan.', '5', r'^[1-5]$', 'workflow'),
+    'maxTurns': ('Maximum turns per run', 'Positive number of Codex turns per issue run.', '20', r'^[1-9][0-9]{0,9}$', 'workflow'),
+    'workflowInstructions': ('Worker instructions', 'Markdown prompt for the configured repository. You can edit it in the Symphony dashboard after deployment.', DEFAULT_INSTRUCTIONS, None, 'workflow'),
     'symphonyImage': ('Symphony container image', 'Trusted, accessible Linux/amd64 registry image with @sha256 digest. Build from the reviewed fork.', None, None, 'images'),
     'caddyImage': ('Caddy container image', 'Trusted, accessible Linux/amd64 Caddy 2 image with @sha256 digest.', CADDY_IMAGE, None, 'images'),
     'oauthImage': ('OAuth2 Proxy container image', 'Trusted, accessible Linux/amd64 image with @sha256 digest and the documented flags.', OAUTH_IMAGE, None, 'images'),
 }
 SECRET = r'^https://[a-z0-9-]{3,24}\.vault\.azure\.net/secrets/[A-Za-z0-9-]{1,127}(/[0-9a-fA-F]{32})?$'
 IMAGE = r'^[a-z0-9]+([.:-][a-z0-9]+)+(/[a-z0-9]+([._-][a-z0-9]+)*)+@sha256:[a-f0-9]{64}$'
-INTEGERS = {'pollSeconds': (30, 3600), 'turnSeconds': (60, 7200), 'stallSeconds': (30, 3600), 'maxAgents': (1, 5)}
+INTEGERS = {'pollSeconds': (30, 3600), 'turnSeconds': (60, 7200), 'stallSeconds': (30, 3600), 'maxAgents': (1, 5),
+            'maxTurns': (1, 2_147_483_647)}
 
 
 def expr(src):
@@ -203,14 +212,11 @@ def resources():
     config['leaseSecret'] = (f"if({generate}, {generated_uri}, "
                              f"if({supplied_lease}, {config['leaseSecret']}, {p('leaseSecret')}))")
     kv = ', '.join(f"'{key}', {value}" for key,value in config.items())
-    prefix = base64.b64encode(b"#!/bin/bash\nexport SYMPHONY_CONFIG_B64='").decode()
-    profile_files = ("docs_intake.py", "docs_draft_broker.py", "docs_service.py", "docs_isolation.py")
-    payload = {name: base64.b64encode((ROOT / name).read_bytes()).decode() for name in profile_files}
-    import gzip
-    encoded_profile = base64.b64encode(gzip.compress(json.dumps(payload, sort_keys=True).encode(), mtime=0))
-    suffix = base64.b64encode(b"'\nexport SYMPHONY_DOCS_PROFILE_B64='" + encoded_profile + b"'\n").decode()
-    inline = expr(f"concat(base64ToString('{prefix}'), base64(string(createObject({kv}))), "
-                  f"base64ToString('{suffix}'), variables('markdownProfileExport'), base64ToString({v('bootstrap')}))")
+    prefix = base64.b64encode(b"#!/bin/bash\nexport SYMPHONY_HOST_MANIFEST_B64='").decode()
+    config_prefix = base64.b64encode(b"'\nexport SYMPHONY_CONFIG_B64='").decode()
+    suffix = base64.b64encode(b"'\n").decode()
+    inline = expr(f"concat(base64ToString('{prefix}'), {v('hostManifest')}, base64ToString('{config_prefix}'), base64(string(createObject({kv}))), "
+                  f"base64ToString('{suffix}'), base64ToString({v('bootstrap')}))")
     yield res(f'{vm_type}/runCommands', COMPUTE, f"concat({v('vm')}, '/configure')", dict(
         source=dict(script=inline), asyncExecution=False, timeoutInSeconds=1800,
         treatFailureAsDeploymentFailure=True), (vm, *vault_ready))
@@ -247,9 +253,9 @@ def main_template(symphony_image=None):
     variables.update(leaseWriter=n('lease-writer'), leaseScript=n('lease-key-init'))
     # Use the deterministic name to register the callback before install.
     variables['fqdn'] = expr(f"concat({p('dnsLabel')}, '.', {p('location')}, '.cloudapp.azure.com')")
-    markdown_payload = base64.b64encode((ROOT / "markdown_drafts.py").read_bytes()).decode()
-    variables["markdownProfileExport"] = f"export SYMPHONY_DRAFTS_B64='{markdown_payload}'\n"
-    variables['bootstrap'] = base64.b64encode((ROOT/'bootstrap.sh').read_bytes()).decode()
+    variables['bootstrap'] = base64.b64encode((ROOT/'install-image.sh').read_bytes()).decode()
+    manifest = ''.join(f"{hashlib.sha256((ROOT / name).read_bytes()).hexdigest()}  {name}\n" for name in HOST_COMPONENTS)
+    variables['hostManifest'] = base64.b64encode(manifest.encode()).decode()
     base = f"concat('https://', {v('fqdn')}"
     outputs = {}
     for name, path in [('portalUrl','/'),('apiBaseUrl','/api/v1'),('healthUrl','/api/v1/health'),
@@ -323,7 +329,9 @@ def ui(symphony_image=None):
         pattern = pattern or (IMAGE if key.endswith('Image') else SECRET)
         text = dict(name=key,type='Microsoft.Common.TextBox',label=label,toolTip=tip,
                     constraints=dict(required=True,regex=pattern,validationMessage=f'Enter a valid {label.lower()}.'))
-        if key == 'publisherSecret':
+        if key == 'workflowInstructions':
+            text.update(multiLine=True, constraints=dict(required=True))
+        if key in {'publisherSecret', 'githubWriteSecret'}:
             text['constraints']['required'] = False
             text['constraints']['regex'] = '^$|' + SECRET
         if key == 'dnsLabel':

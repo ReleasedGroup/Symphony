@@ -158,7 +158,8 @@ public sealed class WorkflowEditorService(
     }
 
     private static WorkflowEditorValidationError SafeError(WorkflowLoadException ex)
-        => new(ex.Code, "Workflow validation failed. Review the workflow configuration and prompt syntax.");
+        => new(ex.Code, ex.Code.StartsWith("marketplace_", StringComparison.Ordinal) ? ex.Message :
+            "Workflow validation failed. Review the configuration and prompt syntax (" + ex.Code + ").");
 
     private static async Task<FileStream> AcquireWriteLockAsync(string workflowPath, CancellationToken cancellationToken)
     {

@@ -28,8 +28,8 @@ public sealed class MarketplaceWorkflowOptionsTests
         await using var app = builder.Build();
         const string origin = "https://preview.example";
         var proof = Convert.ToHexString(RandomNumberGenerator.GetBytes(32));
-        MarketplaceWorkflowOptions.Map(app, store, origin,
-            Convert.ToHexString(SHA256.HashData(Encoding.ASCII.GetBytes(proof))), policyPath);
+        MarketplaceWorkflowOptions.Map(app, store, new MarketplaceGateway(origin,
+            Convert.ToHexString(SHA256.HashData(Encoding.ASCII.GetBytes(proof)))), policyPath);
         try
         {
             await app.StartAsync();

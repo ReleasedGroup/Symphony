@@ -110,7 +110,11 @@ Important settings:
 - `hooks.*`: lifecycle hooks and timeout
 - `server.port`: optional HTTP bind override
 
-The dashboard includes a workflow editor for `WORKFLOW.md`, so operators can edit the YAML front matter and prompt template in the browser and save them back to disk without restarting the host. The editor starts minimized by default and can be expanded or minimized from the panel header. Inline secret values are masked with placeholders and preserved unless replaced explicitly. If another operator saves first, your save returns a conflict; reload the editor before retrying.
+Open **Codex settings** in the main navigation to edit the service account’s `config.toml`. Change a model, web search mode or existing MCP directly in **TOML source**. To connect an HTTPS MCP, choose **Add MCP server**. On Marketplace, select a server and its tools from the saved catalog. On a self-managed instance, enter its name, URL and optional tool list. **Add to draft** validates the proposed TOML. **Save changes** writes the file for new Codex sessions.
+
+![Codex settings with the OpenAI documentation MCP enabled in a sample instance](images/codex-settings.png)
+
+Open **Configuration** for workflow YAML and instructions, the host’s `appsettings.json`, and the Marketplace tool catalog. Switching files keeps unsaved drafts. Leave masked credentials at their original keys to preserve their values. If another operator saves first, copy your draft and reload the current file before reapplying it.
 
 `tracker.api_key` supports `$ENV_VAR` indirection. Symphony validates that required secrets exist without logging their values.
 
@@ -130,6 +134,9 @@ Symphony exposes these HTTP endpoints:
 - `GET /api/v1/workflow`: masked editable source with an opaque `contentRevision` and `effectiveLoadedRevision`; these differ if a broken file was rejected and the last valid workflow remains active
 - `POST /api/v1/workflow/validate`: validate a draft's YAML and prompt syntax without changing the file
 - `PUT /api/v1/workflow`: validate and atomically save a draft with `expectedRevision` (or the `contentRevision` returned by GET); stale revisions return HTTP 409 with `workflow_revision_conflict`, and a missing revision returns HTTP 428
+- `GET /api/v1/config` lists the instance files. `GET /api/v1/config/{kind}` returns their text and revision. Use `host`, `codex` or Marketplace `tools`.
+- `POST /api/v1/config/{kind}/validate` and `PUT /api/v1/config/{kind}` accept `{"text":"…","expectedRevision":"…"}`.
+- `GET /api/v1/logs` returns the newest 200 matching records and a cursor. `GET /api/v1/logs/stream?after=N` streams SSE and resumes from `Last-Event-ID`. `GET /api/v1/logs/export` downloads the retained records as NDJSON. All three accept an optional search term (`q`), log level (`level`) and exact issue identifier (`issue`).
 - `GET /api/v1/state`: running sessions, retry queue, tracked issue distribution, recent activity, lease state, token totals, runtime totals, and latest rate limits
 - `GET /api/v1/<issue_identifier>`: issue-specific runtime/debug view
 - `POST /api/v1/refresh`: queue an immediate best-effort poll/reconcile cycle
@@ -168,8 +175,12 @@ Dashboard and `/api/v1/state` token totals are derived from absolute Codex usage
 For human-readable dashboard surfaces, fallback-only `other_message` protocol entries are suppressed when Codex did not emit a useful message; the durable SQLite event log remains available for deeper debugging.
 Tracked issue summaries refresh cached GitHub states for previously seen issues, so the dashboard and `/api/v1/state` continue showing `Closed` counts after issues leave the active set. When a tracked retrying issue becomes terminal, Symphony releases its retry reservation and runs the same terminal workspace cleanup used for closed running issues and startup sweeps.
 Per-issue worktree branch creation does not configure upstream tracking. Shared-clone Git mutations are serialized inside the host process and across processes with a `<shared_clone_path>.lock` file, and Symphony fetches the configured base branch into a private `refs/symphony/origin/<base_branch>` snapshot instead of broadly pruning `refs/remotes/origin/*`.
-On large desktop layouts, the right-hand issue detail rail stays pinned and scrolls independently so long issue detail content does not hide instance health or rate-limit cards.
-The dashboard shell uses the full viewport width on large screens instead of staying capped inside a centered content column.
+On desktop, the issue list and its selected detail appear side by side. On a phone, selecting an issue opens its details with a **Back to issues** link. **View issue logs** filters the journal and export to that exact identifier.
+
+**Log drawer** in the top bar keeps recent records alongside the current view. Use **Follow live** in the drawer or on the full log page to opt into updates. Turning it off holds the current snapshot. Turning it back on catches up from the last cursor. The preference is stored in the browser. Closing the viewer or hiding the tab releases its connection. **Open full logs** gives you search, level filtering and NDJSON export. Navigation, dialogs and new records respect the system’s reduced-motion setting.
+
+![The log drawer following events for a selected issue in the sample repository](images/control-room-logs.png)
+
 Retry queue surfaces show time until the next attempt, and any overdue retry is shown as ready now instead of appearing to be scheduled in the past.
 The workflow editor writes back to `WORKFLOW.md` after validating the updated YAML and prompt body, so broken edits are rejected before they replace the on-disk workflow file. Validation and management errors contain codes and generic messages so inline secret values are not returned.
 

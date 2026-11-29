@@ -1,0 +1,206 @@
+"""Persist issue-local Codex tool choices and compile only approved client overrides."""
+import fcntl
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import tempfile
+import tomllib
+from urllib.parse import urlsplit
+
+WORKTREES = Path("/var/lib/symphony/workspaces/worktrees")
+CATALOG = Path(os.environ.get("SYMPHONY_TOOL_CATALOG", "/config/tools/tool-catalog.json"))
+BASELINE = Path(os.environ.get("SYMPHONY_CODEX_BASELINE", "/config/installed-codex.toml"))
+CONFIG_ROOT = Path("/home/symphony/.codex/issues")
+DEFAULT = "# Inherit the instance web search and MCP settings.\n"
+RESERVED = {"symphony_workspace"}
+
+
+def assigned_key(path):
+    path = Path(path)
+    if path.parent != WORKTREES or not re.fullmatch(r"[A-Za-z0-9._-]{1,255}", path.name) or path.name in {".", ".."}:
+        raise ValueError("An assigned Symphony issue worktree is required.")
+    return path.name
+
+
+def read_catalog(path=CATALOG):
+    return validate_catalog(json.loads(path.read_text()))
+
+
+def validate_catalog(catalog):
+    if not isinstance(catalog, dict) or set(catalog) != {"mcpServers", "webHosts"} or not isinstance(catalog["mcpServers"], dict):
+        raise ValueError("Supply mcpServers and webHosts in the tool catalog.")
+    servers = catalog["mcpServers"]
+    for name, server in servers.items():
+        if not re.fullmatch(r"[a-z][a-z0-9_]{0,47}", name) or name in RESERVED:
+            raise ValueError("Invalid or reserved operator MCP name.")
+        if not isinstance(server, dict) or set(server) != {"url", "allowedTools"} or not isinstance(server["url"], str):
+            raise ValueError("Supply an HTTPS url and allowedTools for each server.")
+        url = urlsplit(server["url"])
+        allowed = server["allowedTools"]
+        if (url.scheme != "https" or not url.hostname or url.username is not None or
+                url.password is not None or url.port not in {None, 443} or url.query or url.fragment or
+                not isinstance(allowed, list) or not allowed or
+                not all(isinstance(tool, str) and re.fullmatch(r"[\w.-]{1,128}", tool) for tool in allowed)):
+            raise ValueError("Invalid operator MCP endpoint or tool list.")
+    if not isinstance(catalog["webHosts"], list) or not all(isinstance(h, str) and
+            re.fullmatch(r"[a-z0-9][a-z0-9.-]+", h) for h in catalog["webHosts"]):
+        raise ValueError("Invalid approved web host list.")
+    return catalog
+
+
+def overrides(text, catalog, default_web="live"):
+    if not isinstance(text, str) or len(text.encode()) > 32768:
+        raise ValueError("Tool configuration must be TOML up to 32 KiB.")
+    config = tomllib.loads(text)
+    if set(config) - {"web_search", "mcp_servers"}:
+        raise ValueError("Set web_search and approved mcp_servers in the issue config.toml.")
+    web = config.get("web_search", default_web)
+    if web not in ("live", "cached", "disabled"):
+        raise ValueError("Unknown Codex web search mode.")
+    args = ["-c", "web_search=" + json.dumps(web)]
+    selected = config.get("mcp_servers", {})
+    if not isinstance(selected, dict):
+        raise ValueError("mcp_servers must be a TOML table.")
+    for name, options in selected.items():
+        approved = catalog["mcpServers"].get(name)
+        if not approved or not isinstance(options, dict) or set(options) - {"url", "enabled", "enabled_tools"}:
+            raise ValueError("Choose MCP endpoints and tools from the operator catalog.")
+        if options.get("url", approved["url"]) != approved["url"] or type(options.get("enabled", True)) is not bool:
+            raise ValueError("The MCP URL must match its approved catalog entry.")
+        tools = options.get("enabled_tools", approved["allowedTools"])
+        if (not isinstance(tools, list) or not tools or not all(isinstance(t, str) for t in tools) or
+                not set(tools) <= set(approved["allowedTools"])):
+            raise ValueError("Choose enabled_tools from this MCP's approved tool list.")
+        # Structured arguments override the instance setting, including an explicit disable.
+        args.extend(["-c", f"mcp_servers.{name}.url=" + json.dumps(approved["url"]),
+                     "-c", f"mcp_servers.{name}.enabled_tools=" + json.dumps(tools),
+                     "-c", f"mcp_servers.{name}.enabled=" + json.dumps(options.get("enabled", True))])
+    return args
+
+
+def config_doc(text):
+    return {"text": text, "revision": hashlib.sha256(text.encode()).hexdigest()}
+
+
+def tool_config(key, replacement=None, root=CONFIG_ROOT, catalog_path=CATALOG):
+    if not re.fullmatch(r"[A-Za-z0-9._-]{1,255}", key) or key in {".", ".."}:
+        raise ValueError("Invalid issue configuration key.")
+    root.mkdir(exist_ok=True, mode=0o700)
+    folder = root / key
+    folder.mkdir(exist_ok=True, mode=0o700)
+    if root.is_symlink() or folder.is_symlink():
+        raise ValueError("Invalid issue tool configuration directory.")
+    path = folder / "config.toml"
+    with os.fdopen(os.open(folder / ".config.lock", os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600), "r+") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        if path.is_symlink():
+            raise ValueError("Invalid issue config.toml.")
+        current = config_doc(path.read_text() if path.exists() else DEFAULT)
+        if replacement is None and path.exists():
+            return current
+        if replacement is not None:
+            if replacement["expectedRevision"] != current["revision"]:
+                raise ValueError("Tool configuration changed. Read it again before saving.")
+            text = replacement["text"]
+            overrides(text, read_catalog(catalog_path))
+        else:
+            text = DEFAULT
+        with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=folder, delete=False) as temp:
+            try:
+                temp.write(text)
+                temp.flush()
+                os.fsync(temp.fileno())
+                os.replace(temp.name, path)
+            finally:
+                Path(temp.name).unlink(missing_ok=True)
+        return config_doc(text)
+
+
+def validate_instance(text, baseline, catalog):
+    """Compare installation-owned values semantically. Both the editor and launcher use this gate."""
+    config = tomllib.loads(text)
+    candidate, pinned = dict(config), dict(baseline)
+    for key in ("model", "model_reasoning_effort", "model_reasoning_summary", "model_verbosity",
+                "model_context_window", "model_auto_compact_token_limit", "personality", "service_tier",
+                "developer_instructions", "compact_prompt", "web_search", "check_for_update_on_startup"):
+        candidate.pop(key, None)
+        pinned.pop(key, None)
+    for key in ("model", "developer_instructions", "compact_prompt", "model_reasoning_effort",
+                "model_reasoning_summary", "model_verbosity", "personality", "service_tier"):
+        if key in config and not isinstance(config[key], str):
+            raise ValueError(f"{key} must be a string.")
+    for key in ("model_context_window", "model_auto_compact_token_limit"):
+        if key in config and (type(config[key]) is not int or config[key] <= 0):
+            raise ValueError(f"{key} must be a positive integer.")
+    if "check_for_update_on_startup" in config and type(config["check_for_update_on_startup"]) is not bool:
+        raise ValueError("check_for_update_on_startup must be a Boolean.")
+    choices = {"model_reasoning_effort": ("none", "minimal", "low", "medium", "high", "xhigh"),
+               "model_reasoning_summary": ("auto", "concise", "detailed", "none"),
+               "model_verbosity": ("low", "medium", "high"), "personality": ("none", "friendly", "pragmatic")}
+    for key, values in choices.items():
+        if key in config and config[key] not in values:
+            raise ValueError(f"{key} must be one of: {', '.join(values)}.")
+    if config.get("web_search", "live") not in ("live", "cached", "disabled"):
+        raise ValueError("Choose live, cached or disabled for web_search.")
+    servers = candidate.get("mcp_servers", {})
+    installed_servers = pinned.get("mcp_servers", {})
+    if not isinstance(servers, dict):
+        raise ValueError("mcp_servers must be a TOML table.")
+    candidate["mcp_servers"] = {k: v for k, v in servers.items() if k in installed_servers}
+    if candidate != pinned:
+        raise ValueError("The installation owns the provider, sandbox, executable tools, shell environment and Symphony workspace MCP.")
+    for name in servers.keys() - installed_servers.keys():
+        entry, approved = servers[name], catalog["mcpServers"].get(name)
+        if not approved or not isinstance(entry, dict) or set(entry) - {"url", "enabled_tools", "enabled"}:
+            raise ValueError("Add the HTTPS MCP endpoint and allowed tools to the tool catalog first.")
+        tools = entry.get("enabled_tools")
+        if entry.get("url") != approved["url"] or type(entry.get("enabled", True)) is not bool or not isinstance(tools, list) or not tools or not all(isinstance(t, str) and t in approved["allowedTools"] for t in tools):
+            raise ValueError("Use the catalog URL and an explicit enabled_tools list from its approved tools.")
+    return config
+
+
+if __name__ == "__main__":
+    import sys
+    if sys.argv[1:] in (["--validate-instance"], ["--validate-catalog"]):
+        try:
+            text = sys.stdin.read(262145)
+            if len(text.encode()) > 262144:
+                raise ValueError("Configuration must be at most 256 KiB.")
+            if sys.argv[1] == "--validate-catalog":
+                catalog = validate_catalog(json.loads(text))
+                instance = Path(os.environ["CODEX_HOME"]) / "config.toml"
+                validate_instance(instance.read_text(), tomllib.loads(BASELINE.read_text()), catalog)
+            else:
+                validate_instance(text, tomllib.loads(BASELINE.read_text()), read_catalog())
+        except (OSError, KeyError, TypeError, tomllib.TOMLDecodeError, json.JSONDecodeError):
+            print("Check the configuration syntax, keys and installed policy.")
+            sys.exit(1)
+        except ValueError as exc:
+            print(str(exc))
+            sys.exit(1)
+        sys.exit(0)
+    if sys.argv[1:] != ["app-server"]:
+        sys.exit(2)
+    key = assigned_key(os.getcwd())
+    os.environ["SYMPHONY_MARKETPLACE_WORKTREE"] = str(WORKTREES / key)
+    for secret in ("GITHUB_TOKEN", "MARKETPLACE_LEASE_KEY", "GIT_ASKPASS"):
+        os.environ.pop(secret, None)
+    catalog = read_catalog()
+    instance = Path(os.environ["CODEX_HOME"]) / "config.toml"
+    if instance.is_symlink():
+        sys.exit("Invalid instance config.toml.")
+    settings = validate_instance(instance.read_text(), tomllib.loads(BASELINE.read_text()), catalog)
+    try:
+        args = overrides(tool_config(key)["text"], catalog, settings.get("web_search", "live"))
+    except ValueError:
+        print("Issue config.toml needs review. Starting with the installed tool defaults.", file=sys.stderr)
+        args = overrides(DEFAULT, catalog, settings.get("web_search", "live"))
+    # The CLI automatically records project trust after a writable thread/start if
+    # none was supplied. Resolve both Git worktree lookup keys at session precedence:
+    # repository-local config stays disabled and Codex does not rewrite operator TOML.
+    project_paths = (WORKTREES / key, WORKTREES.parent / "repo")
+    projects = ", ".join(json.dumps(str(path)) + ' = {trust_level = "untrusted"}' for path in project_paths)
+    args.extend(["-c", "projects={" + projects + "}"])
+    os.execvp("codex", ["codex", *args, "app-server"])

@@ -98,6 +98,22 @@ HTTP port precedence is:
 
 When `--port` or `server.port` is used, Symphony binds loopback on `127.0.0.1`.
 
+## Control Room
+
+![The Symphony overview with two running agents and one scheduled retry in a sample repository](docs/images/control-room.png)
+
+**Overview** shows agent capacity, the work queue and recent activity. **Issues** opens the tracker record, worktree, retries and session history. **Instance** shows coordination leases, storage and provider limits.
+
+**Codex settings** opens `$CODEX_HOME/config.toml` directly. Edit the full TOML or choose **Add MCP server** to add an HTTPS server and its tools to the draft. **Save changes** applies the file to new Codex sessions. Codex defaults to the service account’s `.codex` directory.
+
+**Configuration** also opens the active `WORKFLOW.md` (YAML and worker instructions), the host’s `appsettings.json`, and the Marketplace tool catalog. Each editor supports validation, atomic saves and revision conflicts. Switching files preserves unsaved drafts. Leave masked credentials in place to keep their existing values. Workflow changes apply on the next access. Restart Symphony to apply host settings consumed at startup. Environment and command-line overrides keep their normal precedence.
+
+**Live logs** opens a snapshot of the newest 200 matching host and worker records. Turn on **Follow live** to stream new events. The browser remembers your choice and connects only while the log page or **Log drawer** is visible. Open the drawer from the top bar to watch a run while editing configuration. Turn following off to hold the current records, or use **Refresh logs** to take another snapshot.
+
+Search by event, issue or message and filter by level. **View issue logs** opens the journal for the selected issue. **Export NDJSON** downloads every matching retained record at the start of the export, in arrival order, with available issue, run and session identifiers.
+
+The configuration and logs API accepts connections through the Marketplace operator gateway or the self-managed host’s loopback address. Self-managed browsers must use the instance origin. For deployment controls and the operator-managed MCP catalog, see the [Azure operator guide](deploy/azure-marketplace/README.md).
+
 ## Local Tooling
 
 This repository uses a local `dotnet-ef` tool manifest.

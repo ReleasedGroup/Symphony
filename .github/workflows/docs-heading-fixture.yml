@@ -23,14 +23,20 @@ jobs:
           dotnet-version: 10.0.x
       - name: Publish existing runner and constrained entry point
         run: dotnet publish deploy/azure-marketplace/DocsHeadingWorker -c Release -o "$RUNNER_TEMP/worker"
+      - name: Build the release and extract its host modules
+        run: |
+          docker build -t docs-heading-ci .
+          container=$(docker create --network none --read-only --cap-drop ALL docs-heading-ci)
+          trap 'docker rm -v "$container" >/dev/null' EXIT
+          mkdir "$RUNNER_TEMP/profile"
+          docker cp "$container:/opt/symphony/marketplace-host/." "$RUNNER_TEMP/profile"
       - name: Run isolated synthetic turn and inspect fake draft
         shell: bash
         run: |
           set -euo pipefail
-          image=ghcr.io/releasedgroup/symphony-marketplace@sha256:dfc6b665fa9e6be530548b5c7c40fcc9647af38fe741e520357650b5f2e83d5a
+          image=docs-heading-ci
           python3 deploy/azure-marketplace/package.py --tracking-id pid-offline-fixture-partnercenter --out "$RUNNER_TEMP/arm"
           PYTHONPATH=deploy/azure-marketplace python3 tests/docs-heading-fixture/stage.py "$RUNNER_TEMP/arm/symphony-marketplace.zip" "$RUNNER_TEMP/profile"
-          docker pull --platform linux/amd64 "$image"
           docker run --rm --platform linux/amd64 --network none --read-only --cap-drop ALL \
             --security-opt no-new-privileges --pids-limit 64 --tmpfs /tmp --tmpfs /work:mode=1777 \
             -v "$RUNNER_TEMP/worker:/worker:ro" -v "$PWD/tests/docs-heading-fixture/codex:/usr/bin/codex:ro" -v "$PWD/tests/docs-heading-fixture/codex:/usr/local/bin/codex:ro" -e SYMPHONY_SYNTHETIC_DIAGNOSTICS=1 \
@@ -38,5 +44,4 @@ jobs:
           PYTHONPATH="$RUNNER_TEMP/profile:deploy/azure-marketplace" python3 tests/docs-heading-fixture/verify.py "$RUNNER_TEMP/profile/selected.json" < "$RUNNER_TEMP/heading-result.json"
       - name: Exercise packaged worker with synthetic upstream and actual Codex CLI
         run: |
-          docker build -t docs-heading-ci .
           sudo bash tests/docs-heading-fixture/test-installed-socket.sh "$(docker image inspect docs-heading-ci --format '{{.Id}}')" "$RUNNER_TEMP/profile"

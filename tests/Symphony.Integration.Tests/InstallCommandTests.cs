@@ -1,5 +1,7 @@
 using Symphony.Host;
 using Symphony.Host.Setup;
+using Symphony.Infrastructure.Workflows;
+using Symphony.Infrastructure.Workflows.Models;
 
 namespace Symphony.Integration.Tests;
 
@@ -51,6 +53,25 @@ public sealed class InstallCommandTests
             Assert.Contains("base_branch: 'main'", workflow, StringComparison.OrdinalIgnoreCase);
             Assert.Contains("port: 43123", workflow, StringComparison.OrdinalIgnoreCase);
 
+            var marketplace = await RenderMarketplaceWorkflowAsync("""
+                {"githubOwner":"releasedgroup","githubRepo":"symphony","baseBranch":"main","labels":["symphony-approved"],
+                 "pollSeconds":600,"maxAgents":5,"maxTurns":20,"turnSeconds":3600,"stallSeconds":300}
+                """);
+            var local = new WorkflowLoader().ParseContent(workflow, "WORKFLOW.md");
+            Assert.Equal(local.PromptTemplate, marketplace.PromptTemplate);
+            Assert.Contains("Closes #xx", marketplace.PromptTemplate);
+            Assert.Contains("30 minutes", marketplace.PromptTemplate);
+            Assert.Equal(local.Runtime.Polling, marketplace.Runtime.Polling);
+            Assert.Equal(local.Runtime.Agent.MaxConcurrentAgents, marketplace.Runtime.Agent.MaxConcurrentAgents);
+            Assert.Equal(local.Runtime.Agent.MaxTurns, marketplace.Runtime.Agent.MaxTurns);
+            Assert.Equal(local.Runtime.Tracker.IncludePullRequests, marketplace.Runtime.Tracker.IncludePullRequests);
+            Assert.Equal(local.Runtime.Workspace.RemoteUrl, marketplace.Runtime.Workspace.RemoteUrl);
+            Assert.Equal(local.Runtime.Hooks, marketplace.Runtime.Hooks);
+            Assert.Equal("workspace-write", marketplace.Runtime.Codex.ThreadSandbox);
+            Assert.Equal("workspace-write", marketplace.Runtime.Codex.TurnSandboxPolicy);
+            Assert.Equal("/var/lib/symphony/workspaces/worktrees", marketplace.Runtime.Workspace.WorktreesRoot);
+            Assert.Null(marketplace.Runtime.Server.Port);
+
             var appSettings = await File.ReadAllTextAsync(Path.Combine(installRoot, "appsettings.json"));
             Assert.Contains("\"InstanceId\"", appSettings, StringComparison.OrdinalIgnoreCase);
             Assert.Contains("symphony.db", appSettings, StringComparison.OrdinalIgnoreCase);
@@ -75,6 +96,36 @@ public sealed class InstallCommandTests
             TryDeleteDirectory(bundleRoot);
             TryDeleteDirectory(installRoot);
         }
+    }
+
+    [Fact]
+    [Trait("Spec", "17.1")]
+    public async Task MarketplaceInstallReadsExistingDeploymentRecordsAndTreatsNewInstructionsAsMarkdown()
+    {
+        const string fields = """
+            "githubOwner":"example","githubRepo":"project","baseBranch":"release/v2","labels":["symphony-approved","Type: Docs"],
+            "pollSeconds":45,"maxAgents":2,"turnSeconds":120,"stallSeconds":60
+            """;
+        var legacy = await RenderMarketplaceWorkflowAsync("{" + fields + "}");
+        Assert.Equal(10, legacy.Runtime.Agent.MaxTurns);
+        Assert.Equal(45_000, legacy.Runtime.Polling.IntervalMs);
+        Assert.Equal("release/v2", legacy.Runtime.Workspace.BaseBranch);
+
+        var custom = await RenderMarketplaceWorkflowAsync("{" + fields + """
+            ,"maxTurns":3,"workflowInstructions":"Review {{ issue.title }}.\n---\nKeep $example and 'quoted' text."}
+            """);
+        Assert.Equal(3, custom.Runtime.Agent.MaxTurns);
+        Assert.Equal("Review {{ issue.title }}.\n---\nKeep $example and 'quoted' text.", custom.PromptTemplate);
+        Assert.Equal(["symphony-approved", "Type: Docs"], custom.Runtime.Tracker.Labels);
+    }
+
+    private static async Task<WorkflowDefinition> RenderMarketplaceWorkflowAsync(string json)
+    {
+        using var output = new StringWriter();
+        using var error = new StringWriter();
+        var code = await SymphonyHostApplication.RunCliAsync(["install", "--marketplace-workflow"], error, new StringReader(json), output);
+        Assert.True(code == 0, error.ToString());
+        return new WorkflowLoader().ParseContent(output.ToString(), "WORKFLOW.md");
     }
 
     [Fact]

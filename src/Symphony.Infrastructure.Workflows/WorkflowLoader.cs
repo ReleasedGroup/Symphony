@@ -9,6 +9,11 @@ namespace Symphony.Infrastructure.Workflows;
 public sealed class WorkflowLoader
 {
     private static readonly IDeserializer YamlDeserializer = new DeserializerBuilder().Build();
+    private readonly Action<WorkflowDefinition>? validatePolicy;
+
+    public WorkflowLoader() { }
+
+    public WorkflowLoader(Action<WorkflowDefinition> validatePolicy) => this.validatePolicy = validatePolicy;
 
     public async Task<WorkflowDefinition> LoadAsync(string workflowPath, CancellationToken cancellationToken = default)
     {
@@ -42,13 +47,15 @@ public sealed class WorkflowLoader
             throw new WorkflowLoadException("template_parse_error", "Prompt template has invalid syntax.");
         }
 
-        return new WorkflowDefinition(
+        var definition = new WorkflowDefinition(
             config,
             promptTemplate,
             runtime,
             sourcePath,
             DateTimeOffset.UtcNow,
             WorkflowRevision.Compute(rawContent));
+        validatePolicy?.Invoke(definition);
+        return definition;
     }
 
     private static (IReadOnlyDictionary<string, object?> Config, string PromptTemplate) ParseWorkflowContent(string rawContent)

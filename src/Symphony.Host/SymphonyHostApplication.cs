@@ -3,9 +3,11 @@ using Microsoft.AspNetCore.Diagnostics.HealthChecks;
 using Microsoft.AspNetCore.Http;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.Extensions.FileProviders;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Options;
+using System.Text.Json;
 using System.Text.RegularExpressions;
 using Symphony.Core.Configuration;
 using Symphony.Core.Metadata;
@@ -39,6 +41,15 @@ internal static class SymphonyHostApplication
 
         try
         {
+            if (args is ["install", "--marketplace-workflow"])
+            {
+                using var config = JsonDocument.Parse(await standardInput.ReadToEndAsync(cancellationToken));
+                var workflow = InstalledWorkflow.FromMarketplace(config.RootElement).Render();
+                MarketplaceWorkflowPolicy.ValidateSettings(new WorkflowLoader().ParseContent(workflow, "WORKFLOW.md"));
+                await standardOutput.WriteLineAsync(workflow);
+                return 0;
+            }
+
             if (args.Length >= 2 &&
                 args[0].Equals("install", StringComparison.OrdinalIgnoreCase) &&
                 args[1].Equals("--managed", StringComparison.OrdinalIgnoreCase))
@@ -66,8 +77,18 @@ internal static class SymphonyHostApplication
 
             var builder = CreateBuilder(commandLine, configureBuilder);
             ConfigureServices(builder.Services, builder.Configuration);
+            var loader = new WorkflowLoader();
+            if (builder.Configuration["MarketplaceReporting:InstalledWorkflowPath"] is { } installedPath)
+            {
+                if (builder.Configuration["MarketplaceReporting:ProofHash"] is null)
+                    throw new InvalidOperationException("Marketplace workflow edits require the operator gateway.");
+                var policy = new MarketplaceWorkflowPolicy(await loader.LoadAsync(installedPath, cancellationToken));
+                loader = new WorkflowLoader(policy.Validate);
+                builder.Services.AddSingleton(policy);
+                builder.Services.Replace(ServiceDescriptor.Singleton(loader));
+            }
             configureServices?.Invoke(builder.Services);
-            await ApplyHttpPortConfigurationAsync(builder, commandLine, cancellationToken);
+            await ApplyHttpPortConfigurationAsync(builder, commandLine, loader, cancellationToken);
 
             await using var app = await BuildApplicationAsync(builder, cancellationToken);
             if (runApplicationAsync is null)
@@ -97,6 +118,25 @@ internal static class SymphonyHostApplication
         Action<WebApplicationBuilder>? configureBuilder)
     {
         var builder = WebApplication.CreateBuilder(commandLine.RemainingArgs);
+
+        if (Environment.GetEnvironmentVariable("SYMPHONY_HOST_SETTINGS") is { Length: > 0 } settingsPath)
+        {
+            var path = Path.GetFullPath(settingsPath);
+            if (File.Exists(path))
+                InstanceConfigFiles.ValidateHost(File.ReadAllText(path), builder.Configuration["MarketplaceReporting:ProofHash"] is not null);
+            // Put the persisted file next to the built-in JSON providers. Environment and CLI
+            // values keep their normal precedence, including identity and Key Vault references.
+            var sources = builder.Configuration.Sources;
+            var index = sources.Select((source, i) => (source, i))
+                .Where(pair => pair.source is Microsoft.Extensions.Configuration.Json.JsonConfigurationSource)
+                .Select(pair => pair.i + 1).DefaultIfEmpty(0).Max();
+            var source = new Microsoft.Extensions.Configuration.Json.JsonConfigurationSource
+            {
+                Path = path, Optional = true, ReloadOnChange = true
+            };
+            source.ResolveFileProvider();
+            sources.Insert(index, source);
+        }
 
         builder.Host.UseWindowsService(options =>
         {
@@ -153,6 +193,10 @@ internal static class SymphonyHostApplication
         services.AddScoped<OrchestrationTickService>();
         services.AddScoped<ManagedControlService>();
         services.AddScoped<RuntimeStateService>();
+        services.AddSingleton<InstanceConfigFiles>();
+        services.AddSingleton<HostLogWriter>();
+        services.AddSingleton<ILoggerProvider>(sp => sp.GetRequiredService<HostLogWriter>());
+        services.AddHostedService(sp => sp.GetRequiredService<HostLogWriter>());
 
         services
             .AddHealthChecks()
@@ -165,6 +209,7 @@ internal static class SymphonyHostApplication
     private static async Task ApplyHttpPortConfigurationAsync(
         WebApplicationBuilder builder,
         HostCommandLineOptions commandLine,
+        WorkflowLoader loader,
         CancellationToken cancellationToken)
     {
         var port = commandLine.Port;
@@ -174,7 +219,7 @@ internal static class SymphonyHostApplication
             {
                 var configuredWorkflowPath = builder.Configuration[$"{WorkflowLoaderOptions.SectionName}:Path"];
                 var workflowPath = WorkflowPathResolver.Resolve(configuredWorkflowPath);
-                var definition = await new WorkflowLoader().LoadAsync(workflowPath, cancellationToken);
+                var definition = await loader.LoadAsync(workflowPath, cancellationToken);
                 port = definition.Runtime.Server.Port;
             }
             catch (WorkflowLoadException)
@@ -198,12 +243,15 @@ internal static class SymphonyHostApplication
         {
             if (!Regex.IsMatch(proofHash, "^[0-9a-f]{64}$"))
                 throw new InvalidOperationException("Invalid Marketplace reporting gateway configuration.");
+            var origin = builder.Configuration["MarketplaceReporting:Origin"] ?? throw new InvalidOperationException("Missing Marketplace origin.");
+            builder.Services.AddSingleton(new MarketplaceGateway(origin, proofHash));
             builder.Services.AddSingleton(new MarketplaceWorkflowOptions("/var/lib/symphony/data/reporting-options.db"));
         }
         var app = builder.Build();
         if (proofHash is not null)
             MarketplaceWorkflowOptions.Map(app, app.Services.GetRequiredService<MarketplaceWorkflowOptions>(),
-                builder.Configuration["MarketplaceReporting:Origin"] ?? throw new InvalidOperationException("Missing Marketplace origin."), proofHash, "/config/WORKFLOW.md");
+                app.Services.GetRequiredService<MarketplaceGateway>(),
+                WorkflowPathResolver.Resolve(app.Services.GetRequiredService<IOptions<WorkflowLoaderOptions>>().Value.Path));
 
         await ValidateWorkflowDispatchPreflightAsync(app.Services, cancellationToken);
         await app.Services.ApplySymphonyMigrationsAsync();
@@ -368,7 +416,38 @@ internal static class SymphonyHostApplication
             });
         });
 
-        app.MapGet("/api/v1/workflow", async (
+        LogRoutes.Map(app);
+        var configs = app.MapGroup("/api/v1/config").AddEndpointFilter(OperatorAccess.Filter)
+            .WithMetadata(new Microsoft.AspNetCore.Mvc.RequestSizeLimitAttribute(2 * 1024 * 1024));
+        configs.MapGet("", (InstanceConfigFiles files) => Results.Ok(files.Available));
+        configs.MapGet("/{kind}", (string kind, InstanceConfigFiles files, CancellationToken ct) =>
+            files.Access(kind, null, false, ct));
+        configs.MapPut("/{kind}", async (string kind, InstanceConfigFiles.Edit edit, InstanceConfigFiles files, ILogger<InstanceConfigFiles> logger, CancellationToken ct) =>
+        {
+            var result = await files.Access(kind, edit, true, ct);
+            if (result is IStatusCodeHttpResult { StatusCode: 200 })
+                logger.LogInformation(new EventId(1, "configuration_saved"), "Saved the {File} configuration.", kind);
+            return result;
+        });
+        configs.MapPost("/{kind}/validate", (string kind, InstanceConfigFiles.Edit edit, InstanceConfigFiles files, CancellationToken ct) =>
+            files.Access(kind, edit, false, ct));
+
+        var workflowRoutes = app.MapGroup("/api/v1/workflow").AddEndpointFilter(OperatorAccess.Filter);
+        if (app.Services.GetService<MarketplaceGateway>() is { } gateway)
+        {
+            var editable = app.Services.GetService<MarketplaceWorkflowPolicy>() is not null;
+            workflowRoutes.AddEndpointFilter(async (context, next) =>
+            {
+                var request = context.HttpContext.Request;
+                if (HttpMethods.IsGet(request.Method))
+                    context.HttpContext.Response.Headers["X-Symphony-Workflow-Access"] = editable ? "scoped" : "read-only";
+                else if (!editable || !gateway.AuthorizedWrite(request))
+                    return Results.StatusCode(StatusCodes.Status403Forbidden);
+                return await next(context);
+            });
+        }
+
+        workflowRoutes.MapGet("", async (
             WorkflowEditorService workflowEditorService,
             CancellationToken cancellationToken) =>
         {
@@ -390,16 +469,16 @@ internal static class SymphonyHostApplication
             }
         });
 
-        app.MapPut("/api/v1/workflow", async (
+        workflowRoutes.MapPut("", async (
             WorkflowEditorDocument document,
             WorkflowEditorService workflowEditorService,
+            ILogger<WorkflowEditorService> logger,
             CancellationToken cancellationToken) =>
         {
             try
             {
-                if (app.Services.GetService<MarketplaceWorkflowOptions>() is not null)
-                    return Results.StatusCode(403);
                 var payload = await workflowEditorService.SaveAsync(document, cancellationToken);
+                logger.LogInformation(new EventId(1, "configuration_saved"), "Saved WORKFLOW.md.");
                 return Results.Ok(payload);
             }
             catch (WorkflowEditorConflictException ex)
@@ -430,13 +509,14 @@ internal static class SymphonyHostApplication
                     error = new
                     {
                         code = ex.Code,
-                        message = "Workflow operation failed. Review the workflow configuration and prompt syntax."
+                        message = ex.Code.StartsWith("marketplace_", StringComparison.Ordinal)
+                            ? ex.Message : "Workflow operation failed. Review the workflow configuration and prompt syntax."
                     }
                 });
             }
         });
 
-        app.MapPost("/api/v1/workflow/validate", async (
+        workflowRoutes.MapPost("/validate", async (
             WorkflowEditorDocument document,
             WorkflowEditorService workflowEditorService,
             CancellationToken cancellationToken) =>
