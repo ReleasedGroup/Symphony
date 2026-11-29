@@ -2,14 +2,20 @@
 # Executed as root by Azure VM Managed Run Command. Inputs are non-secret JSON.
 set -euo pipefail
 umask 077
+stage='read configuration'
+trap 'status=$?; printf "Symphony configure failed during %s (line %s, exit %s).\n" "$stage" "$LINENO" "$status" >&2' ERR
 [ -n "${SYMPHONY_CONFIG_B64:-}" ] || exit 2
 if [[ ${1:-} != --validate-only ]]; then
   [[ ${EUID} == 0 ]] || exit 2
   export DEBIAN_FRONTEND=noninteractive
+  stage='update package index'
   apt-get -qq -o DPkg::Lock::Timeout=180 update
+  stage='install prerequisites'
   apt-get -qq -o DPkg::Lock::Timeout=180 install -y docker.io git iptables jq curl ca-certificates openssl >/dev/null
 fi
+stage='decode configuration'
 config=$(printf '%s' "$SYMPHONY_CONFIG_B64" | base64 -d)
+stage='validate configuration'
 jq -e '
   def id: type == "string" and test("^[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}$");
   def image: type == "string" and test("^[a-z0-9]+([.:-][a-z0-9]+)+(/[a-z0-9]+([._-][a-z0-9]+)*)+@sha256:[a-f0-9]{64}$");
@@ -26,12 +32,13 @@ jq -e '
   (.maxAgents|interval(1;5)) and
   ([.symphonyImage,.caddyImage,.oauthImage]|all(.[];image)) and
   ([.githubSecret,.codexSecret,.oidcSecret,.leaseSecret]|all(.[];secret) and (unique|length)==4)
-' <<<"$config" >/dev/null
+' <<<"$config" >/dev/null 2>/dev/null
 # GitHub branch checks beyond the UI regex. Reject ambiguous revisions and traversal.
 branch=$(jq -r '.baseBranch' <<<"$config")
 case "$branch" in */|*//*|*..*|*.lock|*./*|*/.*|*/-*|HEAD|refs/*) echo 'Invalid base branch' >&2; exit 3;; esac
 git check-ref-format --branch "$branch" >/dev/null
 if [[ ${1:-} == --validate-only ]]; then exit 0; fi
+stage='prepare service files'
 install -d -m 0700 /etc/symphony-marketplace /var/lib/symphony-marketplace
 cd /etc/symphony-marketplace
 printf '%s\n' "$config" > config.new
@@ -349,5 +356,7 @@ ExecStop=-/usr/bin/docker stop -t 300 symphony-mp-engine
 [Install]
 WantedBy=multi-user.target
 UNIT
+stage='register service'
 systemctl daemon-reload
+stage='start service'
 systemctl enable --now symphony-marketplace.service >/dev/null

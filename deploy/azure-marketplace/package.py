@@ -123,30 +123,39 @@ def resources():
             name=expr(f"concat({v('vault')}, '/{name}')"), dependsOn=[expr(vault)],
             properties=dict(value=expr(p(value))))
         vault_ready.append(f"resourceId('{typ}', {v('vault')}, '{name}')")
-    # Give the bootstrap an independent read grant, and the temporary script
-    # a write grant limited to a dedicated vault that holds only the lease key.
-    lease_vault = rid(VAULT_TYPE, 'leaseVault')
+    # A create-only child resource gives RBAC an existing secret to target.
+    # ARM languageVersion 2.0 emits @options.onlyIfNotExists as an empty array.
+    slot_name = 'generated-lease-signing-key'
+    slot = f"resourceId('{VAULT_TYPE}/secrets', {v('vault')}, '{slot_name}')"
+    seed_type = 'Microsoft.Resources/deployments'
+    seed_name = 'symphony-lease-slot'
+    seed = f"resourceId('{seed_type}', '{seed_name}')"
+    yield dict(type=seed_type, apiVersion='2022-09-01', name=seed_name, condition=expr(generate),
+        dependsOn=[expr(vault)], properties=dict(mode='Incremental',
+        expressionEvaluationOptions=dict(scope='inner'), parameters=dict(vaultName=dict(value=expr(v('vault')))),
+        template={'$schema': 'https://schema.management.azure.com/schemas/2019-04-01/deploymentTemplate.json#',
+            'languageVersion': '2.0', 'contentVersion': '1.0.0.0', 'parameters': {'vaultName': {'type': 'string'}},
+            'resources': {'slot': {'type': VAULT_TYPE + '/secrets', 'apiVersion': VAULT,
+                'name': expr(f"concat(parameters('vaultName'), '/{slot_name}')"),
+                '@options': {'onlyIfNotExists': []}, 'properties': {'value': 'pending'}}}}))
     writer = rid(IDENTITY_TYPE, 'leaseWriter')
-    yield res(VAULT_TYPE, VAULT, v('leaseVault'), vault_properties, condition=expr(generate))
     yield res(IDENTITY_TYPE, IDENTITY, v('leaseWriter'), {}, condition=expr(generate))
-    lease_roles = []
-    for principal, role_id in [(writer, LEASE_WRITER_ROLE), (identity, VAULT_ACCESS_ROLE)]:
-        name = f"guid({lease_vault}, {principal}, '{role_id}')"
-        yield dict(type='Microsoft.Authorization/roleAssignments', apiVersion='2022-04-01',
-            name=expr(name), condition=expr(generate),
-            scope=expr(f"concat('{VAULT_TYPE}/', {v('leaseVault')})"),
-            dependsOn=[expr(lease_vault), expr(principal)], properties=dict(
-                roleDefinitionId=expr(f"subscriptionResourceId('Microsoft.Authorization/roleDefinitions', '{role_id}')"),
-                principalType='ServicePrincipal',
-                principalId=expr(f"if({generate}, reference({principal}, '{IDENTITY}').principalId, null())")))
-        lease_roles.append(f"extensionResourceId({lease_vault}, 'Microsoft.Authorization/roleAssignments', {name})")
+    role_name = f"guid({slot}, {writer}, '{LEASE_WRITER_ROLE}')"
+    writer_grant = f"extensionResourceId({slot}, 'Microsoft.Authorization/roleAssignments', {role_name})"
+    yield dict(type='Microsoft.Authorization/roleAssignments', apiVersion='2022-04-01',
+        name=expr(role_name), condition=expr(generate),
+        scope=expr(f"concat('{VAULT_TYPE}/', {v('vault')}, '/secrets/{slot_name}')"),
+        dependsOn=[expr(seed), expr(writer)], properties=dict(
+            roleDefinitionId=expr(f"subscriptionResourceId('Microsoft.Authorization/roleDefinitions', '{LEASE_WRITER_ROLE}')"),
+            principalType='ServicePrincipal',
+            principalId=expr(f"if({generate}, reference({writer}, '{IDENTITY}').principalId, null())")))
     yield res(SCRIPT_TYPE, '2023-08-01', v('leaseScript'), dict(
         azCliVersion='2.85.0', timeout='PT15M', cleanupPreference='Always', retentionInterval='P1D',
-        environmentVariables=[dict(name='SYMPHONY_LEASE_VAULT', value=expr(v('leaseVault')))],
+        environmentVariables=[dict(name='SYMPHONY_LEASE_VAULT', value=expr(v('vault')))],
         scriptContent=(ROOT / 'provision_lease_key.sh').read_text()),
-        (lease_vault, writer, lease_roles[0]), kind='AzureCLI', condition=expr(generate),
+        (writer_grant,), kind='AzureCLI', condition=expr(generate),
         identity={'type': 'UserAssigned', 'userAssignedIdentities': expr(f'createObject({writer}, createObject())')})
-    vault_ready.extend((rid(SCRIPT_TYPE, 'leaseScript'), lease_roles[1]))
+    vault_ready.append(rid(SCRIPT_TYPE, 'leaseScript'))
     # Azure generates the key after Review + create. If the portal supplies
     # only the new resource ID, read its public property (never generate in ARM).
     supplied = p('sshPublicKey')
@@ -189,7 +198,7 @@ def resources():
         **{key: f"if({new}, concat('https://', {v('vault')}, '.vault.azure.net/secrets/{name}'), {p(key)})"
            for key, (_, name, _) in SECRET_INPUTS.items()},
     }
-    generated_uri = f"concat('https://', {v('leaseVault')}, '.vault.azure.net/secrets/lease-signing-key')"
+    generated_uri = f"concat('https://', {v('vault')}, '.vault.azure.net/secrets/generated-lease-signing-key')"
     config['leaseSecret'] = (f"if({generate}, {generated_uri}, "
                              f"if({supplied_lease}, {config['leaseSecret']}, {p('leaseSecret')}))")
     kv = ', '.join(f"'{key}', {value}" for key,value in config.items())
@@ -222,7 +231,7 @@ def main_template(symphony_image=None):
     params['credentialMode'] = dict(type='string', defaultValue='existing', allowedValues=['provision', 'existing'])
     params['leaseKeyMode'] = dict(type='string', defaultValue='supplied',
         allowedValues=['generate', 'existing', 'supplied'],
-        metadata=dict(description='Generate in a dedicated vault, use an existing secret URI, or supply the legacy secure parameter.'))
+        metadata=dict(description='Generate in the application vault, use an existing secret URI, or supply the legacy secure parameter.'))
     for key, (value, _, label) in SECRET_INPUTS.items():
         params[key]['defaultValue'] = ''
         params[value] = dict(type='secureString', defaultValue='', metadata=dict(description=label))
@@ -230,8 +239,7 @@ def main_template(symphony_image=None):
     n = lambda suffix: expr(f"concat('sym-', uniqueString(resourceGroup().id), '-{suffix}')")
     variables = {name: n(name) for name in ['nsg','ip','vnet','nic','vm']}
     variables.update(managedIdentity=n('identity'), vault=expr("concat('sym', uniqueString(resourceGroup().id))"))
-    variables.update(leaseVault=expr("concat('symlease', uniqueString(resourceGroup().id))"),
-                     leaseWriter=n('lease-writer'), leaseScript=n('lease-key-init'))
+    variables.update(leaseWriter=n('lease-writer'), leaseScript=n('lease-key-init'))
     # Use the deterministic name to register the callback before install.
     variables['fqdn'] = expr(f"concat({p('dnsLabel')}, '.', {p('location')}, '.cloudapp.azure.com')")
     variables['bootstrap'] = base64.b64encode((ROOT/'bootstrap.sh').read_bytes()).decode()
@@ -243,7 +251,7 @@ def main_template(symphony_image=None):
     outputs['vmName'] = dict(type='string', value=expr(v('vm')))
     outputs['generatedLeaseSecretUri'] = dict(type='string', condition=expr(
         f"and(equals({p('credentialMode')}, 'provision'), equals({p('leaseKeyMode')}, 'generate'))"),
-        value=expr(f"concat('https://', {v('leaseVault')}, '.vault.azure.net/secrets/lease-signing-key')"))
+        value=expr(f"concat('https://', {v('vault')}, '.vault.azure.net/secrets/generated-lease-signing-key')"))
     return {'$schema': 'https://schema.management.azure.com/schemas/2019-04-01/deploymentTemplate.json#',
             'contentVersion':'1.0.0.0','parameters':params,'variables':variables,
             'resources':list(resources()),'outputs':outputs}
@@ -308,6 +316,18 @@ def ui(symphony_image=None):
         pattern = pattern or (IMAGE if key.endswith('Image') else SECRET)
         text = dict(name=key,type='Microsoft.Common.TextBox',label=label,toolTip=tip,
                     constraints=dict(required=True,regex=pattern,validationMessage=f'Enter a valid {label.lower()}.'))
+        if key == 'dnsLabel':
+            availability = "steps('hosting').dnsAvailability.available"
+            path = ("concat(subscription().id, '/providers/Microsoft.Network/locations/', location(), "
+                    f"'/CheckDnsNameAvailability?api-version={NETWORK}&domainNameLabel=', "
+                    "encodeUriComponent(steps('hosting').dnsLabel))")
+            built[step]['elements'].append(dict(name='dnsAvailability', type='Microsoft.Solutions.ArmApiControl',
+                                               request=dict(method='GET', path=expr(path))))
+            text['constraints'] = dict(required=True, validations=[
+                dict(regex=pattern, message='Enter 3–63 lowercase letters, digits or hyphens. Start with a letter and end with a letter or digit.'),
+                dict(isValid=expr(f"equals({availability}, true)"),
+                     message=expr(f"if(equals({availability}, false), 'This DNS label is taken in the selected region.', "
+                                  "'Azure could not confirm DNS availability. Check access and retry.')"))])
         if key == 'symphonyImage' and symphony_image:
             value = symphony_image
         if value is not None:
@@ -338,20 +358,39 @@ def ui(symphony_image=None):
                               basics=[],steps=list(built.values()),outputs=outputs)}
 
 
-def files(symphony_image=None):
+def plan_tracking_id(value):
+    if not re.fullmatch(r'pid-[A-Za-z0-9_.-]+', value) or len(value) > 64:
+        raise ValueError("Copy the literal pid- tracking ID from the plan's Technical configuration page.")
+    return value
+
+
+def files(symphony_image=None, *, tracking_id):
     if symphony_image is not None and not re.fullmatch(IMAGE, symphony_image):
         raise ValueError('Symphony image must be specified as registry/repository@sha256:<64 hex characters>.')
+    template = main_template(symphony_image)
+    template['resources'].append({
+        'type': 'Microsoft.Resources/deployments', 'apiVersion': '2020-06-01',
+        'name': plan_tracking_id(tracking_id),
+        'properties': {'mode': 'Incremental', 'template': {
+            '$schema': 'https://schema.management.azure.com/schemas/2015-01-01/deploymentTemplate.json#',
+            'contentVersion': '1.0.0.0', 'resources': []}}})
     return {name: (json.dumps(data,ensure_ascii=True,indent=2)+'\n').encode('utf-8') for name,data in
-            [('mainTemplate.json', main_template(symphony_image)), ('createUiDefinition.json', ui(symphony_image))]}
+            [('mainTemplate.json', template), ('createUiDefinition.json', ui(symphony_image))]}
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--out',type=Path, required=True)
+    action = parser.add_mutually_exclusive_group(required=True)
+    action.add_argument('--out', type=Path)
+    action.add_argument('--check-tracking-id', action='store_true')
+    parser.add_argument('--tracking-id', required=True, help="Literal tracking ID from this Marketplace plan.")
     parser.add_argument('--symphony-image', help='Verified release image reference, including @sha256 digest.')
     args = parser.parse_args()
     try:
-        payloads = files(args.symphony_image)
+        plan_tracking_id(args.tracking_id)
+        if args.check_tracking_id:
+            return
+        payloads = files(args.symphony_image, tracking_id=args.tracking_id)
     except ValueError as error:
         parser.error(str(error))
     args.out.mkdir(parents=True,exist_ok=True)
