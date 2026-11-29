@@ -86,9 +86,9 @@ sudo bash ./migrate-standalone.sh apply "$SYMPHONY_RELEASE_IMAGE"
 sudo systemctl start symphony-marketplace.service
 ```
 
-4. Check that the service is active and the management status still reports `paused=true` and `dispatchDeniedReason=null`. Call `POST /api/v1/management/resume` to start polling immediately. The journal, management status and dashboard’s **Instance** view show the selected dispatch mode. The migrated preview uses its setup PAT for reviewed publication.
+4. Check that the service is active and the management status still reports `paused=true` and `dispatchDeniedReason=null`. Call `POST /api/v1/management/resume` to start polling immediately. The journal, management status and dashboard’s **Instance** view show the selected dispatch mode. VM publication uses the setup PAT unless a writer override is configured.
 
-To return to managed dispatch, drain and stop the service, run `sudo bash ./migrate-standalone.sh rollback`, then start the service. The saved record and launcher live in the root-only `/etc/symphony-marketplace/dispatch-before-standalone` directory. A managed restart requires a fresh valid renewal before resuming. Keep the original signing secret available for rollback.
+To return to managed dispatch, drain and stop the service, run `sudo bash ./migrate-standalone.sh rollback`, then start the service. The saved record and launcher live in the root-only `/etc/symphony-marketplace/dispatch-before-standalone` directory. The helper verifies that the engine has stopped and resets systemd’s start counter after each successful change. It can restore a stopped instance that hit its start limit. A managed restart requires a fresh valid renewal before resuming. Keep the original signing secret available for rollback.
 
 ## Entra application and operator group
 

@@ -93,12 +93,16 @@ if [[ ${BASH_SOURCE[0]} == "$0" ]]; then
     fail 'Usage: migrate-standalone.sh apply [release-image@sha256:digest] | rollback'
   (( EUID == 0 )) || fail 'Run as the Marketplace VM administrator.'
   bundle=$(dirname -- "$(realpath -- "${BASH_SOURCE[0]}")")
-  [[ $(systemctl show -p ActiveState --value symphony-marketplace.service) == inactive ]] ||
-    fail 'Drain Symphony and stop symphony-marketplace.service before changing dispatch.'
+  state=$(systemctl show -p ActiveState --value symphony-marketplace.service)
+  [[ $state == inactive || $state == failed ]] || fail 'Drain Symphony and stop symphony-marketplace.service before changing dispatch.'
+  running=$(docker ps --filter 'name=^/symphony-mp-engine$' --format '{{.Names}}')
+  [[ -z $running ]] || fail 'The engine is still running. Drain and stop it before changing dispatch.'
   image=${2:-}
   if [[ $1 == apply ]]; then
     [[ -n $image ]] || image=$(jq -er .symphonyImage /etc/symphony-marketplace/config.json)
     verify_image "$image" "$bundle/bootstrap.sh"
   fi
   migrate_files "$1" /etc/symphony-marketplace /usr/local/sbin/symphony-marketplace-start "$bundle/bootstrap.sh" "$image"
+  # A deliberate start of the new or restored version gets a fresh startup allowance.
+  systemctl reset-failed symphony-marketplace.service
 fi
