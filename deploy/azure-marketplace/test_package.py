@@ -22,6 +22,18 @@ class MarketplacePackageTest(unittest.TestCase):
         self.ui = package.ui()
         self.bootstrap = package.ROOT / 'bootstrap.sh'
 
+    def test_dashboard_workflow_editor(self):
+        subprocess.run(['node', str(package.ROOT / 'test-workflow-view.cjs')], check=True)
+
+    def test_reporting_gateway_proof_and_immutable_policy(self):
+        script = self.bootstrap.read_text()
+        self.assertIn('request_header -X-Symphony-Options-Proof', script)
+        self.assertIn('request_header /api/v1/reporting-options X-Symphony-Options-Proof {env.SYMPHONY_OPTIONS_PROOF}', script)
+        self.assertIn('reverse_proxy symphony-mp-auth:4180', script)
+        self.assertIn(':/config/WORKFLOW.md:ro', script)
+        self.assertIn('MarketplaceReporting__ProofHash=$options_hash', script)
+        self.assertNotIn('MarketplaceReporting__Proof=$options_proof', script)
+
     def config(self):
         image = 'ghcr.io/example/symphony@sha256:' + 'a' * 64
         return dict(fqdn='sym-example.australiaeast.cloudapp.azure.com',
@@ -401,6 +413,7 @@ cp -- "$2" "$SIMULATED_VAULT"
         self.assertIn('--skip-jwt-bearer-tokens=true',s)
         self.assertIn('--allowed-group="$operators" --oidc-groups-claim=groups',s)
         self.assertIn('--bearer-token-login-fallback=false',s)
+        self.assertIn('header /api/v1/workflow X-Symphony-Workflow-Access read-only', s)
         self.assertIn('respond @workflowWrite 403',s)
         self.assertNotIn('socket', ''.join(line for line in s.splitlines() if line.startswith('  -v')))
         self.assertNotIn('-p 8080:',s)

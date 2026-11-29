@@ -86,6 +86,9 @@ public sealed class IssueExecutionCoordinator(
             workerLeaseHeartbeat = await WorkerLeaseHeartbeat.StartAsync(
                 serviceScopeFactory, request, timeProvider, cancellationSource, logger);
             await using var scope = serviceScopeFactory.CreateAsyncScope();
+            var reporting = scope.ServiceProvider.GetService<MarketplaceWorkflowOptions>();
+            var effectiveWorkflow = reporting is null ? request.WorkflowDefinition :
+                MarketplaceWorkflowOptions.Apply(request.WorkflowDefinition, reporting.Read());
             var workspaceManager = scope.ServiceProvider.GetRequiredService<IWorkspaceManager>();
             var workspaceHookRunner = scope.ServiceProvider.GetRequiredService<IWorkspaceHookRunner>();
             var workflowPromptRenderer = scope.ServiceProvider.GetRequiredService<IWorkflowPromptRenderer>();
@@ -155,7 +158,7 @@ public sealed class IssueExecutionCoordinator(
                 cancellationToken);
 
             var prompt = workflowPromptRenderer.RenderForIssue(
-                request.WorkflowDefinition,
+                effectiveWorkflow,
                 request.Issue,
                 request.Attempt);
 

@@ -31,6 +31,7 @@ const state = {
   workflowEditorExpanded: false,
   workflowDirty: false,
   workflowSaving: false,
+  workflowReadOnly: false,
   workflowError: null,
   workflowNotice: null,
   loading: false,
@@ -52,6 +53,10 @@ document.addEventListener("click", async event => {
     return;
   }
 
+  if (event.target.closest("[data-action='reporting-options']")) {
+    await editReportingOptions();
+    return;
+  }
   if (event.target.closest("[data-action='reload-workflow']")) {
     await reloadWorkflowEditor();
     return;
@@ -139,6 +144,7 @@ async function loadDashboard({ queueRefresh = false } = {}) {
 
     if (workflowResult?.status === "fulfilled") {
       state.workflowDocument = workflowResult.value;
+      if (state.workflowReadOnly) state.workflowDirty = false;
       if (!state.workflowDirty || !state.workflowDraft) {
         state.workflowDraft = cloneValue(workflowResult.value);
       }
@@ -335,6 +341,19 @@ function renderWorkflowEditor() {
         <div class="mt-6">
           ${renderEmptyState("Workflow editor unavailable.", state.workflowError || "The workflow document could not be loaded.")}
         </div>
+      </div>`;
+  }
+
+  if (state.workflowReadOnly) {
+    return `
+      <div class="panel-body p-6 sm:p-8">
+        <h2 class="section-title">WORKFLOW.md</h2>
+        <p>The deployment locks the YAML and worker policy. Reporting options add instructions to the handoff for future runs.</p>
+        <button type="button" data-action="reporting-options">Edit reporting options</button>
+        <button type="button" data-action="toggle-workflow-editor" aria-expanded="${state.workflowEditorExpanded}">
+          ${state.workflowEditorExpanded ? "Hide workflow" : "View workflow"}
+        </button>
+        ${state.workflowEditorExpanded ? `<pre class="mt-4 whitespace-pre-wrap">${escapeHtml("---\n" + (draft.frontMatterText || "") + "\n---\n" + (draft.promptTemplate || ""))}</pre>` : ""}
       </div>`;
   }
 
@@ -858,6 +877,9 @@ async function fetchJson(url, options = {}) {
     throw new Error(errorMessage || `Request to ${url} failed with ${response.status}.`);
   }
 
+  if (url === "/api/v1/workflow" && !options.method) {
+    state.workflowReadOnly = response.headers.get("X-Symphony-Workflow-Access") === "read-only";
+  }
   return payload;
 }
 
@@ -1023,8 +1045,59 @@ async function reloadWorkflowEditor() {
   render();
 }
 
+async function editReportingOptions() {
+  if (document.getElementById("reporting-options-dialog")) return;
+  const dialog = document.createElement("dialog");
+  dialog.id = "reporting-options-dialog";
+  dialog.innerHTML = `<form method="dialog" class="panel-body p-6">
+    <h2>Worker reporting options</h2>
+    <fieldset disabled><legend>Include in future worker handoffs</legend></fieldset>
+    <p role="status">Loading settings…</p>
+    <button type="button" data-save disabled>Save options</button>
+    <button>Close</button></form>`;
+  document.body.append(dialog);
+  dialog.addEventListener("close", () => dialog.remove(), { once: true });
+  dialog.showModal();
+  const status = dialog.querySelector("[role=status]");
+  const fields = dialog.querySelector("fieldset");
+  const save = dialog.querySelector("[data-save]");
+  try {
+    const settings = await fetchJson("/api/v1/reporting-options");
+    for (const [key, instruction] of Object.entries(settings.instructions)) {
+      const label = document.createElement("label");
+      label.className = "block";
+      const input = document.createElement("input");
+      input.type = "checkbox";
+      input.value = key;
+      input.checked = settings.selected.includes(key);
+      label.append(input, " " + instruction);
+      fields.append(label);
+    }
+    fields.disabled = save.disabled = false;
+    status.textContent = "";
+    save.onclick = async () => {
+      fields.disabled = save.disabled = true;
+      try {
+        const selected = [...fields.querySelectorAll("input:checked")].map(input => input.value);
+        const saved = await fetchJson("/api/v1/reporting-options", {
+          method: "PUT", headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ revision: settings.revision, selected })
+        });
+        settings.revision = saved.revision;
+        status.textContent = "Saved. These instructions apply to future runs.";
+      } catch (error) {
+        status.textContent = error.message;
+      } finally {
+        fields.disabled = save.disabled = false;
+      }
+    };
+  } catch (error) {
+    status.textContent = error.message;
+  }
+}
+
 async function saveWorkflowEditor() {
-  if (!state.workflowDraft || state.workflowSaving) {
+  if (state.workflowReadOnly || !state.workflowDraft || state.workflowSaving) {
     return;
   }
 
