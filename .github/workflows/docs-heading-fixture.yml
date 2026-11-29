@@ -29,6 +29,6 @@ jobs:
           docker pull --platform linux/amd64 "$image"
           docker run --rm --platform linux/amd64 --network none --read-only --cap-drop ALL \
             --security-opt no-new-privileges --pids-limit 64 --tmpfs /tmp --tmpfs /work:mode=1777 \
-            -v "$RUNNER_TEMP/worker:/worker:ro" -v "$PWD/tests/docs-heading-fixture/codex:/usr/local/bin/codex:ro" \
-            --entrypoint /bin/bash "$image" -ec 'test "$(id -u)" != 0; printf "## Instalation" > /work/README.md; exec dotnet /worker/DocsHeadingWorker.dll docs-install-heading-v1' \
-            | PYTHONPATH=deploy/azure-marketplace python3 tests/docs-heading-fixture/verify.py
+            -v "$RUNNER_TEMP/worker:/worker:ro" -v "$PWD/tests/docs-heading-fixture/codex:/usr/bin/codex:ro" -v "$PWD/tests/docs-heading-fixture/codex:/usr/local/bin/codex:ro" -e SYMPHONY_SYNTHETIC_DIAGNOSTICS=1 \
+            --entrypoint /bin/bash "$image" -ec 'test "$(id -u)" != 0; printf "## Instalation" > /work/README.md; exec dotnet /worker/DocsHeadingWorker.dll docs-install-heading-v1' > "$RUNNER_TEMP/heading-result.json"
+          PYTHONPATH=deploy/azure-marketplace python3 tests/docs-heading-fixture/verify.py < "$RUNNER_TEMP/heading-result.json"
