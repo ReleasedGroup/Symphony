@@ -86,6 +86,9 @@ public sealed class IssueExecutionCoordinator(
             workerLeaseHeartbeat = await WorkerLeaseHeartbeat.StartAsync(
                 serviceScopeFactory, request, timeProvider, cancellationSource, logger);
             await using var scope = serviceScopeFactory.CreateAsyncScope();
+            var reporting = scope.ServiceProvider.GetService<MarketplaceWorkflowOptions>();
+            var effectiveWorkflow = reporting is null ? request.WorkflowDefinition :
+                MarketplaceWorkflowOptions.Apply(request.WorkflowDefinition, reporting.Read());
             var workspaceManager = scope.ServiceProvider.GetRequiredService<IWorkspaceManager>();
             var workspaceHookRunner = scope.ServiceProvider.GetRequiredService<IWorkspaceHookRunner>();
             var workflowPromptRenderer = scope.ServiceProvider.GetRequiredService<IWorkflowPromptRenderer>();
@@ -155,7 +158,7 @@ public sealed class IssueExecutionCoordinator(
                 cancellationToken);
 
             var prompt = workflowPromptRenderer.RenderForIssue(
-                request.WorkflowDefinition,
+                effectiveWorkflow,
                 request.Issue,
                 request.Attempt);
 
@@ -197,8 +200,9 @@ public sealed class IssueExecutionCoordinator(
                     }
                     catch (Exception ex) when (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
                     {
+                        isEligible = false;
                         logger.LogWarning(
-                            "Continuation eligibility refresh failed for issue {IssueIdentifier}, run {RunId}; preserving successful outcome and normal continuation retry.",
+                            "Continuation eligibility refresh failed for issue {IssueIdentifier}, run {RunId}; stopping continuation because eligibility could not be verified.",
                             request.Issue.Identifier, request.RunId);
                     }
                 }
@@ -208,7 +212,7 @@ public sealed class IssueExecutionCoordinator(
                     releaseClaim = true;
                     releaseStatus = RunStatusNames.Succeeded;
                     await AppendEventAsync(dbContext, request, "continuation_stopped", LogLevel.Information,
-                        "Issue is no longer eligible for execution; continuation stopped.", cancellationToken);
+                        "Issue eligibility was not confirmed; continuation stopped.", cancellationToken);
                 }
                 else
                 {

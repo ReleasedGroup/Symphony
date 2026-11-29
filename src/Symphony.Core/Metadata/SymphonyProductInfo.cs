@@ -8,6 +8,10 @@ public static class SymphonyProductInfo
     public const string Name = "Symphony";
     private static readonly Lazy<ProductVersionInfo> VersionInfo = new(ResolveVersionInfo);
 
+    public static string? ReleaseTag { get; } = typeof(SymphonyProductInfo).Assembly
+        .GetCustomAttributes<AssemblyMetadataAttribute>()
+        .SingleOrDefault(attribute => attribute.Key == "SymphonyReleaseTag")?.Value;
+
     public static string DisplayVersion => VersionInfo.Value.DisplayVersion;
 
     public static string ProtocolVersion => VersionInfo.Value.ProtocolVersion;

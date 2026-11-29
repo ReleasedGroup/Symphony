@@ -210,7 +210,7 @@ def resources():
     encoded_profile = base64.b64encode(gzip.compress(json.dumps(payload, sort_keys=True).encode(), mtime=0))
     suffix = base64.b64encode(b"'\nexport SYMPHONY_DOCS_PROFILE_B64='" + encoded_profile + b"'\n").decode()
     inline = expr(f"concat(base64ToString('{prefix}'), base64(string(createObject({kv}))), "
-                  f"base64ToString('{suffix}'), base64ToString({v('bootstrap')}))")
+                  f"base64ToString('{suffix}'), variables('markdownProfileExport'), base64ToString({v('bootstrap')}))")
     yield res(f'{vm_type}/runCommands', COMPUTE, f"concat({v('vm')}, '/configure')", dict(
         source=dict(script=inline), asyncExecution=False, timeoutInSeconds=1800,
         treatFailureAsDeploymentFailure=True), (vm, *vault_ready))
@@ -247,6 +247,8 @@ def main_template(symphony_image=None):
     variables.update(leaseWriter=n('lease-writer'), leaseScript=n('lease-key-init'))
     # Use the deterministic name to register the callback before install.
     variables['fqdn'] = expr(f"concat({p('dnsLabel')}, '.', {p('location')}, '.cloudapp.azure.com')")
+    markdown_payload = base64.b64encode((ROOT / "markdown_drafts.py").read_bytes()).decode()
+    variables["markdownProfileExport"] = f"export SYMPHONY_DRAFTS_B64='{markdown_payload}'\n"
     variables['bootstrap'] = base64.b64encode((ROOT/'bootstrap.sh').read_bytes()).decode()
     base = f"concat('https://', {v('fqdn')}"
     outputs = {}

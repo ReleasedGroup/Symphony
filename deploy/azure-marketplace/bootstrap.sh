@@ -114,6 +114,9 @@ EOF
   return 1
 }
 gh=$(secret .githubSecret)
+install -d -m 0700 /run/symphony-markdown
+printf '%s' "$gh" > /run/symphony-markdown/github.new
+mv /run/symphony-markdown/github.new /run/symphony-markdown/github
 oidc=$(secret .oidcSecret)
 lease=$(secret .leaseSecret)
 (( ${#lease} >= 32 )) || { echo 'Lease signing secret must be at least 32 characters.' >&2; exit 5; }
@@ -231,11 +234,17 @@ if [[ -n $(jq -r '.publisherSecret // empty' config.json) ]]; then
   mv /run/symphony-docs-model/key.new /run/symphony-docs-model/key
 fi
 unset token
+options_proof=$(openssl rand -hex 32)
+printf 'SYMPHONY_OPTIONS_PROOF=%s\n' "$options_proof" > "$tmp/edge.env"
+options_hash=$(printf '%s' "$options_proof" | sha256sum | cut -d' ' -f1)
+unset options_proof
 cat > "$tmp/engine.env" <<EOF
 GITHUB_TOKEN=$gh
 OPENAI_API_KEY=$codex
 CODEX_HOME=$codex_home
 MARKETPLACE_LEASE_KEY=$lease
+MarketplaceReporting__ProofHash=$options_hash
+MarketplaceReporting__Origin=https://$fqdn
 ManagedLease__Enabled=true
 ManagedLease__InstanceId=$fqdn
 ManagedLease__GenerationId=$generation
@@ -291,6 +300,9 @@ $fqdn {
             path_regexp workflow (?i)^/api/v1/workflow(?:/|$)
             not method GET HEAD
         }
+        request_header -X-Symphony-Options-Proof
+        request_header /api/v1/reporting-options X-Symphony-Options-Proof {env.SYMPHONY_OPTIONS_PROOF}
+        header /api/v1/workflow X-Symphony-Workflow-Access read-only
         respond @workflowWrite 403
         @crossOrigin {
             not method GET HEAD OPTIONS
@@ -321,7 +333,7 @@ $fqdn {
 EOF
 chmod 0644 "$state/Caddyfile"
 docker run -d --name symphony-mp-edge --network symphony-edge --ip 172.29.111.2 \
-  -p 80:80 -p 443:443 --security-opt no-new-privileges \
+  --env-file "$tmp/edge.env" -p 80:80 -p 443:443 --security-opt no-new-privileges \
   -v "$state/Caddyfile":/etc/caddy/Caddyfile:ro -v symphony-marketplace-caddy:/data "$caddy" >/dev/null
 # Verify the local engine and auth boundary, independently of DNS/ACME timing.
 # A failed probe leaves ARM failed instead of claiming a usable portal.
@@ -430,6 +442,41 @@ OnUnitInactiveSec=5min
 [Install]
 WantedBy=timers.target
 DOCS_UNIT
+stage='install optional Markdown draft profile'
+printf '%s' "${SYMPHONY_DRAFTS_B64:?}" | base64 -d > /etc/symphony-marketplace/markdown_drafts.py
+install -m 0644 /etc/symphony-marketplace/markdown_drafts.py /usr/local/lib/symphony-markdown-drafts.py
+cat > /etc/systemd/system/symphony-markdown.service <<'PROFILE'
+[Unit]
+Description=Prepare local issue formatting drafts
+Requisite=symphony-marketplace.service
+After=symphony-marketplace.service
+PartOf=symphony-markdown.timer symphony-marketplace.service
+[Service]
+Type=oneshot
+DynamicUser=yes
+StateDirectory=symphony-markdown
+StateDirectoryMode=0700
+UMask=0077
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+CapabilityBoundingSet=
+IPAddressDeny=169.254.169.254
+LoadCredential=config:/etc/symphony-marketplace/config.json
+LoadCredential=github:/run/symphony-markdown/github
+ExecStart=/usr/bin/python3 -I /usr/local/lib/symphony-markdown-drafts.py
+PROFILE
+cat > /etc/systemd/system/symphony-markdown.timer <<'PROFILE'
+[Unit]
+Description=Poll approved issues for local formatting drafts
+[Timer]
+OnActiveSec=5s
+OnUnitInactiveSec=5min
+[Install]
+WantedBy=timers.target
+PROFILE
 stage='register service'
 systemctl daemon-reload
 stage='start service'

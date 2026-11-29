@@ -210,7 +210,8 @@ public sealed partial class OrchestrationTickServiceTests
     [InlineData(false, false, true)]
     [InlineData(true, true, false, "Closed")]
     [InlineData(true, true, false, "Backlog")]
-    [InlineData(true, true, true, "Open", true)]
+    // A failed eligibility refresh releases the claim even when the previous snapshot matched.
+    [InlineData(true, true, false, "Open", true)]
     [Trait("Spec", "17.4")]
     public async Task Coordinator_ShouldOnlyScheduleSuccessfulContinuationWhileFiltersMatch(
         bool configureLabels, bool matchesFilters, bool expectRetry, string refreshedState = "Open", bool refreshFails = false)
