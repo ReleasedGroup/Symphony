@@ -59,6 +59,12 @@ public class ControlRoomTests
             Assert.Equal([200, 409], writes.Select(Status).Order().ToArray());
             Assert.Contains(await File.ReadAllTextAsync(path), new[] { next.Text, first.Replace("100", "175") });
             Assert.Equal(404, Status(await files.Access("../auth.json", null, false, default)));
+            await File.WriteAllTextAsync(path, "{\"ClientSecret\":\"unparseable-secret");
+            var broken = (Microsoft.AspNetCore.Http.IValueHttpResult)await files.Access("host", null, false, default);
+            var repair = Assert.IsType<InstanceConfigFiles.Document>(broken.Value);
+            Assert.Empty(repair.Text);
+            Assert.NotNull(repair.ValidationError);
+            Assert.Equal(200, Status(await files.Access("host", new(first, repair.Revision), true, default)));
         }
         finally { dir.Delete(true); }
     }

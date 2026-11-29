@@ -18,13 +18,14 @@ internal sealed class HostLogWriter(IServiceScopeFactory scopes) : BackgroundSer
     private sealed class Sink(HostLogWriter writer, string category) : ILogger
     {
         public IDisposable? BeginScope<TState>(TState state) where TState : notnull => null;
-        public bool IsEnabled(LogLevel level) => level is >= LogLevel.Debug and < LogLevel.None &&
+        public bool IsEnabled(LogLevel level) => level is >= LogLevel.Trace and < LogLevel.None &&
             category.StartsWith("Symphony.", StringComparison.Ordinal);
 
         public void Log<TState>(LogLevel level, EventId id, TState state, Exception? exception, Func<TState, Exception?, string> formatter)
         {
             if (!IsEnabled(level)) return;
             var message = LogRoutes.Safe(formatter(state, null)) ?? "";
+            if (exception is not null) message += $" ({exception.GetType().Name})";
             var fields = state as IEnumerable<KeyValuePair<string, object?>>;
             var entry = new EventLogEntity
             {

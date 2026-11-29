@@ -2,6 +2,7 @@ using System.Globalization;
 using System.Net.Mime;
 using System.Text.Json;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Data.Sqlite;
 using Symphony.Core.Models;
 using Symphony.Infrastructure.Persistence.Sqlite;
 using Symphony.Infrastructure.Persistence.Sqlite.Entities;
@@ -121,6 +122,11 @@ internal static class LogRoutes
     private static async Task<IResult> Export(HttpContext context, SymphonyDbContext db, CancellationToken ct)
     {
         if (!Filter.TryRead(context.Request, out var filter)) return BadFilter();
+        // A deferred SQLite read transaction fixes the export snapshot even if a terminal
+        // issue is purged between pages. Under WAL, appenders can keep writing.
+        await db.Database.OpenConnectionAsync(ct);
+        await using var snapshot = ((SqliteConnection)db.Database.GetDbConnection()).BeginTransaction(deferred: true);
+        await using var enlisted = await db.Database.UseTransactionAsync(snapshot, ct);
         long end = await HighWatermark(db, ct);
         context.Response.ContentType = "application/x-ndjson; charset=utf-8";
         context.Response.Headers.ContentDisposition = new ContentDisposition
@@ -137,6 +143,7 @@ internal static class LogRoutes
                 await context.Response.WriteAsync(JsonSerializer.Serialize(Present(row), Json) + "\n", ct);
             cursor = rows[^1].Id;
         }
+        await snapshot.CommitAsync(ct);
         return Results.Empty;
     }
 }

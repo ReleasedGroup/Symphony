@@ -100,6 +100,8 @@ When `--port` or `server.port` is used, Symphony binds loopback on `127.0.0.1`.
 
 ## Control Room
 
+![The Symphony overview with two running agents and one scheduled retry in a sample repository](docs/images/control-room.png)
+
 **Overview** shows agent capacity, the work queue and recent activity. **Issues** opens the tracker record, worktree, retries and session history. **Instance** shows coordination leases, storage and provider limits.
 
 **Configuration** edits the active `WORKFLOW.md` (YAML and worker instructions), the host's `appsettings.json`, and `$CODEX_HOME/config.toml`. Codex defaults to the service account's `.codex` directory. Each editor supports validation, atomic saves and revision conflicts. Switching files preserves unsaved drafts. Leave masked credentials in place to keep their existing values. Workflow changes apply on the next access. New Codex sessions read the saved TOML. Restart Symphony to apply host settings consumed at startup. Environment and command-line overrides keep their normal precedence.
