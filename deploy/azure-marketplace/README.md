@@ -18,13 +18,16 @@ Azure Managed Run Command installs Docker, pulls the selected Symphony digest an
 flowchart LR
     Operator -->|HTTPS| Caddy
     subgraph VM["One Ubuntu VM per repository"]
+        Startup["Host startup"] --> Symphony
         Caddy --> Auth["OAuth2 Proxy"] --> Symphony --> Codex["Codex app-server"]
         Symphony --> Disk[("SQLite and Git worktrees")]
         Codex --> Workers["Isolated file and build workers"] --> Disk
         Codex --> Reads["Repository and web reads"]
         Codex --> Publisher["Reviewed GitHub actions"]
     end
+    Startup -->|managed identity| Vault["Azure Key Vault"]
     Auth --> Entra["Microsoft Entra ID"]
+    Codex --> OpenAI["OpenAI API"]
     Reads --> GitHub
     Reads --> Web["Approved web hosts"]
     Publisher --> GitHub
