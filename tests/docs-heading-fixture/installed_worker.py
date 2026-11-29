@@ -37,6 +37,13 @@ class SyntheticModel:
         assert "synthetic-publisher-only" not in body
         tools = {item.get("name") for item in payload.get("tools", [])}
         calls.append(tools)
+        for record in payload.get("input", []):
+            if isinstance(record, dict) and record.get("type") == "function_call_output":
+                result = str(record.get("output", "")).lower()
+                markers = [word for word in ("operation not permitted", "permission denied", "namespace",
+                           "bubblewrap", "bwrap", "sandbox", "exit code 0", "exit code 1", "read-only")
+                           if word in result]
+                print("Synthetic model received local tool outcome indicators:", markers, file=sys.stderr, flush=True)
         events = []
         def event(kind, **fields):
             events.append({"type": kind, **fields})
