@@ -6,4 +6,7 @@
     <Nullable>enable</Nullable>
   </PropertyGroup>
 
+  <ItemGroup Condition="'$(SymphonyReleaseTag)' != ''">
+    <AssemblyMetadata Include="SymphonyReleaseTag" Value="$(SymphonyReleaseTag)" />
+  </ItemGroup>
 </Project>

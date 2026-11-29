@@ -17,6 +17,9 @@ docker run --rm --network none --entrypoint /bin/sh "$image" -ec '
 # Exercise the image's actual entrypoint and argument forwarding without credentials.
 version="$(docker run --rm --network none "$image" --version)"
 printf '%s\n' "$version"
+if [[ -n ${2:-} ]]; then
+  [[ "$version" == "Symphony $2" ]]
+fi
 grep -q '^Symphony ' <<< "$version"
 
 # Reproduce the Marketplace mount layout with the exact TOML shipped in bootstrap.
