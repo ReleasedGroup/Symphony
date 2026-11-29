@@ -24,7 +24,15 @@ grep -q '^Symphony ' <<< "$version"
 
 # Reproduce the Marketplace mount layout with the exact TOML shipped in bootstrap.
 fixture=$(mktemp -d)
-trap 'rm -rf -- "$fixture"' EXIT
+chmod 0755 "$fixture"
+state_volume=""
+codex_volume=""
+cleanup() {
+  if [[ -n $state_volume ]]; then docker volume rm "$state_volume" >/dev/null; fi
+  if [[ -n $codex_volume ]]; then docker volume rm "$codex_volume" >/dev/null; fi
+  rm -rf -- "$fixture"
+}
+trap cleanup EXIT
 sed -n "/<<'CODEX_CONFIG'$/,/^CODEX_CONFIG$/{ /<<'CODEX_CONFIG'$/d; /^CODEX_CONFIG$/d; p; }" \
   "$(dirname "$0")/../azure-marketplace/bootstrap.sh" > "$fixture/config.toml"
 test -s "$fixture/config.toml"
@@ -43,6 +51,7 @@ probe=(docker run --rm --network none --cap-drop ALL --security-opt no-new-privi
 # A readable configuration alone must not mask an unwritable state directory.
 mkdir "$fixture/locked"
 touch "$fixture/locked/config.toml"
+chmod 0444 "$fixture/locked/config.toml"
 chmod 0555 "$fixture/locked"
 "${probe[@]}" --mount "type=bind,source=$fixture/locked,target=$codex_home,readonly" "$image" -ec '
   test -r "$CODEX_HOME/config.toml"
@@ -50,3 +59,43 @@ chmod 0555 "$fixture/locked"
   if codex features list >/dev/null 2>&1; then exit 1; fi
 '
 chmod 0700 "$fixture/locked"
+
+# Start from a restored volume containing private, root-owned data. Run the real
+# installer and both storage stages with the same users and mounts as the VM.
+state_volume=$(docker volume create)
+codex_volume=$(docker volume create)
+volumes=(--mount "type=volume,source=$state_volume,target=/var/lib/symphony"
+         --mount "type=volume,source=$codex_volume,target=$codex_home")
+offline=(docker run --rm --network none --cap-drop ALL --security-opt no-new-privileges)
+"${offline[@]}" -i "$image" install --marketplace-workflow > "$fixture/installed.md" <<'JSON'
+{"githubOwner":"example","githubRepo":"fixture","baseBranch":"main","labels":["symphony-approved"],"pollSeconds":600,"maxAgents":5,"maxTurns":20,"turnSeconds":3600,"stallSeconds":300}
+JSON
+chmod 0444 "$fixture/installed.md"
+initializer=("${offline[@]}" --read-only --user 0:0 --cap-add CHOWN --cap-add DAC_OVERRIDE "${volumes[@]}")
+"${initializer[@]}" --entrypoint /bin/sh "$image" -ec '
+  umask 077
+  printf restored > /var/lib/symphony/data/fixture
+'
+"${initializer[@]}" --entrypoint /opt/symphony/marketplace-storage.sh "$image" --own-volumes
+worker=("${probe[@]}" "${volumes[@]}"
+        --mount "type=bind,source=$fixture/installed.md,target=/config/installed-WORKFLOW.md,readonly")
+"${worker[@]}" "$image" -ec '
+  /opt/symphony/marketplace-storage.sh --prepare-instance
+  cd /var/lib/symphony
+  cmp config/WORKFLOW.md /config/installed-WORKFLOW.md
+  test ! -w /config/installed-WORKFLOW.md
+  test "$(cat data/fixture)" = restored && echo changed > data/fixture
+  git init -q -b main workspaces/repo
+  git -C workspaces/repo -c user.name=Fixture -c user.email=fixture@example.invalid commit -q --allow-empty -m initial
+  git -C workspaces/repo worktree add -q -b issue-106 ../worktrees/issue-106
+  echo edited > workspaces/worktrees/issue-106/README.md
+  test "$(cat workspaces/worktrees/issue-106/README.md)" = edited
+  codex features list >/dev/null
+  printf "\nSaved instructions.\n" >> config/WORKFLOW.md
+  echo saved > "$CODEX_HOME/fixture"
+'
+"${worker[@]}" "$image" -ec '
+  /opt/symphony/marketplace-storage.sh --prepare-instance
+  test "$(tail -1 /var/lib/symphony/config/WORKFLOW.md)" = "Saved instructions."
+  test "$(cat "$CODEX_HOME/fixture")" = saved
+'

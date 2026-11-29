@@ -820,6 +820,118 @@ public sealed class ApiSmokeTests
     }
 
     [Fact]
+    [Trait("Spec", "17.1")]
+    public async Task MarketplaceWorkflowEditsRequireOperatorAccessAndPreserveDeploymentPolicyAcrossRestarts()
+    {
+        var directory = Directory.CreateTempSubdirectory();
+        var policyPath = Path.Combine(directory.FullName, "installed-WORKFLOW.md");
+        var workflowPath = Path.Combine(directory.FullName, "WORKFLOW.md");
+        const string seed = """
+            ---
+            tracker:
+              kind: github
+              api_key: fixture-secret
+              owner: example
+              repo: project
+              labels: [symphony-approved]
+            polling:
+              interval_ms: 600000
+            agent:
+              max_concurrent_agents: 5
+              max_turns: 20
+            codex:
+              thread_sandbox: workspace-write
+              turn_sandbox_policy: workspace-write
+            ---
+            Initial instructions.
+            """;
+        const string origin = "https://preview.example";
+        const string route = "/api/v1/workflow";
+        var proof = Convert.ToHexString(RandomNumberGenerator.GetBytes(32));
+        using var stderr = new StringWriter();
+        Task<int> RunHost(Func<WebApplication, CancellationToken, Task> run) =>
+            SymphonyHostApplication.RunCliAsync([workflowPath], stderr,
+                configureBuilder: builder =>
+                {
+                    ConfigureTestServer(builder, Path.Combine(directory.FullName, "symphony.db"));
+                    builder.Configuration.AddInMemoryCollection(new Dictionary<string, string?>
+                    {
+                        ["MarketplaceReporting:InstalledWorkflowPath"] = policyPath,
+                        ["MarketplaceReporting:Origin"] = origin,
+                        ["MarketplaceReporting:ProofHash"] = Convert.ToHexString(SHA256.HashData(Encoding.ASCII.GetBytes(proof))).ToLowerInvariant()
+                    });
+                }, configureServices: RegisterFakeTracker, runApplicationAsync: run);
+        try
+        {
+            await File.WriteAllTextAsync(policyPath, seed);
+            await File.WriteAllTextAsync(workflowPath, seed);
+            var result = await RunHost(async (app, ct) =>
+            {
+                await app.StartAsync(ct);
+                using var client = app.GetTestClient();
+                var get = await client.GetAsync(route, ct);
+                Assert.Equal("scoped", get.Headers.GetValues("X-Symphony-Workflow-Access").Single());
+                var initial = (await get.Content.ReadFromJsonAsync<WorkflowEditorDocument>(ct))!;
+                var edit = initial with
+                {
+                    PromptTemplate = "Updated test instructions.",
+                    FrontMatterText = initial.FrontMatterText.Replace("[symphony-approved]", "[symphony-approved, docs]")
+                        .Replace("600000", "45000").Replace("agents: 5", "agents: 2").Replace("turns: 20", "turns: 3")
+                };
+                client.DefaultRequestHeaders.Add("Origin", origin);
+                Assert.Equal(HttpStatusCode.Forbidden, (await client.PutAsJsonAsync(route, edit, ct)).StatusCode);
+                client.DefaultRequestHeaders.Add("X-Symphony-Options-Proof", proof);
+                client.DefaultRequestHeaders.Remove("Origin");
+                client.DefaultRequestHeaders.Add("Origin", "https://different.example");
+                Assert.Equal(HttpStatusCode.Forbidden, (await client.PutAsJsonAsync(route, edit, ct)).StatusCode);
+                client.DefaultRequestHeaders.Remove("Origin");
+                client.DefaultRequestHeaders.Add("Origin", origin);
+
+                foreach (var (original, invalid) in new[] {
+                    ("repo: project", "repo: other"), ("workspace-write", "read-only"),
+                    ("[symphony-approved, docs]", "[docs]"), ("45000", "1000"), ("agents: 2", "agents: 6"), ("turns: 3", "turns: 0") })
+                {
+                    var rejected = edit with { FrontMatterText = edit.FrontMatterText.Replace(original, invalid) };
+                    Assert.Equal(HttpStatusCode.BadRequest, (await client.PutAsJsonAsync(route, rejected, ct)).StatusCode);
+                }
+                var validation = await client.PostAsJsonAsync(route + "/validate", edit, ct);
+                Assert.True((await validation.Content.ReadFromJsonAsync<WorkflowEditorValidationResult>(ct))!.Valid);
+                Assert.Equal(seed, await File.ReadAllTextAsync(workflowPath, ct));
+                Assert.Equal(HttpStatusCode.OK, (await client.PutAsJsonAsync(route, edit, ct)).StatusCode);
+                Assert.Equal(HttpStatusCode.Conflict, (await client.PutAsJsonAsync(route, initial, ct)).StatusCode);
+                var current = await app.Services.GetRequiredService<IWorkflowDefinitionProvider>().GetCurrentAsync(ct);
+                Assert.Equal(["symphony-approved", "docs"], current.Runtime.Tracker.Labels);
+                Assert.Equal(45_000, current.Runtime.Polling.IntervalMs);
+                Assert.Equal(2, current.Runtime.Agent.MaxConcurrentAgents);
+                Assert.Equal(3, current.Runtime.Agent.MaxTurns);
+                Assert.Equal(edit.PromptTemplate, current.PromptTemplate);
+                await app.StopAsync(ct);
+            });
+            Assert.True(result == 0, stderr.ToString());
+            Assert.Equal(seed, await File.ReadAllTextAsync(policyPath));
+
+            result = await RunHost(async (app, ct) =>
+            {
+                var provider = app.Services.GetRequiredService<IWorkflowDefinitionProvider>();
+                var restored = await provider.GetCurrentAsync(ct);
+                Assert.Equal("Updated test instructions.", restored.PromptTemplate);
+                Assert.Equal(3, restored.Runtime.Agent.MaxTurns);
+                var content = await File.ReadAllTextAsync(workflowPath, ct);
+                await File.WriteAllTextAsync(workflowPath, content.Replace("repo: project", "repo: changed-on-disk"), ct);
+                Assert.Equal(restored.ContentRevision, (await provider.GetCurrentAsync(ct)).ContentRevision);
+            });
+            Assert.True(result == 0, stderr.ToString());
+            Assert.Equal(1, await RunHost((_, _) => Task.CompletedTask));
+            Assert.Contains("marketplace_locked_fields", stderr.ToString());
+        }
+        finally
+        {
+            Microsoft.Data.Sqlite.SqliteConnection.ClearAllPools();
+            directory.Delete(true);
+        }
+    }
+
+    [Fact]
     public async Task WorkflowEndpoint_ShouldMaskInlineTrackerApiKeysAndPersistEdits()
     {
         var workflowPath = CreateWorkflowPath("""

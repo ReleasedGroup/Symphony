@@ -1,6 +1,4 @@
 using Microsoft.Data.Sqlite;
-using System.Security.Cryptography;
-using System.Text;
 using System.Text.Json;
 using Symphony.Infrastructure.Workflows;
 using Symphony.Infrastructure.Workflows.Models;
@@ -79,24 +77,18 @@ internal sealed class MarketplaceWorkflowOptions(string database)
             string.Join("\n", snapshot.Selected.Select(key => Instructions[key])) };
     }
 
-    internal static void Map(WebApplication app, MarketplaceWorkflowOptions store, string origin, string proofHash, string policyPath)
+    internal static void Map(WebApplication app, MarketplaceWorkflowOptions store, MarketplaceGateway gateway, string workflowPath)
     {
-        bool Authorized(HttpRequest request)
-        {
-            var value = request.Headers["X-Symphony-Options-Proof"].ToString();
-            return value.Length == 64 && CryptographicOperations.FixedTimeEquals(
-                SHA256.HashData(Encoding.ASCII.GetBytes(value)), Convert.FromHexString(proofHash));
-        }
         const string route = "/api/v1/reporting-options";
         app.MapGet(route, (HttpRequest request) =>
         {
-            if (!Authorized(request)) return Results.StatusCode(403);
+            if (!gateway.Authorized(request)) return Results.StatusCode(403);
             var saved = store.Read();
             return Results.Ok(new { saved.Revision, saved.Selected, instructions = Instructions });
         });
         app.MapPut(route, async (HttpRequest request, WorkflowLoader loader, CancellationToken ct) =>
         {
-            if (!Authorized(request) || request.Headers.Origin.ToString() != origin)
+            if (!gateway.AuthorizedWrite(request))
                 return Results.StatusCode(403);
             if (!request.HasJsonContentType()) return Results.StatusCode(415);
             if (request.ContentLength is not > 0 or > 2048) return Results.StatusCode(413);
@@ -114,8 +106,8 @@ internal sealed class MarketplaceWorkflowOptions(string database)
                     throw new InvalidDataException("revision must be a nonnegative settings revision.");
                 if (!doc.TryGetProperty("selected", out var selected)) throw new InvalidDataException("selected is required.");
                 var choices = Validate(selected);
-                var policy = await File.ReadAllTextAsync(policyPath, ct);
-                loader.ParseContent(policy + "\n\n" + string.Join("\n", choices.Select(k => Instructions[k])), policyPath);
+                var policy = await File.ReadAllTextAsync(workflowPath, ct);
+                loader.ParseContent(policy + "\n\n" + string.Join("\n", choices.Select(k => Instructions[k])), workflowPath);
                 var result = store.Save(revision, selected);
                 if (result is null) return Results.Conflict(new { error = new { message = "Settings changed. Reopen the editor to review them." } });
                 app.Logger.LogInformation("Marketplace reporting options saved at revision {Revision}: {Choices}", result.Revision, string.Join(",", choices));

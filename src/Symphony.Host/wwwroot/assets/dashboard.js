@@ -31,7 +31,7 @@ const state = {
   workflowEditorExpanded: false,
   workflowDirty: false,
   workflowSaving: false,
-  workflowReadOnly: false,
+  workflowAccess: null,
   workflowError: null,
   workflowNotice: null,
   loading: false,
@@ -144,7 +144,7 @@ async function loadDashboard({ queueRefresh = false } = {}) {
 
     if (workflowResult?.status === "fulfilled") {
       state.workflowDocument = workflowResult.value;
-      if (state.workflowReadOnly) state.workflowDirty = false;
+      if (state.workflowAccess === "read-only") state.workflowDirty = false;
       if (!state.workflowDirty || !state.workflowDraft) {
         state.workflowDraft = cloneValue(workflowResult.value);
       }
@@ -344,7 +344,7 @@ function renderWorkflowEditor() {
       </div>`;
   }
 
-  if (state.workflowReadOnly) {
+  if (state.workflowAccess === "read-only") {
     return `
       <div class="panel-body p-6 sm:p-8">
         <h2 class="section-title">WORKFLOW.md</h2>
@@ -357,6 +357,7 @@ function renderWorkflowEditor() {
       </div>`;
   }
 
+  const marketplace = state.workflowAccess === "scoped";
   const toggleLabel = state.workflowEditorExpanded ? "Minimize editor" : "Expand editor";
   const summaryCards = `
     <div class="mt-6 grid gap-4 lg:grid-cols-3">
@@ -381,10 +382,14 @@ function renderWorkflowEditor() {
           <div class="section-kicker">Workflow editor</div>
           <h2 class="section-title">WORKFLOW.md</h2>
           <p class="mt-3 max-w-3xl text-sm leading-6 text-slate-300">
-            Edit the YAML front matter and prompt template that define Symphony's repository workflow. Saving writes back to WORKFLOW.md and the host reloads the updated workflow on the next access.
+            ${marketplace
+              ? "Edit the worker instructions, tracker.labels, polling.interval_ms, agent.max_concurrent_agents, and agent.max_turns. Keep symphony-approved in the execution labels."
+              : "Edit the YAML front matter and prompt template that define Symphony's repository workflow."}
+            Saving writes to WORKFLOW.md. Symphony uses the changes on its next workflow access.
           </p>
         </div>
         <div class="workflow-actions">
+          ${marketplace ? '<button type="button" data-action="reporting-options" class="workflow-button">Edit reporting options</button>' : ""}
           <span class="glass-badge" data-workflow-status>${escapeHtml(getWorkflowEditorStatusLabel())}</span>
           <button
             type="button"
@@ -878,7 +883,7 @@ async function fetchJson(url, options = {}) {
   }
 
   if (url === "/api/v1/workflow" && !options.method) {
-    state.workflowReadOnly = response.headers.get("X-Symphony-Workflow-Access") === "read-only";
+    state.workflowAccess = response.headers.get("X-Symphony-Workflow-Access");
   }
   return payload;
 }
@@ -1097,7 +1102,7 @@ async function editReportingOptions() {
 }
 
 async function saveWorkflowEditor() {
-  if (state.workflowReadOnly || !state.workflowDraft || state.workflowSaving) {
+  if (state.workflowAccess === "read-only" || !state.workflowDraft || state.workflowSaving) {
     return;
   }
 

@@ -8,6 +8,7 @@ from pathlib import Path
 import zipfile
 
 ROOT = Path(__file__).resolve().parent
+DEFAULT_INSTRUCTIONS = (ROOT.parent / 'package' / 'default-instructions.md').read_text(encoding='utf-8').strip()
 NETWORK = '2024-05-01'
 COMPUTE = '2024-11-01'
 IDENTITY = '2023-01-31'
@@ -45,16 +46,19 @@ SPECS = {
     'baseBranch': ('Base branch', 'The existing branch from which Symphony creates worktrees.', 'main', r'^[A-Za-z0-9][A-Za-z0-9/_.-]{0,127}$', 'workflow'),
     'executionLabels': ('Execution labels', 'Comma-separated, no spaces around commas. Include symphony-approved; every label must be present.', 'symphony-approved', r'^[A-Za-z0-9][A-Za-z0-9_.: -]{0,49}(,[A-Za-z0-9][A-Za-z0-9_.: -]{0,49}){0,9}$', 'workflow'),
     'pollSeconds': ('Polling interval in seconds', '30 to 3600 seconds.', '600', r'^[1-9][0-9]{1,3}$', 'workflow'),
-    'turnSeconds': ('Agent turn timeout in seconds', '60 to 7200 seconds.', '1800', r'^[1-9][0-9]{1,3}$', 'workflow'),
+    'turnSeconds': ('Agent turn timeout in seconds', '60 to 7200 seconds.', '3600', r'^[1-9][0-9]{1,3}$', 'workflow'),
     'stallSeconds': ('Stall timeout in seconds', '30 to 3600 seconds and no greater than the turn timeout.', '300', r'^[1-9][0-9]{1,3}$', 'workflow'),
-    'maxAgents': ('Maximum concurrent agents', 'One to five on this single-VM plan.', '1', r'^[1-5]$', 'workflow'),
+    'maxAgents': ('Maximum concurrent agents', 'One to five on this single-VM plan.', '5', r'^[1-5]$', 'workflow'),
+    'maxTurns': ('Maximum turns per run', 'Positive number of Codex turns per issue run.', '20', r'^[1-9][0-9]{0,9}$', 'workflow'),
+    'workflowInstructions': ('Worker instructions', 'Markdown prompt for the configured repository. You can edit it in the Symphony dashboard after deployment.', DEFAULT_INSTRUCTIONS, None, 'workflow'),
     'symphonyImage': ('Symphony container image', 'Trusted, accessible Linux/amd64 registry image with @sha256 digest. Build from the reviewed fork.', None, None, 'images'),
     'caddyImage': ('Caddy container image', 'Trusted, accessible Linux/amd64 Caddy 2 image with @sha256 digest.', CADDY_IMAGE, None, 'images'),
     'oauthImage': ('OAuth2 Proxy container image', 'Trusted, accessible Linux/amd64 image with @sha256 digest and the documented flags.', OAUTH_IMAGE, None, 'images'),
 }
 SECRET = r'^https://[a-z0-9-]{3,24}\.vault\.azure\.net/secrets/[A-Za-z0-9-]{1,127}(/[0-9a-fA-F]{32})?$'
 IMAGE = r'^[a-z0-9]+([.:-][a-z0-9]+)+(/[a-z0-9]+([._-][a-z0-9]+)*)+@sha256:[a-f0-9]{64}$'
-INTEGERS = {'pollSeconds': (30, 3600), 'turnSeconds': (60, 7200), 'stallSeconds': (30, 3600), 'maxAgents': (1, 5)}
+INTEGERS = {'pollSeconds': (30, 3600), 'turnSeconds': (60, 7200), 'stallSeconds': (30, 3600), 'maxAgents': (1, 5),
+            'maxTurns': (1, 2_147_483_647)}
 
 
 def expr(src):
@@ -323,6 +327,8 @@ def ui(symphony_image=None):
         pattern = pattern or (IMAGE if key.endswith('Image') else SECRET)
         text = dict(name=key,type='Microsoft.Common.TextBox',label=label,toolTip=tip,
                     constraints=dict(required=True,regex=pattern,validationMessage=f'Enter a valid {label.lower()}.'))
+        if key == 'workflowInstructions':
+            text.update(multiLine=True, constraints=dict(required=True))
         if key == 'publisherSecret':
             text['constraints']['required'] = False
             text['constraints']['regex'] = '^$|' + SECRET
