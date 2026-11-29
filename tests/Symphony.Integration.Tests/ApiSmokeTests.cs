@@ -75,6 +75,7 @@ public sealed class ApiSmokeTests
                     Assert.Equal(HttpStatusCode.OK, resumed.StatusCode);
                     using var status = JsonDocument.Parse(await client.GetStringAsync(
                         "/api/v1/management/status", cancellationToken));
+                    Assert.Equal("managed", status.RootElement.GetProperty("dispatchMode").GetString());
                     Assert.Equal(1, status.RootElement.GetProperty("currentEpoch").GetInt64());
                     Assert.Equal(JsonValueKind.Null,
                         status.RootElement.GetProperty("dispatchDeniedReason").ValueKind);
@@ -126,6 +127,8 @@ public sealed class ApiSmokeTests
                         "/api/v1/management/status", cancellationToken));
                     Assert.Equal("suspended", paused.RootElement.GetProperty("state").GetString());
                     Assert.True(paused.RootElement.GetProperty("quiescent").GetBoolean());
+                    Assert.Equal("standalone", paused.RootElement.GetProperty("dispatchMode").GetString());
+                    Assert.Equal(JsonValueKind.Null, paused.RootElement.GetProperty("dispatchDeniedReason").ValueKind);
 
                     await using (var scope = app.Services.CreateAsyncScope())
                     {
@@ -260,6 +263,8 @@ public sealed class ApiSmokeTests
             Assert.Contains("\"intervalMs\":600000", content, StringComparison.OrdinalIgnoreCase);
             Assert.Contains("\"maxConcurrentAgents\":5", content, StringComparison.OrdinalIgnoreCase);
             Assert.Contains("\"maxTurns\":20", content, StringComparison.OrdinalIgnoreCase);
+            using var runtime = JsonDocument.Parse(content);
+            Assert.Equal("standalone", runtime.RootElement.GetProperty("orchestration").GetProperty("dispatchMode").GetString());
         }
         finally
         {

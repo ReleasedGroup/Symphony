@@ -29,7 +29,10 @@ jq -e '
   ((has("maxTurns")|not) or (.maxTurns|interval(1;2147483647))) and
   ((has("workflowInstructions")|not) or (.workflowInstructions|type == "string" and test("\\S"))) and
   ([.symphonyImage,.caddyImage,.oauthImage]|all(.[];image)) and
-  ([.githubSecret,.codexSecret,.oidcSecret,.leaseSecret]|all(.[];secret)) and
+  ([.githubSecret,.codexSecret,.oidcSecret]|all(.[];secret)) and
+  (if (.dispatchMode == "standalone") then (.leaseSecret == null or .leaseSecret == "")
+   elif (has("dispatchMode")|not) or .dispatchMode == "managed" then (.leaseSecret|secret)
+   else false end) and
   ([.githubSecret,.codexSecret,.oidcSecret,.leaseSecret,.publisherSecret,.githubWriteSecret]
    | map(select(. != null and . != "")) | all(.[];secret) and
      (map(ascii_downcase | split("/")[0:5] | join("/")) | length == (unique|length)))
@@ -43,7 +46,7 @@ stage='prepare service files'
 install -d -m 0700 /etc/symphony-marketplace /var/lib/symphony-marketplace
 cd /etc/symphony-marketplace
 printf '%s\n' "$config" > config.new
-# This is install-only; do not overwrite a live instance or rotate its lease generation on replays.
+# A replay cannot switch an existing instance's dispatch authority.
 if [[ -e config.json ]]; then
   cmp -s config.json config.new || { echo 'Existing instance: use the documented maintenance sequence for changes.' >&2; exit 4; }
 else
@@ -117,9 +120,27 @@ install -d -m 0700 /run/symphony-markdown
 printf '%s' "$gh" > /run/symphony-markdown/github.new
 mv /run/symphony-markdown/github.new /run/symphony-markdown/github
 oidc=$(secret .oidcSecret)
-lease=$(secret .leaseSecret)
-(( ${#lease} >= 32 )) || { echo 'Lease signing secret must be at least 32 characters.' >&2; exit 5; }
-generation=$(cat generation)
+# Install records written before dispatchMode existed always used managed dispatch.
+dispatch_mode=$(p 'if has("dispatchMode") then .dispatchMode else "managed" end')
+case "$dispatch_mode" in
+  standalone)
+    printf '%s\n' 'ManagedLease__Enabled=false' > "$tmp/dispatch.env"
+    ;;
+  managed)
+    lease=$(secret .leaseSecret)
+    (( ${#lease} >= 32 )) || { echo 'Lease signing secret must be at least 32 characters.' >&2; exit 5; }
+    cat > "$tmp/dispatch.env" <<EOF
+ManagedLease__Enabled=true
+ManagedLease__InstanceId=$fqdn
+ManagedLease__GenerationId=$(cat generation)
+ManagedLease__SigningKeyReference=\$MARKETPLACE_LEASE_KEY
+MARKETPLACE_LEASE_KEY=$lease
+EOF
+    unset lease
+    ;;
+  *) echo 'Unknown Marketplace dispatch mode.' >&2; exit 5 ;;
+esac
+printf 'Symphony issue dispatch mode: %s\n' "$dispatch_mode"
 symphony=$(p .symphonyImage)
 oauth=$(p .oauthImage)
 caddy=$(p .caddyImage)
@@ -246,7 +267,6 @@ cat > "$tmp/engine.env" <<EOF
 GITHUB_TOKEN=$gh
 OPENAI_API_KEY=$codex
 CODEX_HOME=$codex_home
-MARKETPLACE_LEASE_KEY=$lease
 MarketplaceReporting__ProofHash=$options_hash
 MarketplaceReporting__Origin=https://$fqdn
 MarketplaceReporting__InstalledWorkflowPath=/config/installed-WORKFLOW.md
@@ -254,10 +274,6 @@ MarketplaceReporting__InstalledCodexPath=/config/installed-codex.toml
 MarketplaceReporting__ToolCatalogPath=/config/tools/tool-catalog.json
 SYMPHONY_HOST_SETTINGS=/var/lib/symphony/config/appsettings.json
 SYMPHONY_WORKFLOW_PATH=/var/lib/symphony/config/WORKFLOW.md
-ManagedLease__Enabled=true
-ManagedLease__InstanceId=$fqdn
-ManagedLease__GenerationId=$generation
-ManagedLease__SigningKeyReference=\$MARKETPLACE_LEASE_KEY
 Orchestration__InstanceId=$fqdn
 SYMPHONY_GITHUB_REPO=$(p .githubOwner)/$(p .githubRepo)
 GIT_ASKPASS=/opt/git-askpass
@@ -272,7 +288,7 @@ cat > "$tmp/oauth.env" <<EOF
 OAUTH2_PROXY_CLIENT_SECRET=$oidc
 OAUTH2_PROXY_COOKIE_SECRET=$(cat oauth-cookie)
 EOF
-unset gh codex oidc lease
+unset gh codex oidc
 # No other workload shares these networks. No host port is published for Symphony or OAuth.
 docker network inspect symphony-edge >/dev/null 2>&1 || docker network create --subnet 172.29.111.0/28 symphony-edge >/dev/null
 docker network inspect symphony-engine >/dev/null 2>&1 || docker network create symphony-engine >/dev/null
@@ -280,7 +296,7 @@ for name in symphony-mp-edge symphony-mp-auth symphony-mp-engine; do
   if docker container inspect "$name" >/dev/null 2>&1; then docker rm -f "$name" >/dev/null; fi
 done
 docker run -d --name symphony-mp-engine --network symphony-engine --cap-drop ALL \
-  --security-opt no-new-privileges --pids-limit 512 --env-file "$tmp/engine.env" \
+  --security-opt no-new-privileges --pids-limit 512 --env-file "$tmp/engine.env" --env-file "$tmp/dispatch.env" \
   --mount "$data_mount" --mount "$codex_state" --mount "$codex_mount" --mount "$policy_mount" --mount "$worker_mount" --mount "$catalog_mount" \
   -v "$state/git-askpass":/opt/git-askpass:ro "$symphony" >/dev/null
 docker create --name symphony-mp-auth --network symphony-edge --ip 172.29.111.3 \

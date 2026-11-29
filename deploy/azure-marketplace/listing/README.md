@@ -10,7 +10,7 @@ Run approved GitHub coding work from an Entra-protected Azure instance.
 
 ## Short description
 
-Deploy Symphony in your Azure subscription. Run Codex-assisted GitHub work for one configured repository, with Microsoft Entra ID access, Azure Key Vault credentials and managed lease controls.
+Deploy Symphony in your Azure subscription. Run Codex-assisted GitHub work for one configured repository, with Microsoft Entra ID access, Azure Key Vault credentials and standalone issue dispatch.
 
 ## Description
 
@@ -18,7 +18,7 @@ Symphony for Azure is Released's deployment package for teams that want to run C
 
 Configure a GitHub repository, base branch, required issue labels and workload limits at deployment. Operators in your designated Entra group can review runtime status through the portal and use the protected API. Azure Key Vault provides access to the configured credentials through a managed identity.
 
-Each instance targets one GitHub repository. To start work, an issue must match the configured labels and Symphony must hold a valid managed lease. A separately configured signing controller issues and renews leases.
+Each instance targets one GitHub repository. Standalone dispatch starts polling on boot and claims eligible issues carrying all configured labels. Teams that already coordinate instances through a signing controller can select managed dispatch during setup.
 
 Deployment requires an Azure subscription with the applicable resource permissions and quota, a single-tenant Entra application and operator group, and credentials for GitHub and an OpenAI API project. The workload calls GitHub and OpenAI services. Azure infrastructure and third-party API usage may incur separate charges.
 
@@ -55,7 +55,7 @@ Use a disposable test resource group, a synthetic repository, and test identitie
 1. Open the Community plan’s Managed application deployment wizard. Confirm required wizard fields are validated and the default image reference includes a SHA-256 digest.
 2. Record the deployment result. For a successful deployment, use the generated portal and API addresses to verify HTTPS and the configured redirect URI.
 3. Check the portal and API while signed out, as a test operator, and as a test non-member. Verify only the operator can read operational data.
-4. Confirm the service starts idle without a managed lease. In an authorized test fixture, compare two synthetic issues, one with all required labels and one missing a label. Record lease-gated behaviour only for cases actually exercised.
+4. Verify standalone startup with two synthetic issues, one carrying every required execution label and one missing a label. For a managed installation, verify that dispatch waits for a valid signed renewal.
 5. Record provisioning, access and issue-selection results separately. Keep test identities, environment details and reviewer access instructions outside public materials.
 
 [Azure deployment and operator guide](../README.md)

@@ -147,6 +147,10 @@ Symphony exposes these HTTP endpoints:
 
 Pause, drain, resume, and status are idempotent. A paused host still reconciles existing work and retains pending retries without dispatching them. The pause survives process restart. The management API is intended for a device-local supervisor over loopback; do not expose the unauthenticated host port directly to a network.
 
+### Standalone and managed dispatch
+
+The Azure Marketplace installer defaults to standalone dispatch. Symphony polls the configured repository on startup, claims eligible issues in SQLite and maintains worker heartbeats on the VM. The pause state survives a restart. To confirm the selected mode, open **Instance** in the dashboard or read the `dispatchMode` field from `GET /api/v1/management/status`. The Marketplace guide includes the procedure for converting a managed preview. [Azure Marketplace setup](../deploy/azure-marketplace/README.md#switch-a-running-preview-to-standalone)
+
 ### Managed dispatch lease
 
 For backplane-managed instances, set `ManagedLease:Enabled=true` in host configuration and

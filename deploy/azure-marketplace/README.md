@@ -1,6 +1,6 @@
 # Symphony for Azure Marketplace
 
-This directory generates an Azure Application **solution template** for a single repository per isolated instance. Marketplace installs the Azure infrastructure and starts Symphony without an interactive shell. The existing dashboard and API sit behind TLS and the customer's single-tenant Entra sign-in. The service starts automatically; a job still needs all configured labels and an existing Symphony managed lease.
+This directory generates an Azure Application **solution template** for a single repository per isolated instance. Marketplace installs the Azure infrastructure and starts Symphony without an interactive shell. The existing dashboard and API sit behind TLS and the customer's single-tenant Entra sign-in. In the default **Standalone** mode, Symphony polls GitHub on startup and can claim an eligible open issue on the first poll. Choose **Managed by a signing controller** when a backplane coordinates dispatch across installations.
 
 [Marketplace listing copy, logos and certification notes](listing/README.md)
 
@@ -41,12 +41,12 @@ flowchart LR
 4. If using the API from a client, expose a delegated scope on the Symphony registration and configure an approved client to request it, following [Microsoft’s API registration guide](https://learn.microsoft.com/en-us/entra/identity-platform/quickstart-configure-app-expose-web-apis). Set the resource's requested access-token version to 2. The gateway checks issuer, audience, expiry, signature and operator group membership; it does not implement separate permission per OAuth scope. Do not enable an app-only client-credentials path for this plan. Use the existing browser session for the same-origin dashboard APIs.
 5. Choose one credential mode in **Entra and Key Vault**:
    - **Create dedicated identity and vault** creates a new user-assigned managed identity, a dedicated RBAC-enabled Key Vault, three provider secret records and a Key Vault Secrets User grant scoped to that vault. Azure requires permission to deploy the resources and assign that role. Enter provider-issued values in the masked fields; they are ARM `secureString` inputs to the secret resources, not VM configuration or deployment outputs. Do not enable ARM request/response debugging. Use a fresh resource group; redeploying this mode can create new secret versions. The vault has soft delete and purge protection.
-   - **Use existing identity and vault references** accepts the identity resource ID and four secret URIs. Grant the identity read access to just those four secrets; do not grant directory or Azure management access. The deploying principal needs permission to attach it, and the VM must reach the vault's data endpoint. This is the default for direct ARM callers omitting `credentialMode`.
-   - Both modes require the following credentials and a lease key:
+   - **Use existing identity and vault references** accepts the identity resource ID and three provider secret URIs. Grant the identity read access to the selected secrets. The deploying principal needs permission to attach it, and the VM must reach the vault's data endpoint. This is the default for direct ARM callers omitting `credentialMode`.
+   - Both credential modes use three provider credentials.
    - A fine-grained GitHub token scoped to the configured repository. Grant read access to Issues, Contents and Pull requests so Symphony can read the issue, clone the repository and include linked PR context. [Create a fine-grained GitHub token](https://github.com/settings/personal-access-tokens/new)
    - An approved OpenAI API key issued by the operator's [OpenAI Platform project](https://platform.openai.com/api-keys). Use a dedicated budgeted project. The wizard stores the value; it does not mint either provider's credential.
    - The Entra web application client secret.
-   - A dedicated managed lease signing key shared with your authorised signing controller. For a new deployment the wizard generates it by default; to attach to an existing controller, supply its Key Vault secret URI. Do not reuse the GitHub or Codex secret.
+   - For **Issue dispatch**, leave **Standalone** selected to run on this VM. **Managed by a signing controller** additionally requires a dedicated signing key shared with that controller. The wizard can generate a key in a new vault or accept an existing secret URI.
 6. The wizard pre-fills the official, digest-pinned Linux/amd64 Caddy 2 and OAuth2 Proxy v7.15.6 images. The release ZIP also pre-fills the exact Symphony image published by CD to GHCR. A ZIP built locally or in PR CI does not guess a Symphony digest; supply your reviewed image reference or build the ZIP with `--symphony-image ghcr.io/owner/repository@sha256:<digest>`. All three fields are editable and require digest references. This template does not log in to private registries.
 
 ## Release image and Marketplace ZIP
@@ -55,11 +55,40 @@ Publishing a GitHub release runs Linux and Windows validation, builds the Linux/
 
 Before the first release, check the organization’s package inventory for a name collision. After the first upload, verify the dedicated package’s owner, source repository, revision and complete version history against the approved release. Review the image contents for secrets before making only the dedicated Marketplace package public. Use the release job’s built-in token with package write access, scoped to the Symphony repository. Keep the existing private Symphony package and organization policies unchanged. If the anonymous check stopped the first run, compare the package digest to the successful publish job summary, then rerun only the failed jobs on the same tag. The verification job pulls the recorded digest and passes it to the ZIP builder. A push to a branch or PR builds and smoke-tests the image on CI but does not push it to a registry. This workflow does not update or publish the Marketplace listing.
 
-## Managed lease signing key
+## Issue dispatch
+
+| Mode | First poll | Azure credentials |
+| --- | --- | --- |
+| **Standalone** (default) | Claims open issues matching every configured execution label, subject to capacity, dependencies and pause state. | GitHub, OpenAI and Entra credentials. |
+| **Managed by a signing controller** | Waits for the first valid signed renewal from the controller after every engine start. | The three provider credentials plus the controller's signing key. |
+
+Use one active standalone installation per repository and execution scope. The VM coordinates its workers through SQLite dispatch claims and heartbeats. An independent installation using another disk has its own claims. The operator can pause, drain or resume the instance through the authenticated management API. Reviewed GitHub writes still require approval for each proposed action.
+
+Direct ARM deployments default to `dispatchMode=standalone`. For an existing signing controller, pass `dispatchMode=managed` explicitly. In standalone mode Azure skips the signing secret, key-generation script, key-writer identity and its role assignment. The deployment outputs a generated signing-key URI only when managed dispatch requests a generated key.
+
+### Managed lease signing key
 
 - **Generate a new key** (default when creating a dedicated identity and vault): Azure runs a deployment script that generates 32 cryptographically random bytes, encodes them as 64 hexadecimal characters and writes them directly to the generated-lease-signing-key secret in the application Key Vault. The form does not collect the value, and the deployment exposes only the `generatedLeaseSecretUri` output. No key value is printed. The separate script identity can manage only that one secret; the VM identity only reads. This route also needs Azure Deployment Scripts (Azure Container Instances and temporary storage), permission to create their support resources, and connectivity to Key Vault.
 - **Use existing Key Vault secret:** enter the HTTPS secret URI; the VM identity must already have permission to read that specific secret. For a controller already signing leases, prefer the wizard's **Use existing identity and vault references** option with a preauthorised identity. If using a newly created VM identity with an external secret, separately grant it permission before bootstrap can succeed. This choice never writes to the existing lease vault. For direct ARM callers using the legacy `leaseSigningKey` secure parameter, keep the default `leaseKeyMode=supplied`.
 - **Connect your signing controller:** configure the independently authorised controller to read the same secret before dispatching work (scope its read access to that lease secret). This wizard does not install or authorise the controller and never bypasses lease validation. For new installs, ARM creates the initial slot only if absent. Its short pending marker cannot pass the bootstrap signing-key length check. This package is not a migration for an existing two-vault installation; keep its original secret URI. The secret is preserved on repeat deployments; do not run concurrent initial deployments into the same resource group or use complete-mode deployments to switch an existing instance between credential modes.
+
+### Switch a running preview to standalone
+
+Marketplace install records from v0.1.23 use managed dispatch. Restarting that release or replaying its installer preserves that choice. The host migration below works with the original v0.1.23 launcher or a managed installation whose launcher matches this checkout. It preserves the installed engine digest, instance generation, workflow, Codex configuration, SQLite database and Git worktrees.
+
+1. Review the open issues carrying every execution label. Stop renewals from any controller and retire any other dispatcher for this execution scope. A standalone instance can claim eligible work as soon as you resume it.
+2. Call `POST /api/v1/management/drain?timeout_ms=30000` through the operator gateway. Wait for HTTP 200 and `quiescent=true`. Back up the disk using your normal recovery procedure.
+3. Place `migrate-standalone.sh` and `bootstrap.sh` from the same reviewed release checkout in a root-owned directory on the VM. Run the following as a VM administrator from that directory.
+
+```sh
+sudo systemctl stop symphony-marketplace.service
+sudo bash ./migrate-standalone.sh apply
+sudo systemctl start symphony-marketplace.service
+```
+
+4. Check that the service is active and the management status still reports `paused=true` and `dispatchDeniedReason=null`. Call `POST /api/v1/management/resume` to start polling immediately. A v0.1.23 engine reports the selected mode in the systemd journal on startup. New engine releases also expose `dispatchMode` in the API and dashboard.
+
+To return to managed dispatch, drain and stop the service, run `sudo bash ./migrate-standalone.sh rollback`, then start the service. The saved record and launcher live in the root-only `/etc/symphony-marketplace/dispatch-before-standalone` directory. A managed restart requires a fresh valid renewal before resuming. Keep the original signing secret available for rollback.
 
 ## Entra application and operator group
 
@@ -141,7 +170,7 @@ Run Microsoft's [ARM template test toolkit](https://learn.microsoft.com/en-us/az
 
 The Marketplace wizard and `setup-symphony.sh` use the same Symphony installer to generate the initial workflow. Set the repository, base branch, execution labels, instructions and runtime limits in **GitHub and runtime**. Fresh installs poll every 600 seconds, allow five concurrent agents and allow 20 turns per run. The one-hour turn timeout and five-minute stall timeout are separate controls. Azure supplies the instance identity, private listener, Key Vault references and durable container paths.
 
-The default instructions cover issue comments and attachments, dependencies, build and test, a ready-for-review PR with `Closes #xx`, and review follow-up after an AI response or 30 minutes. Codex publishes changes through the reviewed GitHub actions above. The repository permissions, branch rules and managed lease govern execution.
+The default instructions cover issue comments and attachments, dependencies, build and test, a ready-for-review PR with `Closes #xx`, and review follow-up after an AI response or 30 minutes. Codex publishes changes through the reviewed GitHub actions above. The execution labels, repository permissions and branch rules govern work. Managed dispatch also checks the signed lease.
 
 After deployment, sign in as an Entra operator and open **Configuration**. Each file has **Validate**, **Save changes** and **Reload** controls. The editor keeps drafts while switching files and returns HTTP 409 for a stale revision. **Reporting options** controls optional test, documentation and handoff summaries.
 
@@ -172,11 +201,11 @@ Deployment outputs:
 
 ## Admission and security boundaries
 
-- Initial boot starts the service, not a job. Use an independently authorised managed lease controller to issue and renew signed, generation-bound leases through the protected management API. This package does not provision, impersonate or start that controller. Stop its renewals and use the existing pause/drain procedure for a planned shutdown. No approval is inferred from installing the package. The managed status API reports lease state; existing Symphony management semantics are unchanged.
-- The provided default workflow is for routine source-code maintenance in a trusted repository, with workspace-write sandboxing and repository-controlled review and merge permissions. The model process runs in the engine. File operations and repository checks run in separate per-worktree containers. The engine must resolve the signing key and Docker host administrators can inspect its configuration. The instance remains a single-repository trust boundary. Do not share the VM, credentials, trust domain or execution labels with untrusted tenants or unreviewed issues. A hostile-workload offering needs separately isolated agent runtime and a separate verifier or signing trust boundary.
+- Standalone polls on startup. Review the repository’s execution labels before installing or resuming. Managed dispatch waits for signed, generation-bound renewals from your controller. Check **Instance → Issue dispatch** or `GET /api/v1/management/status` to see the configured mode. In managed mode, `lease_not_renewed` with a null epoch means this engine process has yet to receive its first valid renewal.
+- The provided default workflow is for routine source-code maintenance in a trusted repository, with workspace-write sandboxing and repository-controlled review and merge permissions. The model process runs in the engine. File operations and repository checks run in separate per-worktree containers. In managed mode the engine resolves the signing key. Docker host administrators can inspect the engine configuration. The instance remains a single-repository trust boundary. Do not share the VM, credentials, trust domain or execution labels with untrusted tenants or unreviewed issues. A hostile-workload offering needs separately isolated agent runtime and a separate verifier or signing trust boundary.
 - The VM identity is used by the host to read Key Vault; Docker forwarding to IMDS is blocked before any container starts. No host identities, privileged containers or host-mounted Docker control are provided to the worker. Keep the existing network and ingress rules and do not expose the raw engine listener. Restrict who can run Azure VM Run Command.
 - Cross-origin state-changing requests and requests with neither same-origin context nor bearer auth are blocked at ingress. API routes require the gateway's auth even if a caller supplies identity-looking headers. Management API methods are for the approved group only and a lease renewal still requires the Symphony signature. Do not publish a no-auth status API.
-- This is a pilot package, not evidence of a tested Azure install or Microsoft certification. Verify anonymous portal redirect, anonymous API 401, correct signed Entra cookie and bearer access, wrong issuer/audience and missing-group denial, failure of cross-origin mutation, absence of ports 22/8080, managed identity isolation, private repo clone, isolated Codex workspace edits and offline repository checks, idle boot without lease, expiry/pause/drain, and managed-disk persistence across controlled reboot. Run tests with a disposable non-production repo, test credentials and synthetic issues only. Keep the offer unpublished until those checks pass.
+- This is a pilot package, not evidence of a tested Azure install or Microsoft certification. Verify anonymous portal redirect, anonymous API 401, correct signed Entra cookie and bearer access, wrong issuer/audience and missing-group denial, failure of cross-origin mutation, absence of ports 22/8080, managed identity isolation, private repo clone, isolated Codex workspace edits and offline repository checks, standalone first-poll dispatch, managed idle boot and expiry, pause/drain, and managed-disk persistence across controlled reboot. Run tests with a disposable non-production repo, test credentials and synthetic issues only. Keep the offer unpublished until those checks pass.
 
 The wizard checks the DNS label in the selected subscription and region before review. A failed check requires a retry. This check does not reserve the label. Azure makes the final allocation when creating the public IP, including for direct ARM deployments.
 

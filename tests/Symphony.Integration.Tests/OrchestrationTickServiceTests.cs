@@ -42,6 +42,34 @@ public sealed partial class OrchestrationTickServiceTests
 
     [Fact]
     [Trait("Spec", "17.4")]
+    public async Task StandaloneTick_AfterManagedInstallation_ShouldDispatchWithLocalClaimAndNoRenewal()
+    {
+        var tracker = new FakeTrackerClient([BuildIssue("issue-1", "#1", "Open", null)]);
+        await using var harness = await TestHarness.CreateAsync(BuildWorkflowDefinition(1), tracker,
+            new FakeIssueExecutionCoordinator(FakeDispatchOutcome.LeaveRunning));
+        await harness.DbContext.ManagedLease.ExecuteUpdateAsync(set => set
+            .SetProperty(row => row.CurrentEpoch, 42L)
+            .SetProperty(row => row.ExpiresAtUtc, DateTimeOffset.UtcNow.AddMinutes(-1)));
+
+        var control = CreateManagedControl(harness.DbContext);
+        await control.SetPausedAsync(true, CancellationToken.None);
+        await harness.Service.RunTickAsync(CancellationToken.None);
+        Assert.Empty(harness.Coordinator.StartRequests);
+        var resumed = await control.SetPausedAsync(false, CancellationToken.None);
+        Assert.Equal("standalone", resumed.DispatchMode);
+        Assert.Null(resumed.DispatchDeniedReason);
+        Assert.Null(resumed.CurrentEpoch);
+        Assert.Null(resumed.LeaseExpiresAtUtc);
+
+        Assert.True(await harness.Service.RunStartupCleanupAsync(CancellationToken.None));
+        await harness.Service.RunTickAsync(CancellationToken.None);
+        Assert.True(tracker.FetchCandidateIssuesCalled);
+        Assert.Single(harness.Coordinator.StartRequests);
+        Assert.Equal("active", (await harness.DbContext.DispatchClaims.SingleAsync()).Status);
+    }
+
+    [Fact]
+    [Trait("Spec", "17.4")]
     public async Task ManagedTick_ShouldRequireCurrentLeaseBeforeFetchingCandidates()
     {
         var keyName = $"SYMPHONY_TICK_LEASE_{Guid.NewGuid():N}";

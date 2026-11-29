@@ -309,15 +309,32 @@ class MarketplacePackageTest(unittest.TestCase):
     def test_generated_lease_scopes_and_exact_wizard_routes(self):
         wizard = self.ui['parameters']
         fields = {e['name']: e for step in wizard['steps'] for e in step['elements']}
+        self.assertEqual(fields['dispatchMode']['defaultValue'], 'Standalone')
+        self.assertEqual(self.template['parameters']['dispatchMode']['defaultValue'], 'standalone')
+        self.assertEqual(self.template['parameters']['dispatchMode']['allowedValues'], ['standalone', 'managed'])
+        managed = "equals(steps('identity').dispatchMode, 'managed')"
+        provision_managed = f"and({managed}, equals(steps('identity').credentialMode, 'provision'))"
         self.assertEqual(fields['leaseKeyMode']['defaultValue'], 'Generate a new key')
+        self.assertEqual(fields['leaseKeyMode']['visible'], f'[{provision_managed}]')
+        self.assertEqual(fields['leaseKeyMode']['constraints']['required'], fields['leaseKeyMode']['visible'])
         self.assertEqual(wizard['outputs']['leaseKeyMode'],
-                         "[if(equals(steps('identity').credentialMode, 'existing'), 'existing', steps('identity').leaseKeyMode)]")
+                         f"[if({provision_managed}, steps('identity').leaseKeyMode, 'existing')]")
         self.assertEqual(fields['leaseSecret']['visible'], fields['leaseSecret']['constraints']['required'])
+        self.assertIn(managed, fields['leaseSecret']['visible'])
+        self.assertIn(provision_managed, fields['leaseKeyHelp']['visible'])
         self.assertIn("steps('identity').leaseKeyMode, 'existing'", fields['leaseSecret']['visible'])
         resources = self.template['resources']
         generator = next(r for r in resources if r['type'] == package.SCRIPT_TYPE)
-        condition = "[and(equals(parameters('credentialMode'), 'provision'), equals(parameters('leaseKeyMode'), 'generate'))]"
+        condition = ("[and(equals(parameters('dispatchMode'), 'managed'), equals(parameters('credentialMode'), 'provision'), "
+                     "equals(parameters('leaseKeyMode'), 'generate'))]")
         self.assertEqual(generator['condition'], condition)
+        writer = next(r for r in resources if r['name'] == "[variables('leaseWriter')]")
+        self.assertEqual(writer['condition'], condition)
+        supplied = next(r for r in resources if r['name'].endswith("'/lease-signing-key')]"))
+        self.assertEqual(supplied['condition'], condition.replace("'generate'", "'supplied'"))
+        script = resources[-1]['properties']['source']['script']
+        self.assertIn("'dispatchMode', parameters('dispatchMode')", script)
+        self.assertIn("'leaseSecret', if(equals(parameters('dispatchMode'), 'standalone'), '',", script)
         self.assertEqual(generator['properties']['cleanupPreference'], 'Always')
         self.assertNotIn('outputs', generator['properties'])
         self.assertIn('leaseWriter', json.dumps(generator['identity']))
@@ -417,6 +434,93 @@ cp -- "$2" "$SIMULATED_VAULT"
         for config in cases:
             result = self.validate(config)
             self.assertEqual(result.returncode,0,result.stderr)
+
+    def test_dispatch_mode_validation_and_legacy_install_record(self):
+        self.assertEqual(self.validate({'dispatchMode': 'standalone'}, remove='leaseSecret').returncode, 0)
+        self.assertEqual(self.validate({'dispatchMode': 'standalone', 'leaseSecret': ''}).returncode, 0)
+        self.assertNotEqual(self.validate({'dispatchMode': 'standalone'}).returncode, 0)
+        for mode in ('managed', None, 'unknown', '', False):
+            with self.subTest(mode=mode):
+                self.assertNotEqual(self.validate({'dispatchMode': mode}, remove='leaseSecret').returncode, 0)
+                self.assertEqual(self.validate({'dispatchMode': mode}).returncode == 0, mode == 'managed')
+        self.assertEqual(self.validate().returncode, 0)
+        self.assertNotEqual(self.validate(remove='leaseSecret').returncode, 0)
+
+    def test_dispatch_migration_preserves_install_settings_and_can_be_replayed_or_rolled_back(self):
+        script = package.ROOT / 'migrate-standalone.sh'
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory)
+            launcher = path / 'start'
+            source = self.bootstrap.read_text().split("<<'RUN'\n", 1)[1].split('\nRUN\n', 1)[0] + '\n'
+            launcher.write_text(source)
+            config = path / 'config.json'
+            original = {**self.config(), 'dispatchMode': 'managed'}
+            original_bytes = json.dumps(original).encode()
+            config.write_bytes(original_bytes)
+
+            def run(action):
+                return subprocess.run(['bash', '-c', 'source "$1"; migrate_files "$2" "$3" "$4" "$5"',
+                    '--', script, action, path, launcher, self.bootstrap], capture_output=True)
+
+            launcher.write_text(source + '# local edit\n')
+            self.assertNotEqual(run('apply').returncode, 0)
+            self.assertEqual(config.read_bytes(), original_bytes)
+            launcher.write_text(source)
+            for _ in range(2):
+                self.assertEqual(run('apply').returncode, 0)
+                self.assertEqual(json.loads(config.read_bytes()), {**original, 'dispatchMode': 'standalone', 'leaseSecret': ''})
+                self.assertEqual(config.stat().st_mode & 0o777, 0o600)
+            standalone = config.read_bytes()
+            config.write_text(json.dumps({**original, 'githubRepo': 'changed'}))
+            self.assertNotEqual(run('rollback').returncode, 0)
+            self.assertEqual(json.loads(config.read_bytes())['githubRepo'], 'changed')
+            config.write_bytes(standalone)
+            for _ in range(2):
+                self.assertEqual(run('rollback').returncode, 0)
+                self.assertEqual(config.read_bytes(), original_bytes)
+                self.assertEqual(launcher.read_text(), source)
+            # A stopped service interrupted between the two replacements can retry.
+            self.assertEqual(run('apply').returncode, 0)
+            self.assertEqual(config.read_bytes(), standalone)
+
+    def test_launcher_resolves_a_signing_key_only_for_managed_dispatch(self):
+        source = self.bootstrap.read_text()
+        start = source.index('dispatch_mode=$(p ')
+        dispatch = source[start:source.index('symphony=$(p .symphonyImage)', start)]
+        fixture = """set -eu
+tmp=.
+fqdn=fixture
+p() { jq -er "$1" config.json; }
+secret() { echo "$1" >> vault-reads; printf '%s' "$FIXTURE_KEY"; }
+"""
+        for record in ({'dispatchMode': 'standalone'}, {'dispatchMode': 'managed'}, {}, {'dispatchMode': 'invalid'}):
+            with self.subTest(record=record), tempfile.TemporaryDirectory() as directory:
+                path = Path(directory)
+                (path / 'config.json').write_text(json.dumps(record))
+                (path / 'generation').write_text('fixture-generation\n')
+                key = 'fixture' * 6
+                env = {**os.environ, 'FIXTURE_KEY': key}
+                result = subprocess.run(['bash', '-c', fixture + dispatch], cwd=path,
+                                        capture_output=True, text=True, env=env)
+                self.assertNotIn(key, result.stdout + result.stderr)
+                if record.get('dispatchMode') == 'invalid':
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertFalse((path / 'dispatch.env').exists())
+                elif record.get('dispatchMode') == 'standalone':
+                    self.assertEqual(result.returncode, 0)
+                    self.assertEqual((path / 'dispatch.env').read_text(), 'ManagedLease__Enabled=false\n')
+                    self.assertFalse((path / 'vault-reads').exists())
+                else:
+                    self.assertEqual(result.returncode, 0)
+                    self.assertEqual((path / 'vault-reads').read_text(), '.leaseSecret\n')
+                    lease_env = (path / 'dispatch.env').read_text().splitlines()
+                    self.assertIn('ManagedLease__Enabled=true', lease_env)
+                    self.assertIn('ManagedLease__GenerationId=fixture-generation', lease_env)
+                    self.assertIn('ManagedLease__SigningKeyReference=$MARKETPLACE_LEASE_KEY', lease_env)
+                    self.assertIn('MARKETPLACE_LEASE_KEY=' + key, lease_env)
+                    env['FIXTURE_KEY'] = 'pending'
+                    self.assertNotEqual(subprocess.run(['bash', '-c', fixture + dispatch], cwd=path,
+                                        capture_output=True, env=env).returncode, 0)
 
     def test_invalid_config_reports_stage_without_input_values(self):
         result = self.validate(dict(labels=['sensitive-fixture-marker']))
