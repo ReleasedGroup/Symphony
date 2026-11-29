@@ -1,38 +1,45 @@
-const assert = require('node:assert/strict');
-const {readFileSync} = require('node:fs');
-const {runInNewContext} = require('node:vm');
-const script = readFileSync(require.resolve('../../src/Symphony.Host/wwwroot/assets/dashboard.js'), 'utf8');
-let access = 'read-only';
-let requests = 0;
-const context = {
-  document: {getElementById() {}, addEventListener() {}},
-  window: {addEventListener() {}},
-  fetch: async () => {
-    requests++;
-    return {ok: true, headers: new Map([['content-type', 'application/json'], ['X-Symphony-Workflow-Access', access]]),
-      json: async () => ({frontMatterText: 'a: b', promptTemplate: '<example>'})};
-  }
+// Exercise the shipped browser module with a small DOM adapter. The HTTP fixture keeps
+// access headers and revisions explicit, including legacy read-only Marketplace images.
+const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const { resolve } = require("node:path");
+const assets = resolve(__dirname, "../../src/Symphony.Host/wwwroot/assets");
+const url = text => "data:text/javascript;base64," + Buffer.from(text).toString("base64");
+const ui = url(fs.readFileSync(resolve(assets, "ui.js"), "utf8"));
+const elements = new Map(), listeners = {};
+const element = id => {
+  if (!elements.has(id)) elements.set(id, { innerHTML: "", value: "", classList: { toggle() {} } });
+  return elements.get(id);
 };
-const evaluate = source => runInNewContext(source, context);
-evaluate(script.replace('void loadDashboard();\nscheduleRefresh();', ''));
+global.document = { getElementById: element, querySelector() { return null; }, addEventListener(name, fn) { listeners[name] = fn; } };
+let access = "read-only", writes = 0, revision = "abcd", source = "model = \"fixture\"\n";
+global.fetch = async (path, options) => {
+  const headers = new Headers({ "Content-Type": "application/json" });
+  let body;
+  if (path === "/api/v1/config") body = ["codex", "host", "tools"];
+  else if (path === "/api/v1/workflow") {
+    headers.set("X-Symphony-Workflow-Access", access);
+    body = { frontMatterText: "tracker: <example>", promptTemplate: "Test instructions", contentRevision: revision };
+  } else {
+    if (options.method === "PUT") { writes++; const data = JSON.parse(options.body); assert.equal(data.expectedRevision, revision); source = data.text; revision = "ef12"; }
+    body = { name: "config.toml", text: source, revision, managed: true };
+  }
+  return new Response(JSON.stringify(body), { headers });
+};
 (async () => {
-  await evaluate('fetchJson("/api/v1/workflow").then(doc => state.workflowDraft = doc)');
-  evaluate('state.workflowEditorExpanded = true');
-  const view = evaluate('renderWorkflowEditor()');
-  assert.match(view, /deployment locks the YAML/);
-  assert.match(view, /&lt;example&gt;/);
-  assert.doesNotMatch(view, /textarea|data-action="save-workflow"/);
-  await evaluate('saveWorkflowEditor()');
-  assert.equal(requests, 1);
-  access = 'scoped';
-  await evaluate('fetchJson("/api/v1/workflow")');
-  const scoped = evaluate('renderWorkflowEditor()');
-  assert.match(scoped, /tracker.labels, polling.interval_ms, agent.max_concurrent_agents, and agent.max_turns/);
-  assert.match(scoped, /data-workflow-field="promptTemplate"/);
-  assert.match(scoped, /data-action="save-workflow"/);
-  assert.match(scoped, /data-action="reporting-options"/);
-  assert.match(scoped, /&lt;example&gt;/);
-  access = null;
-  await evaluate('fetchJson("/api/v1/workflow")');
-  assert.match(evaluate('renderWorkflowEditor()'), /data-action="save-workflow"/);
+  const { openConfig, hasDraft } = await import(url(fs.readFileSync(resolve(assets,"configuration.js"),"utf8").replace('"./ui.js"', JSON.stringify(ui))));
+  const panel = element("view-config");
+  await openConfig("workflow");
+  assert.match(panel.innerHTML, /readonly/); assert.doesNotMatch(panel.innerHTML, /data-edit="save"/);
+  assert.match(panel.innerHTML, /&lt;example&gt;/); assert.match(panel.innerHTML, /Reporting options/);
+  access = "scoped";
+  const click = action => listeners.click({target: {closest(selector) { return selector === "[data-edit]" ? {dataset: {edit: action}} : null; }}});
+  click("reload"); await new Promise(setImmediate);
+  assert.match(panel.innerHTML, /data-edit="save"/);
+  await openConfig("codex");
+  const input = element("config-source"); input.id = "config-source"; input.value = "# Draft\n" + source;
+  listeners.input({ target: input }); assert.equal(hasDraft(), true);
+  await openConfig("host"); await openConfig("codex"); assert.match(panel.innerHTML, /# Draft/);
+  click("save"); await new Promise(setImmediate); assert.equal(writes, 1); assert.equal(hasDraft(), false);
+  assert.match(element("edit-feedback").innerHTML, /config.toml saved/);
 })().catch(error => { console.error(error); process.exitCode = 1; });

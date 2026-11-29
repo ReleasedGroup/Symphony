@@ -77,7 +77,8 @@ initializer=("${offline[@]}" --read-only --user 0:0 --cap-add CHOWN --cap-add DA
   printf restored > /var/lib/symphony/data/fixture
 '
 "${initializer[@]}" --entrypoint /opt/symphony/marketplace-storage.sh "$image" --own-volumes
-worker=("${probe[@]}" "${volumes[@]}"
+worker=("${offline[@]}" --entrypoint /bin/sh -e "CODEX_HOME=$codex_home" "${volumes[@]}"
+        --mount "type=bind,source=$fixture/config.toml,target=/config/installed-codex.toml,readonly"
         --mount "type=bind,source=$fixture/installed.md,target=/config/installed-WORKFLOW.md,readonly")
 "${worker[@]}" "$image" -ec '
   /opt/symphony/marketplace-storage.sh --prepare-instance
@@ -91,6 +92,10 @@ worker=("${probe[@]}" "${volumes[@]}"
   echo edited > workspaces/worktrees/issue-106/README.md
   test "$(cat workspaces/worktrees/issue-106/README.md)" = edited
   codex features list >/dev/null
+  cmp "$CODEX_HOME/config.toml" /config/installed-codex.toml
+  test ! -w /config/installed-codex.toml
+  printf "\n# Saved instance customization.\n" >> "$CODEX_HOME/config.toml"
+  test -w config/appsettings.json
   printf "\nSaved instructions.\n" >> config/WORKFLOW.md
   echo saved > "$CODEX_HOME/fixture"
 '
@@ -98,4 +103,5 @@ worker=("${probe[@]}" "${volumes[@]}"
   /opt/symphony/marketplace-storage.sh --prepare-instance
   test "$(tail -1 /var/lib/symphony/config/WORKFLOW.md)" = "Saved instructions."
   test "$(cat "$CODEX_HOME/fixture")" = saved
+  test "$(tail -1 "$CODEX_HOME/config.toml")" = "# Saved instance customization."
 '

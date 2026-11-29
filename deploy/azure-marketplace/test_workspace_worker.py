@@ -26,6 +26,21 @@ config = load("worker_config", "workspace_config.py")
 
 
 class WorkspaceWorkerTests(unittest.TestCase):
+    def test_instance_config_inherits_web_search_and_requires_approved_mcp(self):
+        module = load("instance_config_test", "workspace_config.py")
+        baseline = {"model_provider": "marketplace_openai", "mcp_servers": {"symphony_workspace": {"required": True}}}
+        catalog = module.read_catalog(HERE / "tool-catalog.json")
+        original = 'model_provider = "marketplace_openai"\n[mcp_servers.symphony_workspace]\nrequired = true\n'
+        settings = 'model = "fixture"\nweb_search = "disabled"\n' + original + (
+            '[mcp_servers.openai_docs]\nurl = "https://developers.openai.com/mcp"\nenabled_tools = ["fetch_openai_doc"]\n')
+        config = module.validate_instance(settings, baseline, catalog)
+        self.assertEqual(module.overrides(module.DEFAULT, catalog, config["web_search"]), ["-c", 'web_search="disabled"'])
+        for invalid in (settings.replace("required = true", "required = false"),
+                        settings.replace("https://developers.openai.com/mcp", "https://different.example/mcp"),
+                        settings.replace("fetch_openai_doc", "unknown_tool"), 'profile = "different"\n' + settings):
+            with self.assertRaises(ValueError):
+                module.validate_instance(invalid, baseline, catalog)
+
     def test_file_edits_preserve_modes_and_reject_stale_revisions(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

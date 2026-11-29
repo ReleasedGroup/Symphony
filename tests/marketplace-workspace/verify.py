@@ -30,6 +30,10 @@ def session():
                            "capabilities":{"experimentalApi":True}})
         proc.stdin.write('{"method":"initialized","params":{}}\n')
         proc.stdin.flush()
+        if "--check-instance" in sys.argv:
+            effective = rpc("config/read", {"includeLayers": False})["config"]
+            assert effective["model_reasoning_effort"] == "low"
+            assert effective["mcp_servers"]["fixture_docs"]["enabled"] is False
         thread = rpc("thread/start", {"cwd":os.getcwd(), "ephemeral":True, "sandbox":"workspace-write", "approvalPolicy":"never"})
         def tool(name, args, *, server="symphony_workspace", reject=False):
             result = rpc("mcpServer/tool/call", {"threadId":thread["thread"]["id"], "server":server, "tool":name, "arguments":args})

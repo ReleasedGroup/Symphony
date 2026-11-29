@@ -13,7 +13,7 @@ internal sealed partial class MarketplaceWorkflowPolicy(WorkflowDefinition insta
     {
         if (!JsonNode.DeepEquals(lockedConfig, GetLockedConfig(workflow)))
             throw new WorkflowLoadException("marketplace_locked_fields",
-                "Edit only the instructions, tracker.labels, polling.interval_ms, agent.max_concurrent_agents and agent.max_turns.");
+                "The deployment owns the GitHub repository and credential, workspace paths and base branch, shell hooks, HTTP binding and isolated worker command and sandbox.");
 
         ValidateSettings(workflow);
     }
@@ -39,12 +39,18 @@ internal sealed partial class MarketplaceWorkflowPolicy(WorkflowDefinition insta
     private static JsonNode GetLockedConfig(WorkflowDefinition workflow)
     {
         var config = JsonSerializer.SerializeToNode(workflow.Config)!.AsObject();
-        (config["tracker"] as JsonObject)?.Remove("labels");
-        (config["polling"] as JsonObject)?.Remove("interval_ms");
-        if (config["agent"] is JsonObject agent)
+        RemoveSettings("tracker", "labels", "milestone", "include_pull_requests", "active_states", "terminal_states");
+        RemoveSettings("polling", "interval_ms");
+        RemoveSettings("agent", "max_concurrent_agents", "max_turns", "max_retry_backoff_ms", "max_concurrent_agents_by_state");
+        RemoveSettings("workspace", "cleanup");
+        RemoveSettings("hooks", "timeout_ms");
+        RemoveSettings("codex", "turn_timeout_ms", "timeout_ms", "read_timeout_ms", "stall_timeout_ms");
+
+        void RemoveSettings(string group, params string[] names)
         {
-            agent.Remove("max_concurrent_agents");
-            agent.Remove("max_turns");
+            if (config[group] is not JsonObject section) return;
+            foreach (var name in names) section.Remove(name);
+            if (section.Count == 0) config.Remove(group);
         }
         return config;
     }

@@ -110,7 +110,7 @@ Important settings:
 - `hooks.*`: lifecycle hooks and timeout
 - `server.port`: optional HTTP bind override
 
-The dashboard includes a workflow editor for `WORKFLOW.md`, so operators can edit the YAML front matter and prompt template in the browser and save them back to disk without restarting the host. The editor starts minimized by default and can be expanded or minimized from the panel header. Inline secret values are masked with placeholders and preserved unless replaced explicitly. If another operator saves first, your save returns a conflict; reload the editor before retrying.
+Open **Configuration** to edit workflow YAML and instructions, the host’s `appsettings.json`, or the Codex service account’s `config.toml`. Marketplace operators can also register HTTPS MCPs and allowed tools in the catalog. Validate a draft before saving, or navigate to another file without losing the draft. Masked values preserve the credential at its original key. If another operator saves first, copy your draft and reload the current file before reapplying it.
 
 `tracker.api_key` supports `$ENV_VAR` indirection. Symphony validates that required secrets exist without logging their values.
 
@@ -130,6 +130,9 @@ Symphony exposes these HTTP endpoints:
 - `GET /api/v1/workflow`: masked editable source with an opaque `contentRevision` and `effectiveLoadedRevision`; these differ if a broken file was rejected and the last valid workflow remains active
 - `POST /api/v1/workflow/validate`: validate a draft's YAML and prompt syntax without changing the file
 - `PUT /api/v1/workflow`: validate and atomically save a draft with `expectedRevision` (or the `contentRevision` returned by GET); stale revisions return HTTP 409 with `workflow_revision_conflict`, and a missing revision returns HTTP 428
+- `GET /api/v1/config` lists the instance files. `GET /api/v1/config/{kind}` returns their text and revision. Use `host`, `codex` or Marketplace `tools`.
+- `POST /api/v1/config/{kind}/validate` and `PUT /api/v1/config/{kind}` accept `{"text":"…","expectedRevision":"…"}`.
+- `GET /api/v1/logs` returns the newest 200 matching records and a cursor. `GET /api/v1/logs/stream?after=N` streams SSE and resumes from `Last-Event-ID`. `GET /api/v1/logs/export` downloads the retained records as NDJSON. All three accept optional `q` and `level` filters.
 - `GET /api/v1/state`: running sessions, retry queue, tracked issue distribution, recent activity, lease state, token totals, runtime totals, and latest rate limits
 - `GET /api/v1/<issue_identifier>`: issue-specific runtime/debug view
 - `POST /api/v1/refresh`: queue an immediate best-effort poll/reconcile cycle

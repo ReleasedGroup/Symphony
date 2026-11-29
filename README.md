@@ -98,6 +98,16 @@ HTTP port precedence is:
 
 When `--port` or `server.port` is used, Symphony binds loopback on `127.0.0.1`.
 
+## Control Room
+
+**Overview** shows agent capacity, the work queue and recent activity. **Issues** opens the tracker record, worktree, retries and session history. **Instance** shows coordination leases, storage and provider limits.
+
+**Configuration** edits the active `WORKFLOW.md` (YAML and worker instructions), the host's `appsettings.json`, and `$CODEX_HOME/config.toml`. Codex defaults to the service account's `.codex` directory. Each editor supports validation, atomic saves and revision conflicts. Switching files preserves unsaved drafts. Leave masked credentials in place to keep their existing values. Workflow changes apply on the next access. New Codex sessions read the saved TOML. Restart Symphony to apply host settings consumed at startup. Environment and command-line overrides keep their normal precedence.
+
+**Live logs** streams Symphony host messages and durable worker events over server-sent events. Search by event, issue or message and filter by level. Pause and resume to catch up from the last record. The browser shows the newest 200 matching records. **Export NDJSON** downloads all matching records retained in SQLite at the start of the export, one JSON object per line, in arrival order. Records include timestamp, level, event, message and available issue, run and session identifiers. Raw protocol payloads stay out of the download.
+
+The configuration and logs API accepts connections through the Marketplace operator gateway or the self-managed host’s loopback address. Self-managed browsers must use the instance origin. For deployment controls and the operator-managed MCP catalog, see the [Azure operator guide](deploy/azure-marketplace/README.md).
+
 ## Local Tooling
 
 This repository uses a local `dotnet-ef` tool manifest.

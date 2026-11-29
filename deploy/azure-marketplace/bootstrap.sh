@@ -127,7 +127,7 @@ for image in "$symphony" "$oauth" "$caddy"; do
   docker image inspect "$image" >/dev/null 2>&1 || docker pull "$image" >/dev/null
 done
 # The image provisions the pinned CLI. Give both the preflight and the engine
-# the same read-only config, with no credentials persisted in CODEX_HOME.
+# the same persisted operator config and an immutable installation policy.
 codex_home=/home/symphony/.codex
 cat > "$tmp/codex-config.toml" <<'CODEX_CONFIG'
 model_provider = "marketplace_openai"
@@ -167,7 +167,7 @@ requires_openai_auth = false
 supports_websockets = false
 CODEX_CONFIG
 install -m 0644 "$tmp/codex-config.toml" "$state/codex-config.toml"
-codex_mount="type=bind,source=$state/codex-config.toml,target=$codex_home/config.toml,readonly"
+codex_mount="type=bind,source=$state/codex-config.toml,target=/config/installed-codex.toml,readonly"
 # Both setup-symphony.sh and the image use Symphony's installer to render the workflow.
 # Only public repository settings cross stdin. Worker instructions are data throughout.
 data_mount='type=volume,source=symphony-marketplace-data,target=/var/lib/symphony'
@@ -177,7 +177,11 @@ worker_uid=$("${offline[@]}" --entrypoint /usr/bin/id "$symphony" -u)
 [[ $worker_uid =~ ^[1-9][0-9]*$ ]] || exit 9
 systemctl start symphony-workspace.socket symphony-context.socket symphony-publication.socket
 chown "$worker_uid" /run/symphony-workspace/{broker,context,publication}.sock
-catalog_mount='type=bind,source=/etc/symphony-marketplace/tool-catalog.json,target=/config/tool-catalog.json,readonly'
+install -d -m 0700 -o "$worker_uid" "$state/tools"
+if [[ ! -f "$state/tools/tool-catalog.json" ]]; then
+  install -m 0600 -o "$worker_uid" /etc/symphony-marketplace/tool-catalog.json "$state/tools/tool-catalog.json"
+fi
+catalog_mount="type=bind,source=$state/tools,target=/config/tools"
 worker_mount='type=bind,source=/run/symphony-workspace,target=/run/symphony-workspace,readonly'
 jq -c '{githubOwner,githubRepo,baseBranch,labels,pollSeconds,maxAgents,turnSeconds,stallSeconds,maxTurns,workflowInstructions}
   | with_entries(select(.value != null))' config.json |
@@ -246,6 +250,9 @@ MARKETPLACE_LEASE_KEY=$lease
 MarketplaceReporting__ProofHash=$options_hash
 MarketplaceReporting__Origin=https://$fqdn
 MarketplaceReporting__InstalledWorkflowPath=/config/installed-WORKFLOW.md
+MarketplaceReporting__InstalledCodexPath=/config/installed-codex.toml
+MarketplaceReporting__ToolCatalogPath=/config/tools/tool-catalog.json
+SYMPHONY_HOST_SETTINGS=/var/lib/symphony/config/appsettings.json
 SYMPHONY_WORKFLOW_PATH=/var/lib/symphony/config/WORKFLOW.md
 ManagedLease__Enabled=true
 ManagedLease__InstanceId=$fqdn
@@ -299,7 +306,7 @@ $fqdn {
     }
     route {
         request_header -X-Symphony-Options-Proof
-        @operatorSettings path /api/v1/workflow /api/v1/workflow/validate /api/v1/reporting-options
+        @operatorSettings path /api/v1/workflow /api/v1/workflow/validate /api/v1/reporting-options /api/v1/config /api/v1/config/* /api/v1/logs /api/v1/logs/*
         request_header @operatorSettings X-Symphony-Options-Proof {env.SYMPHONY_OPTIONS_PROOF}
         @crossOrigin {
             not method GET HEAD OPTIONS
@@ -440,7 +447,7 @@ CapabilityBoundingSet=
 IPAddressDeny=169.254.169.254
 RuntimeMaxSec=60
 LoadCredential=config:/etc/symphony-marketplace/config.json
-LoadCredential=catalog:/etc/symphony-marketplace/tool-catalog.json
+LoadCredential=catalog:/var/lib/symphony-marketplace/tools/tool-catalog.json
 LoadCredential=github:/run/symphony-markdown/github
 ExecStart=/usr/bin/python3 -I -B /usr/local/lib/symphony-docs/workspace_context.py
 CONTEXT_SERVICE

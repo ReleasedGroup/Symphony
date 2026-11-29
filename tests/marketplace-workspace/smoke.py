@@ -76,16 +76,25 @@ def run(image):
                 verifier = root / "verify.py"
                 verifier.write_bytes((Path(__file__).parent / "verify.py").read_bytes())
                 verifier.chmod(0o444)
-                catalog = root / "catalog.json"
+                dashboard_verifier = root / "dashboard.py"
+                dashboard_verifier.write_bytes((Path(__file__).parent / "verify-dashboard.py").read_bytes())
+                dashboard_verifier.chmod(0o444)
+                tools = root / "tools"
+                tools.mkdir(mode=0o700)
+                os.chown(tools, uid, -1)
+                catalog = tools / "tool-catalog.json"
                 catalog.write_bytes((ROOT / "deploy/azure-marketplace/tool-catalog.json").read_bytes())
-                catalog.chmod(0o444)
+                os.chown(catalog, uid, -1)
+                catalog.chmod(0o600)
                 extra = [*state, "-e", "CODEX_HOME=/home/symphony/.codex"]
-                for source, target in ((config, "/home/symphony/.codex/config.toml"), (policy, "/config/installed-WORKFLOW.md"),
-                                       (catalog, "/config/tool-catalog.json"), (socket_dir, "/run/symphony-workspace"),
+                for source, target in ((config, "/config/installed-codex.toml"), (policy, "/config/installed-WORKFLOW.md"),
+                                       (dashboard_verifier, "/opt/fixture-dashboard.py"), (socket_dir, "/run/symphony-workspace"),
                                        (verifier, "/opt/fixture-verify.py")):
                     extra.extend(["--mount", f"type=bind,source={source},target={target},readonly"])
+                extra.extend(["--mount", f"type=bind,source={tools},target=/config/tools"])
                 docker(*offline, *extra, "--entrypoint", "/bin/sh", image, "-ec", """
 /opt/symphony/marketplace-storage.sh --prepare-instance
+python3 -I -B /opt/fixture-dashboard.py
 cd /var/lib/symphony/workspaces
 git init -qb main repo
 git -C repo -c user.name=Fixture -c user.email=fixture@example.invalid commit --allow-empty -qm fixture
@@ -94,7 +103,7 @@ mkdir worktrees/sibling
 echo sibling > worktrees/sibling/proof.txt
 /opt/symphony/check-codex-worktree.sh /var/lib/symphony/workspaces/worktrees
 cd worktrees/issue-106
-python3 -I -B /opt/fixture-verify.py
+python3 -I -B /opt/fixture-verify.py --check-instance
 test "$(cat ../sibling/proof.txt)" = sibling
 """)
             finally:

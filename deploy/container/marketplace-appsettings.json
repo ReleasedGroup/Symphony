@@ -1,0 +1,5 @@
+{
+  "Logging": { "LogLevel": { "Default": "Information", "Microsoft.AspNetCore": "Warning" } },
+  "Orchestration": { "LeaseTtlSeconds": 900 },
+  "Symphony": { "Polling": { "IntervalMs": 600000 }, "Agent": { "MaxConcurrentAgents": 5 } }
+}

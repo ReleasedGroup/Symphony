@@ -117,7 +117,7 @@ url = "https://developers.openai.com/mcp"
 enabled_tools = ["search_openai_docs", "fetch_openai_doc"]
 ```
 
-The initial catalog includes the OpenAI documentation and Microsoft Learn HTTPS MCPs. An administrator registers additional reviewed HTTPS MCP endpoints, their permitted tool names and public web hosts in `/etc/symphony-marketplace/tool-catalog.json`. Use the existing entries as the schema and restart the service through the normal maintenance procedure after replacing the catalog. Agent-authored TOML can activate catalog entries and select their tools. The operator sets provider credentials, lease policy and execution permissions independently. A revoked endpoint causes the next issue session to use the installed defaults until the saved configuration is repaired.
+The initial catalog includes the OpenAI documentation and Microsoft Learn HTTPS MCPs. In **Configuration → tool-catalog.json**, register a reviewed HTTPS endpoint, its allowed tool names and any public web hosts. Then add the MCP’s URL and an explicit `enabled_tools` list to **config.toml** to enable it for future sessions. The issue-local TOML can select approved tools and override the instance web search mode. Remove an instance MCP from its TOML before revoking its catalog entry. Previously saved issue selections are rechecked when the next session starts. The context service reads the current catalog on each new connection.
 
 Marketplace readiness exercises the file tools without model credentials. An API-key-backed model turn and provider-managed web search require valid model access and quota. Key Vault references are fetched before service startup. For rotation, point at a new version using the approved maintenance plan, or rotate an unversioned reference and perform a controlled restart.
 
@@ -143,18 +143,20 @@ The Marketplace wizard and `setup-symphony.sh` use the same Symphony installer t
 
 The default instructions cover issue comments and attachments, dependencies, build and test, a ready-for-review PR with `Closes #xx`, and review follow-up after an AI response or 30 minutes. Codex publishes changes through the reviewed GitHub actions above. The repository permissions, branch rules and managed lease govern execution.
 
-After deployment, sign in as an Entra operator and open **WORKFLOW.md → Expand editor**. Edit the Markdown instructions and these YAML fields, then choose **Save WORKFLOW.md**.
+After deployment, sign in as an Entra operator and open **Configuration**. Each file has **Validate**, **Save changes** and **Reload** controls. The editor keeps drafts while switching files and returns HTTP 409 for a stale revision. **Reporting options** controls optional test, documentation and handoff summaries.
 
-| Field | Accepted values |
-| --- | --- |
-| `tracker.labels` | One to ten distinct labels, including `symphony-approved`. An issue must match every label. |
-| `polling.interval_ms` | 30000 to 3600000 milliseconds. The wizard displays seconds. |
-| `agent.max_concurrent_agents` | One to five agents. |
-| `agent.max_turns` | A positive 32-bit integer. |
+| File | Operator settings | When changes apply |
+| --- | --- | --- |
+| `WORKFLOW.md` | Worker instructions, labels, milestones, issue filters and states, polling, concurrency, turns, retry backoff, per-state capacity, cleanup policy and hook/Codex timeouts | Next workflow access |
+| `config.toml` | Codex model, reasoning, context limits, instructions, web search and catalogued HTTPS MCPs | Next Codex session |
+| `appsettings.json` | Logging levels, polling/capacity defaults and coordination lease TTL | Logging reloads live. Restart for startup options. |
+| `tool-catalog.json` | Reviewed MCP URLs with allowed tools and public web host names | New tool connections and sessions |
 
-The host validates the draft and saves it atomically. A stale revision returns HTTP 409. Use **Reload file** to see the saved version before reapplying your edits. New dispatches and reconciliation use the saved workflow on their next access. **Edit reporting options** continues to control the optional test, documentation and handoff summaries.
+Execution requires every configured label, including `symphony-approved`. The installed profile accepts one to ten distinct labels, a polling interval of 30000–3600000 milliseconds, one to five concurrent agents and a positive turn limit. Azure owns repository identity and base branch, worktree paths, host bindings, credentials, executable hooks, the model provider and worker isolation.
 
-The installer seeds `/var/lib/symphony/config/WORKFLOW.md` once on the `symphony-marketplace-data` Docker volume. This volume also holds SQLite in `data/` and the shared clone and per-issue worktrees in `workspaces/`. Codex stores its state on the `symphony-marketplace-codex` volume under `/home/symphony/.codex`. Startup prepares ownership and verifies read/write access as the service user. The Codex configuration and the installation policy are read-only mounts. The host checks repository, sandbox, hooks, paths and other fixed settings against the installed policy on every workflow load.
+The installer seeds `/var/lib/symphony/config/WORKFLOW.md` and `appsettings.json` on the data volume and `/home/symphony/.codex/config.toml` on the Codex volume. The active files survive service restarts. Read-only installation records supply the workflow and worker policy. The operator tool catalog lives at `/var/lib/symphony-marketplace/tools/tool-catalog.json` on the existing VM disk.
+
+**Live logs** shows host and worker events in arrival order. Search and level filters apply to both the live stream and the full retained NDJSON export. Pause, resume and network reconnect use durable event IDs. The browser retains the latest 200 matching records. Export streams all matching rows up to its starting cursor. These routes use the same Entra operator gateway as the configuration editor.
 
 Use the Marketplace ZIP with its matching Symphony image. Earlier deployments with a single read-only workflow retain their existing editor mode. To replace installation-level settings, drain the instance, back up state and install in a fresh resource group with the revised inputs. Coordinate a restart when rotating a credential at an existing unversioned vault reference.
 

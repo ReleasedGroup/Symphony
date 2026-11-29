@@ -119,6 +119,25 @@ internal static class SymphonyHostApplication
     {
         var builder = WebApplication.CreateBuilder(commandLine.RemainingArgs);
 
+        if (Environment.GetEnvironmentVariable("SYMPHONY_HOST_SETTINGS") is { Length: > 0 } settingsPath)
+        {
+            var path = Path.GetFullPath(settingsPath);
+            if (File.Exists(path))
+                InstanceConfigFiles.ValidateHost(File.ReadAllText(path), builder.Configuration["MarketplaceReporting:ProofHash"] is not null);
+            // Put the persisted file next to the built-in JSON providers. Environment and CLI
+            // values keep their normal precedence, including identity and Key Vault references.
+            var sources = builder.Configuration.Sources;
+            var index = sources.Select((source, i) => (source, i))
+                .Where(pair => pair.source is Microsoft.Extensions.Configuration.Json.JsonConfigurationSource)
+                .Select(pair => pair.i + 1).DefaultIfEmpty(0).Max();
+            var source = new Microsoft.Extensions.Configuration.Json.JsonConfigurationSource
+            {
+                Path = path, Optional = true, ReloadOnChange = true
+            };
+            source.ResolveFileProvider();
+            sources.Insert(index, source);
+        }
+
         builder.Host.UseWindowsService(options =>
         {
             options.ServiceName = SymphonyProductInfo.Name;
@@ -174,6 +193,10 @@ internal static class SymphonyHostApplication
         services.AddScoped<OrchestrationTickService>();
         services.AddScoped<ManagedControlService>();
         services.AddScoped<RuntimeStateService>();
+        services.AddSingleton<InstanceConfigFiles>();
+        services.AddSingleton<HostLogWriter>();
+        services.AddSingleton<ILoggerProvider>(sp => sp.GetRequiredService<HostLogWriter>());
+        services.AddHostedService(sp => sp.GetRequiredService<HostLogWriter>());
 
         services
             .AddHealthChecks()
@@ -393,7 +416,23 @@ internal static class SymphonyHostApplication
             });
         });
 
-        var workflowRoutes = app.MapGroup("/api/v1/workflow");
+        LogRoutes.Map(app);
+        var configs = app.MapGroup("/api/v1/config").AddEndpointFilter(OperatorAccess.Filter)
+            .WithMetadata(new Microsoft.AspNetCore.Mvc.RequestSizeLimitAttribute(2 * 1024 * 1024));
+        configs.MapGet("", (InstanceConfigFiles files) => Results.Ok(files.Available));
+        configs.MapGet("/{kind}", (string kind, InstanceConfigFiles files, CancellationToken ct) =>
+            files.Access(kind, null, false, ct));
+        configs.MapPut("/{kind}", async (string kind, InstanceConfigFiles.Edit edit, InstanceConfigFiles files, ILogger<InstanceConfigFiles> logger, CancellationToken ct) =>
+        {
+            var result = await files.Access(kind, edit, true, ct);
+            if (result is IStatusCodeHttpResult { StatusCode: 200 })
+                logger.LogInformation(new EventId(1, "configuration_saved"), "Saved the {File} configuration.", kind);
+            return result;
+        });
+        configs.MapPost("/{kind}/validate", (string kind, InstanceConfigFiles.Edit edit, InstanceConfigFiles files, CancellationToken ct) =>
+            files.Access(kind, edit, false, ct));
+
+        var workflowRoutes = app.MapGroup("/api/v1/workflow").AddEndpointFilter(OperatorAccess.Filter);
         if (app.Services.GetService<MarketplaceGateway>() is { } gateway)
         {
             var editable = app.Services.GetService<MarketplaceWorkflowPolicy>() is not null;
@@ -433,11 +472,13 @@ internal static class SymphonyHostApplication
         workflowRoutes.MapPut("", async (
             WorkflowEditorDocument document,
             WorkflowEditorService workflowEditorService,
+            ILogger<WorkflowEditorService> logger,
             CancellationToken cancellationToken) =>
         {
             try
             {
                 var payload = await workflowEditorService.SaveAsync(document, cancellationToken);
+                logger.LogInformation(new EventId(1, "configuration_saved"), "Saved WORKFLOW.md.");
                 return Results.Ok(payload);
             }
             catch (WorkflowEditorConflictException ex)

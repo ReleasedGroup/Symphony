@@ -37,16 +37,21 @@ for dir in "$state/config" "$state/data" "$state/workspaces" "$state/workspaces/
   rm "$probe"
 done
 
-workflow="$state/config/WORKFLOW.md"
-if [ -L "$workflow" ]; then
-  echo "Expected a regular workflow file at $workflow." >&2
-  exit 1
-fi
-if [ ! -e "$workflow" ]; then
-  seed=$(mktemp "$state/config/.workflow.XXXXXX")
-  trap 'rm -f "$seed"' EXIT
-  cp /config/installed-WORKFLOW.md "$seed"
-  # Publish a complete initial file once, including when two prepares overlap.
-  ln -T "$seed" "$workflow" || [ -f "$workflow" ]
-fi
-[ -f "$workflow" ] && [ -r "$workflow" ] && [ -w "$workflow" ]
+seed_file() {
+  destination=$1
+  source=$2
+  [ ! -L "$destination" ] || { echo "Invalid configuration file." >&2; exit 1; }
+  if [ ! -e "$destination" ]; then
+    seed=$(mktemp "${destination}.XXXXXX")
+    trap 'rm -f "$seed"' EXIT
+    cp "$source" "$seed"
+    ln -T "$seed" "$destination" || [ -f "$destination" ]
+    rm -f "$seed"
+    trap - EXIT
+  fi
+  [ -f "$destination" ] && [ -r "$destination" ] && [ -w "$destination" ]
+}
+
+seed_file "$state/config/WORKFLOW.md" /config/installed-WORKFLOW.md
+seed_file "$codex_home/config.toml" /config/installed-codex.toml
+seed_file "$state/config/appsettings.json" /opt/symphony/marketplace-appsettings.json

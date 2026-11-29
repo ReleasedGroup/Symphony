@@ -454,7 +454,10 @@ cp -- "$2" "$SIMULATED_VAULT"
         self.assertFalse(options['sandbox_workspace_write']['network_access'])
         self.assertIn('OPENAI_API_KEY', options['shell_environment_policy']['exclude'])
         self.assertNotIn('$codex', config)
-        self.assertIn('target=$codex_home/config.toml,readonly', s)
+        self.assertIn('target=/config/installed-codex.toml,readonly', s)
+        self.assertIn('MarketplaceReporting__InstalledCodexPath=/config/installed-codex.toml', s)
+        self.assertIn('SYMPHONY_HOST_SETTINGS=/var/lib/symphony/config/appsettings.json', s)
+        self.assertIn('/api/v1/config/* /api/v1/logs /api/v1/logs/*', s)
         self.assertIn('CODEX_HOME=$codex_home', s)
         self.assertIn('OPENAI_API_KEY=$codex', s)
         preflight = s.split('if ! "${offline[@]}"', 1)[1].split('\nfi\n', 1)[0]

@@ -502,31 +502,13 @@ public sealed class ApiSmokeTests
             Assert.Contains("Symphony Control Room", htmlContent, StringComparison.OrdinalIgnoreCase);
             Assert.Contains("dashboard-shell", htmlContent, StringComparison.OrdinalIgnoreCase);
             Assert.Contains("dashboard-rail", htmlContent, StringComparison.OrdinalIgnoreCase);
-            Assert.Contains("workflow-editor", htmlContent, StringComparison.OrdinalIgnoreCase);
-            Assert.Contains("xl:items-start", htmlContent, StringComparison.OrdinalIgnoreCase);
-            Assert.DoesNotContain("max-w-7xl", htmlContent, StringComparison.OrdinalIgnoreCase);
+            foreach (var view in new[] { "overview", "issues", "logs", "config", "instance" })
+            {
+                Assert.Contains($"data-nav=\"{view}\"", htmlContent);
+                Assert.Contains($"data-view=\"{view}\"", htmlContent);
+            }
+            Assert.Contains("Skip to content", htmlContent);
 
-            var issueDetailElementMatch = System.Text.RegularExpressions.Regex.Match(
-                htmlContent,
-                @"<section[^>]*id=""issue-detail""[^>]*>",
-                System.Text.RegularExpressions.RegexOptions.IgnoreCase);
-
-            Assert.True(issueDetailElementMatch.Success, "Expected to find the issue-detail element.");
-
-            var issueDetailClassMatch = System.Text.RegularExpressions.Regex.Match(
-                issueDetailElementMatch.Value,
-                @"\bclass=""([^""]*)""",
-                System.Text.RegularExpressions.RegexOptions.IgnoreCase);
-
-            Assert.True(issueDetailClassMatch.Success, "Expected the issue-detail element to have a class attribute.");
-
-            var issueDetailClasses = issueDetailClassMatch.Groups[1].Value.Split(
-                ' ',
-                StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
-
-            Assert.Contains(issueDetailClasses, className => string.Equals(className, "panel", StringComparison.OrdinalIgnoreCase));
-            Assert.DoesNotContain(issueDetailClasses, className => string.Equals(className, "xl:sticky", StringComparison.OrdinalIgnoreCase));
-            Assert.DoesNotContain(issueDetailClasses, className => string.Equals(className, "xl:top-6", StringComparison.OrdinalIgnoreCase));
         }
         finally
         {
@@ -536,239 +518,34 @@ public sealed class ApiSmokeTests
         }
     }
 
-    [Fact]
-    public async Task DashboardCssAsset_ShouldIncludeFullWidthShellStyles()
+    [Theory]
+    [InlineData("/assets/dashboard.css", "text/css")]
+    [InlineData("/assets/dashboard.js", "text/javascript")]
+    [InlineData("/assets/configuration.js", "text/javascript")]
+    [InlineData("/assets/logs.js", "text/javascript")]
+    [InlineData("/assets/ui.js", "text/javascript")]
+    [InlineData("/assets/fonts/dm-sans.woff2", "font/woff2")]
+    [InlineData("/assets/fonts/control-icons.woff2", "font/woff2")]
+    public async Task DashboardServesItsLocalAssets(string asset, string mediaType)
     {
         var workflowPath = CreateValidWorkflowPath();
         var dbPath = Path.Combine(Path.GetTempPath(), $"symphony-int-{Guid.NewGuid():N}.db");
-        var stderr = new StringWriter();
-        string? content = null;
-
+        using var stderr = new StringWriter();
         try
         {
-            var exitCode = await SymphonyHostApplication.RunCliAsync(
-                [workflowPath],
-                stderr,
+            var code = await SymphonyHostApplication.RunCliAsync([workflowPath], stderr,
                 configureBuilder: builder => ConfigureTestServer(builder, dbPath),
-                configureServices: services => RegisterFakeTracker(services),
-                runApplicationAsync: async (app, cancellationToken) =>
+                configureServices: RegisterFakeTracker, runApplicationAsync: async (app, ct) =>
                 {
-                    await app.StartAsync(cancellationToken);
+                    await app.StartAsync(ct);
                     using var client = app.GetTestClient();
-                    content = await client.GetStringAsync("/assets/dashboard.css", cancellationToken);
-                    await app.StopAsync(cancellationToken);
+                    using var response = await client.GetAsync(asset, ct);
+                    Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+                    Assert.Equal(mediaType, response.Content.Headers.ContentType?.MediaType);
+                    Assert.NotEmpty(await response.Content.ReadAsByteArrayAsync(ct));
+                    await app.StopAsync(ct);
                 });
-
-            Assert.True(exitCode == 0, stderr.ToString());
-            Assert.NotNull(content);
-            var cssContent = content!;
-            Assert.Contains(".dashboard-shell", cssContent, StringComparison.OrdinalIgnoreCase);
-            Assert.Matches(@"(?i)\.dashboard-shell\s*\{[^}]*width\s*:\s*100%", cssContent);
-        }
-        finally
-        {
-            Microsoft.Data.Sqlite.SqliteConnection.ClearAllPools();
-            TryDeleteFile(dbPath);
-            TryDeleteFile(workflowPath);
-        }
-    }
-
-    [Fact]
-    public async Task DashboardCssAsset_ShouldIncludeSidebarScrollStyles()
-    {
-        var workflowPath = CreateValidWorkflowPath();
-        var dbPath = Path.Combine(Path.GetTempPath(), $"symphony-int-{Guid.NewGuid():N}.db");
-        var stderr = new StringWriter();
-        string? content = null;
-
-        try
-        {
-            var exitCode = await SymphonyHostApplication.RunCliAsync(
-                [workflowPath],
-                stderr,
-                configureBuilder: builder => ConfigureTestServer(builder, dbPath),
-                configureServices: services => RegisterFakeTracker(services),
-                runApplicationAsync: async (app, cancellationToken) =>
-                {
-                    await app.StartAsync(cancellationToken);
-                    using var client = app.GetTestClient();
-                    content = await client.GetStringAsync("/assets/dashboard.css", cancellationToken);
-                    await app.StopAsync(cancellationToken);
-                });
-
-            Assert.True(exitCode == 0, stderr.ToString());
-            Assert.NotNull(content);
-            var cssContent = content!;
-            Assert.Contains(".dashboard-rail", cssContent, StringComparison.OrdinalIgnoreCase);
-            Assert.Matches(@"(?i)overflow-y\s*:\s*auto", cssContent);
-            Assert.Matches(@"(?i)max-height\s*:\s*calc\(100vh\s*-\s*3rem\)", cssContent);
-        }
-        finally
-        {
-            Microsoft.Data.Sqlite.SqliteConnection.ClearAllPools();
-            TryDeleteFile(dbPath);
-            TryDeleteFile(workflowPath);
-        }
-    }
-
-    [Fact]
-    public async Task DashboardJavaScriptAsset_ShouldClampRetryCountdownsToNow()
-    {
-        var workflowPath = CreateValidWorkflowPath();
-        var dbPath = Path.Combine(Path.GetTempPath(), $"symphony-int-{Guid.NewGuid():N}.db");
-        var stderr = new StringWriter();
-        string? content = null;
-
-        try
-        {
-            var exitCode = await SymphonyHostApplication.RunCliAsync(
-                [workflowPath],
-                stderr,
-                configureBuilder: builder => ConfigureTestServer(builder, dbPath),
-                configureServices: services => RegisterFakeTracker(services),
-                runApplicationAsync: async (app, cancellationToken) =>
-                {
-                    await app.StartAsync(cancellationToken);
-                    using var client = app.GetTestClient();
-                    content = await client.GetStringAsync("/assets/dashboard.js", cancellationToken);
-                    await app.StopAsync(cancellationToken);
-                });
-
-            Assert.True(exitCode == 0, stderr.ToString());
-            Assert.NotNull(content);
-
-            var javascriptContent = content!;
-            Assert.Matches(@"function\s+formatRetryCountdown\b", javascriptContent);
-            Assert.Matches(@"Math\.max\(\s*diffSeconds\s*,\s*0\s*\)", javascriptContent);
-            Assert.Matches(@"Next retry \$\{formatRetryCountdown\(\s*snapshot\.retrying\[0\]\.due_at\s*\)\}", javascriptContent);
-            Assert.Matches(@"Next retry \$\{formatRetryCountdown\(\s*retry\.due_at\s*\)\}", javascriptContent);
-            Assert.Matches(@"\$\{escapeHtml\(formatRetryCountdown\(\s*retry\.due_at\s*\)\)\}", javascriptContent);
-            Assert.DoesNotMatch(@"formatRelativeTime\(\s*snapshot\.retrying\[0\]\.due_at\s*\)", javascriptContent);
-            Assert.DoesNotMatch(@"formatRelativeTime\(\s*retry\.due_at\s*\)", javascriptContent);
-        }
-        finally
-        {
-            Microsoft.Data.Sqlite.SqliteConnection.ClearAllPools();
-            TryDeleteFile(dbPath);
-            TryDeleteFile(workflowPath);
-        }
-    }
-
-    [Fact]
-    public async Task DashboardJavaScriptAsset_ShouldRenderTrackedIssueStateLabelsFromCache()
-    {
-        var workflowPath = CreateValidWorkflowPath();
-        var dbPath = Path.Combine(Path.GetTempPath(), $"symphony-int-{Guid.NewGuid():N}.db");
-        var stderr = new StringWriter();
-        string? content = null;
-
-        try
-        {
-            var exitCode = await SymphonyHostApplication.RunCliAsync(
-                [workflowPath],
-                stderr,
-                configureBuilder: builder => ConfigureTestServer(builder, dbPath),
-                configureServices: services => RegisterFakeTracker(services),
-                runApplicationAsync: async (app, cancellationToken) =>
-                {
-                    await app.StartAsync(cancellationToken);
-                    using var client = app.GetTestClient();
-                    content = await client.GetStringAsync("/assets/dashboard.js", cancellationToken);
-                    await app.StopAsync(cancellationToken);
-                });
-
-            Assert.True(exitCode == 0, stderr.ToString());
-            Assert.NotNull(content);
-
-            var javascriptContent = content!;
-            Assert.Matches(@"const\s+trackedState\s*=\s*issue\.state\s*\|\|\s*""Unknown state"";", javascriptContent);
-            Assert.Matches(@"<div class=""shrink-0 self-center text-xs uppercase tracking-\[0\.22em\] text-slate-400"">\$\{escapeHtml\(trackedState\)\}</div>", javascriptContent);
-            Assert.DoesNotContain("text-slate-400\">Open</div>", javascriptContent, StringComparison.Ordinal);
-        }
-        finally
-        {
-            Microsoft.Data.Sqlite.SqliteConnection.ClearAllPools();
-            TryDeleteFile(dbPath);
-            TryDeleteFile(workflowPath);
-        }
-    }
-
-    [Fact]
-    public async Task DashboardJavaScriptAsset_ShouldIncludeWorkflowEditorActions()
-    {
-        var workflowPath = CreateValidWorkflowPath();
-        var dbPath = Path.Combine(Path.GetTempPath(), $"symphony-int-{Guid.NewGuid():N}.db");
-        var stderr = new StringWriter();
-        string? content = null;
-
-        try
-        {
-            var exitCode = await SymphonyHostApplication.RunCliAsync(
-                [workflowPath],
-                stderr,
-                configureBuilder: builder => ConfigureTestServer(builder, dbPath),
-                configureServices: services => RegisterFakeTracker(services),
-                runApplicationAsync: async (app, cancellationToken) =>
-                {
-                    await app.StartAsync(cancellationToken);
-                    using var client = app.GetTestClient();
-                    content = await client.GetStringAsync("/assets/dashboard.js", cancellationToken);
-                    await app.StopAsync(cancellationToken);
-                });
-
-            Assert.True(exitCode == 0, stderr.ToString());
-            Assert.NotNull(content);
-
-            var javascriptContent = content!;
-            Assert.Contains("/api/v1/workflow", javascriptContent, StringComparison.Ordinal);
-            Assert.Contains("data-action='save-workflow'", javascriptContent, StringComparison.Ordinal);
-            Assert.Contains("data-action='reload-workflow'", javascriptContent, StringComparison.Ordinal);
-            Assert.Contains("data-action='toggle-workflow-editor'", javascriptContent, StringComparison.Ordinal);
-            Assert.Contains("data-workflow-field=\"frontMatterText\"", javascriptContent, StringComparison.Ordinal);
-            Assert.Contains("data-workflow-field=\"promptTemplate\"", javascriptContent, StringComparison.Ordinal);
-            Assert.Matches(@"workflowEditorExpanded\s*:\s*false", javascriptContent);
-            Assert.Contains("function syncWorkflowEditorChrome()", javascriptContent, StringComparison.Ordinal);
-            Assert.Contains("function renderWorkflowEditorSection", javascriptContent, StringComparison.Ordinal);
-            Assert.Contains("data-workflow-status", javascriptContent, StringComparison.Ordinal);
-            Assert.Contains("Expand editor", javascriptContent, StringComparison.Ordinal);
-            Assert.Contains("Minimize editor", javascriptContent, StringComparison.Ordinal);
-        }
-        finally
-        {
-            Microsoft.Data.Sqlite.SqliteConnection.ClearAllPools();
-            TryDeleteFile(dbPath);
-            TryDeleteFile(workflowPath);
-        }
-    }
-
-    [Fact]
-    public async Task DashboardCssAsset_ShouldIncludeWorkflowEditorSummaryCardStyles()
-    {
-        var workflowPath = CreateValidWorkflowPath();
-        var dbPath = Path.Combine(Path.GetTempPath(), $"symphony-int-{Guid.NewGuid():N}.db");
-        var stderr = new StringWriter();
-        string? content = null;
-
-        try
-        {
-            var exitCode = await SymphonyHostApplication.RunCliAsync(
-                [workflowPath],
-                stderr,
-                configureBuilder: builder => ConfigureTestServer(builder, dbPath),
-                configureServices: services => RegisterFakeTracker(services),
-                runApplicationAsync: async (app, cancellationToken) =>
-                {
-                    await app.StartAsync(cancellationToken);
-                    using var client = app.GetTestClient();
-                    content = await client.GetStringAsync("/assets/dashboard.css", cancellationToken);
-                    await app.StopAsync(cancellationToken);
-                });
-
-            Assert.True(exitCode == 0, stderr.ToString());
-            Assert.NotNull(content);
-            var cssContent = content!;
-            Assert.Contains(".workflow-summary-card", cssContent, StringComparison.OrdinalIgnoreCase);
-            Assert.Matches(@"(?i)\.workflow-summary-card\s*\{[^}]*border", cssContent);
+            Assert.True(code == 0, stderr.ToString());
         }
         finally
         {
@@ -869,7 +646,10 @@ public sealed class ApiSmokeTests
             {
                 await app.StartAsync(ct);
                 using var client = app.GetTestClient();
+                Assert.Equal(HttpStatusCode.Forbidden, (await client.GetAsync(route, ct)).StatusCode);
+                client.DefaultRequestHeaders.Add("X-Symphony-Options-Proof", proof);
                 var get = await client.GetAsync(route, ct);
+                client.DefaultRequestHeaders.Remove("X-Symphony-Options-Proof");
                 Assert.Equal("scoped", get.Headers.GetValues("X-Symphony-Workflow-Access").Single());
                 var initial = (await get.Content.ReadFromJsonAsync<WorkflowEditorDocument>(ct))!;
                 var edit = initial with
@@ -877,6 +657,7 @@ public sealed class ApiSmokeTests
                     PromptTemplate = "Updated test instructions.",
                     FrontMatterText = initial.FrontMatterText.Replace("[symphony-approved]", "[symphony-approved, docs]")
                         .Replace("600000", "45000").Replace("agents: 5", "agents: 2").Replace("turns: 20", "turns: 3")
+                        .Replace("repo: project", "repo: project\n  milestone: pilot").Replace("codex:", "codex:\n  read_timeout_ms: 12000")
                 };
                 client.DefaultRequestHeaders.Add("Origin", origin);
                 Assert.Equal(HttpStatusCode.Forbidden, (await client.PutAsJsonAsync(route, edit, ct)).StatusCode);
@@ -902,6 +683,8 @@ public sealed class ApiSmokeTests
                 var current = await app.Services.GetRequiredService<IWorkflowDefinitionProvider>().GetCurrentAsync(ct);
                 Assert.Equal(["symphony-approved", "docs"], current.Runtime.Tracker.Labels);
                 Assert.Equal(45_000, current.Runtime.Polling.IntervalMs);
+                Assert.Equal("pilot", current.Runtime.Tracker.Milestone);
+                Assert.Equal(12_000, current.Runtime.Codex.ReadTimeoutMs);
                 Assert.Equal(2, current.Runtime.Agent.MaxConcurrentAgents);
                 Assert.Equal(3, current.Runtime.Agent.MaxTurns);
                 Assert.Equal(edit.PromptTemplate, current.PromptTemplate);
@@ -1359,10 +1142,24 @@ public sealed class ApiSmokeTests
     private static void ConfigureTestServer(WebApplicationBuilder builder, string dbPath)
     {
         builder.WebHost.UseTestServer();
+        builder.Services.AddSingleton<Microsoft.AspNetCore.Hosting.IStartupFilter, LoopbackTestConnection>();
         builder.Configuration.AddInMemoryCollection(new Dictionary<string, string?>
         {
             ["Persistence:ConnectionString"] = $"Data Source={dbPath};Cache=Shared;Mode=ReadWriteCreate"
         });
+    }
+
+    private sealed class LoopbackTestConnection : Microsoft.AspNetCore.Hosting.IStartupFilter
+    {
+        public Action<IApplicationBuilder> Configure(Action<IApplicationBuilder> next) => app =>
+        {
+            app.Use((context, nextMiddleware) =>
+            {
+                context.Connection.RemoteIpAddress = IPAddress.Loopback;
+                return nextMiddleware(context);
+            });
+            next(app);
+        };
     }
 
     private static void RegisterFakeTracker(IServiceCollection services)

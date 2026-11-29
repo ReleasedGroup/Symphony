@@ -11,9 +11,17 @@ public static partial class SecretRedactor
             return value;
         }
 
+        return AuthorizationHeaderRegex().Replace(RedactTokens(value, knownSecrets)!, "${prefix}***");
+    }
+
+    // Structured file editors already mask sensitive keys; scrub token-shaped content
+    // without rewriting their surrounding TOML/JSON syntax.
+    public static string? RedactTokens(string? value, params string?[] knownSecrets)
+    {
+        if (string.IsNullOrEmpty(value)) return value;
         var redacted = BearerTokenRegex().Replace(value, "Bearer ***");
         redacted = GitHubTokenRegex().Replace(redacted, "***");
-        redacted = AuthorizationHeaderRegex().Replace(redacted, "${prefix}***");
+        redacted = OpenAiTokenRegex().Replace(redacted, "***");
 
         foreach (var secret in knownSecrets)
         {
@@ -34,6 +42,9 @@ public static partial class SecretRedactor
     [GeneratedRegex(@"github_pat_[A-Za-z0-9_]+|gh[opusr]_[A-Za-z0-9]+", RegexOptions.IgnoreCase)]
     private static partial Regex GitHubTokenRegex();
 
-    [GeneratedRegex(@"(?<prefix>(?:authorization|x-auth-token)\s*[:=]\s*)(?<value>\S+)", RegexOptions.IgnoreCase)]
+    [GeneratedRegex(@"\bsk-(?:proj-|svcacct-|admin-)?[A-Za-z0-9_-]{16,}")]
+    private static partial Regex OpenAiTokenRegex();
+
+    [GeneratedRegex(@"(?<prefix>(?:authorization|x-auth-token)\s*[:=]\s*)(?:(?:Bearer|Basic)\s+)?\S+", RegexOptions.IgnoreCase)]
     private static partial Regex AuthorizationHeaderRegex();
 }
