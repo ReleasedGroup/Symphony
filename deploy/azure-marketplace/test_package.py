@@ -158,6 +158,32 @@ class MarketplacePackageTest(unittest.TestCase):
         self.assertIn(b'docker cp "$container:/opt/symphony/marketplace-host/."', entry)
         self.assertNotIn('markdownProfileExport', self.template['variables'])
 
+    def test_template_authenticates_host_programs_before_execution(self):
+        manifest = base64.b64decode(self.template['variables']['hostManifest'])
+        subprocess.run(['sha256sum', '--strict', '--check', '--quiet', '-'], input=manifest, cwd=package.ROOT, check=True)
+        self.assertEqual({line.split()[1].decode() for line in manifest.splitlines()}, set(package.HOST_COMPONENTS))
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            for name in ('apt-get', 'docker'):
+                stub = root / name
+                stub.write_text('#!/bin/sh\nexit 0\n' if name == 'apt-get' else
+                                '#!/bin/sh\ncase "$1" in\ncreate) echo fixture;;\n'
+                                'cp) cp "$FIXTURE_RELEASE"/* "$3";;\nesac\n')
+                stub.chmod(0o755)
+            release = root / 'release'
+            release.mkdir()
+            for name in package.HOST_COMPONENTS:
+                (release / name).write_bytes((package.ROOT / name).read_bytes())
+            marker = root / 'ran'
+            (release / 'bootstrap.sh').write_text('touch "$FIXTURE_MARKER"\n')
+            env = dict(os.environ, PATH=str(root) + ':' + os.environ['PATH'], FIXTURE_RELEASE=str(release),
+                       SYMPHONY_CONFIG_B64=base64.b64encode(json.dumps(self.config()).encode()).decode(),
+                       SYMPHONY_HOST_MANIFEST_B64=base64.b64encode(manifest).decode(), FIXTURE_MARKER=str(marker))
+            result = subprocess.run(['bash', package.ROOT / 'install-image.sh'], env=env, capture_output=True)
+            self.assertEqual(result.returncode, 3)
+            self.assertIn(b'matching release image digest', result.stderr)
+            self.assertFalse(marker.exists())
+
     def test_wizard_deploys_with_azure_recovery_public_key(self):
         wizard = self.ui['parameters']
         hosting = next(step for step in wizard['steps'] if step['name'] == 'hosting')

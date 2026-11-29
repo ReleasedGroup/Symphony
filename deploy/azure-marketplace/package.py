@@ -2,12 +2,16 @@
 """Generate the Marketplace solution template and its matching Azure portal UI."""
 import argparse
 import base64
+import hashlib
 import json
 import re
 from pathlib import Path
 import zipfile
 
 ROOT = Path(__file__).resolve().parent
+HOST_COMPONENTS = ("bootstrap.sh", "docs_draft_broker.py", "docs_intake.py", "docs_isolation.py",
+                   "docs_service.py", "github_publication.py", "markdown_drafts.py", "tool-catalog.json",
+                   "workspace_broker.py", "workspace_context.py")
 DEFAULT_INSTRUCTIONS = (ROOT.parent / 'package' / 'default-instructions.md').read_text(encoding='utf-8').strip()
 NETWORK = '2024-05-01'
 COMPUTE = '2024-11-01'
@@ -208,9 +212,10 @@ def resources():
     config['leaseSecret'] = (f"if({generate}, {generated_uri}, "
                              f"if({supplied_lease}, {config['leaseSecret']}, {p('leaseSecret')}))")
     kv = ', '.join(f"'{key}', {value}" for key,value in config.items())
-    prefix = base64.b64encode(b"#!/bin/bash\nexport SYMPHONY_CONFIG_B64='").decode()
+    prefix = base64.b64encode(b"#!/bin/bash\nexport SYMPHONY_HOST_MANIFEST_B64='").decode()
+    config_prefix = base64.b64encode(b"'\nexport SYMPHONY_CONFIG_B64='").decode()
     suffix = base64.b64encode(b"'\n").decode()
-    inline = expr(f"concat(base64ToString('{prefix}'), base64(string(createObject({kv}))), "
+    inline = expr(f"concat(base64ToString('{prefix}'), {v('hostManifest')}, base64ToString('{config_prefix}'), base64(string(createObject({kv}))), "
                   f"base64ToString('{suffix}'), base64ToString({v('bootstrap')}))")
     yield res(f'{vm_type}/runCommands', COMPUTE, f"concat({v('vm')}, '/configure')", dict(
         source=dict(script=inline), asyncExecution=False, timeoutInSeconds=1800,
@@ -249,6 +254,8 @@ def main_template(symphony_image=None):
     # Use the deterministic name to register the callback before install.
     variables['fqdn'] = expr(f"concat({p('dnsLabel')}, '.', {p('location')}, '.cloudapp.azure.com')")
     variables['bootstrap'] = base64.b64encode((ROOT/'install-image.sh').read_bytes()).decode()
+    manifest = ''.join(f"{hashlib.sha256((ROOT / name).read_bytes()).hexdigest()}  {name}\n" for name in HOST_COMPONENTS)
+    variables['hostManifest'] = base64.b64encode(manifest.encode()).decode()
     base = f"concat('https://', {v('fqdn')}"
     outputs = {}
     for name, path in [('portalUrl','/'),('apiBaseUrl','/api/v1'),('healthUrl','/api/v1/health'),

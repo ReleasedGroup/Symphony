@@ -17,4 +17,10 @@ cleanup() {
 trap cleanup EXIT
 container=$(docker create --network none --read-only --cap-drop ALL "$image")
 docker cp "$container:/opt/symphony/marketplace-host/." "$bundle/"
+cd "$bundle"
+if [[ -n $(find . ! -type f ! -type d -print -quit) ]] ||
+   ! printf '%s' "${SYMPHONY_HOST_MANIFEST_B64:?}" | base64 -d | sha256sum --strict --check --quiet -; then
+  echo 'The host programs differ from the Marketplace ZIP. Supply the matching release image digest.' >&2
+  exit 3
+fi
 /bin/bash "$bundle/bootstrap.sh"

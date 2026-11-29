@@ -12,7 +12,7 @@ SQLite and Git worktrees stay on local managed-disk-backed storage, not an Azure
 
 The single VM is the execution and recovery unit for one repository. Git worktrees, the SQLite database and offline builds need local disk and a Docker host. Caddy provides public TLS and OAuth2 Proxy enforces Entra operator access. File operations and repository checks start short-lived local workers. GitHub reads and reviewed writes use separate on-demand host services with different credentials. A VM outage pauses work on that repository until the instance and its disk recover.
 
-Azure Managed Run Command installs Docker, pulls the selected Symphony digest and copies the host installer and helpers from that image. The same release supplies the engine, MCP tools and host services. The Marketplace ZIP carries the resource template, wizard and small image installer. The VM uses the published release image directly. The Azure template provisions one compute host for all of these services.
+Azure Managed Run Command installs Docker, pulls the selected Symphony digest and copies the host installer and helpers from that image. It checks each host file against the SHA-256 manifest in the Marketplace ZIP before executing the installer. The same release supplies the engine, MCP tools and host services. The Azure template provisions one compute host for all of these services.
 
 ## Before installing
 
