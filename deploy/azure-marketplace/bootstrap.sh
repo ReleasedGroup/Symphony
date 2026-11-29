@@ -103,6 +103,9 @@ EOF
   return 1
 }
 gh=$(secret .githubSecret)
+install -d -m 0700 /run/symphony-markdown
+printf '%s' "$gh" > /run/symphony-markdown/github.new
+mv /run/symphony-markdown/github.new /run/symphony-markdown/github
 oidc=$(secret .oidcSecret)
 lease=$(secret .leaseSecret)
 (( ${#lease} >= 32 )) || { echo 'Lease signing secret must be at least 32 characters.' >&2; exit 5; }
@@ -365,6 +368,41 @@ ExecStop=-/usr/bin/docker stop -t 300 symphony-mp-engine
 [Install]
 WantedBy=multi-user.target
 UNIT
+stage='install optional Markdown draft profile'
+printf '%s' "${SYMPHONY_DRAFTS_B64:?}" | base64 -d > /etc/symphony-marketplace/markdown_drafts.py
+install -m 0644 /etc/symphony-marketplace/markdown_drafts.py /usr/local/lib/symphony-markdown-drafts.py
+cat > /etc/systemd/system/symphony-markdown.service <<'PROFILE'
+[Unit]
+Description=Prepare local issue formatting drafts
+Requisite=symphony-marketplace.service
+After=symphony-marketplace.service
+PartOf=symphony-markdown.timer symphony-marketplace.service
+[Service]
+Type=oneshot
+DynamicUser=yes
+StateDirectory=symphony-markdown
+StateDirectoryMode=0700
+UMask=0077
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+CapabilityBoundingSet=
+IPAddressDeny=169.254.169.254
+LoadCredential=config:/etc/symphony-marketplace/config.json
+LoadCredential=github:/run/symphony-markdown/github
+ExecStart=/usr/bin/python3 -I /usr/local/lib/symphony-markdown-drafts.py
+PROFILE
+cat > /etc/systemd/system/symphony-markdown.timer <<'PROFILE'
+[Unit]
+Description=Poll approved issues for local formatting drafts
+[Timer]
+OnActiveSec=5s
+OnUnitInactiveSec=5min
+[Install]
+WantedBy=timers.target
+PROFILE
 stage='register service'
 systemctl daemon-reload
 stage='start service'

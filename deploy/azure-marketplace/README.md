@@ -100,3 +100,11 @@ Deployment outputs:
 The wizard checks the DNS label in the selected subscription and region before review. A failed check requires a retry. This check does not reserve the label. Azure makes the final allocation when creating the public IP, including for direct ARM deployments.
 
 Copy the literal Tracking ID from Partner Center → Symphony → Plan overview → Community → Technical configuration. Set the non-secret repository Actions variable `MARKETPLACE_TRACKING_ID` to that exact value before release. The functional lease-slot deployment requires a separate empty attribution deployment. Local fixture packages are for tests only.
+
+### Optional Markdown formatting drafts
+
+On a fresh install the formatting timer is installed and disabled. A VM administrator can opt in once for the configured repository with `sudo systemctl enable --now symphony-markdown.timer`. Disable and revoke active processing with `sudo systemctl disable --now symphony-markdown.timer`. The service stops with the timer or Marketplace service. Restarting a disabled timer requires administrator action.
+
+Every five minutes the profile reads open GitHub issues bearing `symphony-approved` and every configured label. A fixed SQL expression normalizes CRLF and produces one final newline. It treats the entire body as plain text. Before storing the proposal, the controller reads the issue again and checks its revision, labels, state and a 30-second deadline. Drafts are historical proposals for human review. Revocation stops new proposals and does not erase previously reviewed revisions.
+
+On the VM, an administrator can inspect drafts using a read-only SQLite connection to `/var/lib/symphony-markdown/drafts.sqlite`. The `drafts` table contains repository, issue number, revision hash and proposed Markdown. Handle issue text as untrusted content when viewing or copying it. The profile makes only GitHub GET requests and uses the configured tracker credential. It does not edit issues, start Codex, or renew the general dispatcher lease.
