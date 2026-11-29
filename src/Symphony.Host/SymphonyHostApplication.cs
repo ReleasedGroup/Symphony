@@ -193,7 +193,17 @@ internal static class SymphonyHostApplication
         WebApplicationBuilder builder,
         CancellationToken cancellationToken)
     {
+        var proofHash = builder.Configuration["MarketplaceReporting:ProofHash"];
+        if (proofHash is not null)
+        {
+            if (!Regex.IsMatch(proofHash, "^[0-9a-f]{64}$"))
+                throw new InvalidOperationException("Invalid Marketplace reporting gateway configuration.");
+            builder.Services.AddSingleton(new MarketplaceWorkflowOptions("/var/lib/symphony/data/reporting-options.db"));
+        }
         var app = builder.Build();
+        if (proofHash is not null)
+            MarketplaceWorkflowOptions.Map(app, app.Services.GetRequiredService<MarketplaceWorkflowOptions>(),
+                builder.Configuration["MarketplaceReporting:Origin"] ?? throw new InvalidOperationException("Missing Marketplace origin."), proofHash, "/config/WORKFLOW.md");
 
         await ValidateWorkflowDispatchPreflightAsync(app.Services, cancellationToken);
         await app.Services.ApplySymphonyMigrationsAsync();
@@ -387,6 +397,8 @@ internal static class SymphonyHostApplication
         {
             try
             {
+                if (app.Services.GetService<MarketplaceWorkflowOptions>() is not null)
+                    return Results.StatusCode(403);
                 var payload = await workflowEditorService.SaveAsync(document, cancellationToken);
                 return Results.Ok(payload);
             }

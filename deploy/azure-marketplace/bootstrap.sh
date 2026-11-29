@@ -213,11 +213,17 @@ EOF
 chmod 0755 "$state/git-askpass"
 codex=$(secret .codexSecret)
 unset token
+options_proof=$(openssl rand -hex 32)
+printf 'SYMPHONY_OPTIONS_PROOF=%s\n' "$options_proof" > "$tmp/edge.env"
+options_hash=$(printf '%s' "$options_proof" | sha256sum | cut -d' ' -f1)
+unset options_proof
 cat > "$tmp/engine.env" <<EOF
 GITHUB_TOKEN=$gh
 OPENAI_API_KEY=$codex
 CODEX_HOME=$codex_home
 MARKETPLACE_LEASE_KEY=$lease
+MarketplaceReporting__ProofHash=$options_hash
+MarketplaceReporting__Origin=https://$fqdn
 ManagedLease__Enabled=true
 ManagedLease__InstanceId=$fqdn
 ManagedLease__GenerationId=$generation
@@ -273,6 +279,9 @@ $fqdn {
             path_regexp workflow (?i)^/api/v1/workflow(?:/|$)
             not method GET HEAD
         }
+        request_header -X-Symphony-Options-Proof
+        request_header /api/v1/reporting-options X-Symphony-Options-Proof {env.SYMPHONY_OPTIONS_PROOF}
+        header /api/v1/workflow X-Symphony-Workflow-Access read-only
         respond @workflowWrite 403
         @crossOrigin {
             not method GET HEAD OPTIONS
@@ -303,7 +312,7 @@ $fqdn {
 EOF
 chmod 0644 "$state/Caddyfile"
 docker run -d --name symphony-mp-edge --network symphony-edge --ip 172.29.111.2 \
-  -p 80:80 -p 443:443 --security-opt no-new-privileges \
+  --env-file "$tmp/edge.env" -p 80:80 -p 443:443 --security-opt no-new-privileges \
   -v "$state/Caddyfile":/etc/caddy/Caddyfile:ro -v symphony-marketplace-caddy:/data "$caddy" >/dev/null
 # Verify the local engine and auth boundary, independently of DNS/ACME timing.
 # A failed probe leaves ARM failed instead of claiming a usable portal.
