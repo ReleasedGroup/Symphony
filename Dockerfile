@@ -25,8 +25,8 @@ WORKDIR /app
 COPY --from=build /app/publish ./
 COPY --from=build /app/docs-worker /opt/symphony-docs-worker/
 COPY deploy/container/entrypoint.sh /entrypoint.sh
-COPY deploy/container/marketplace-storage.sh /opt/symphony/marketplace-storage.sh
-RUN chmod +x /entrypoint.sh /opt/symphony/marketplace-storage.sh
+COPY deploy/container/marketplace-storage.sh deploy/container/check-codex-worktree.sh /opt/symphony/
+RUN chmod +x /entrypoint.sh /opt/symphony/*.sh
 
 ENV ASPNETCORE_URLS=http://0.0.0.0:8080
 ENV DOTNET_EnableDiagnostics=0

@@ -25,6 +25,31 @@ class MarketplacePackageTest(unittest.TestCase):
     def test_dashboard_workflow_editor(self):
         subprocess.run(['node', str(package.ROOT / 'test-workflow-view.cjs')], check=True)
 
+    def test_workspace_probe_checks_the_sandbox_result_and_cleans_up(self):
+        probe = package.ROOT.parent / 'container' / 'check-codex-worktree.sh'
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            worktrees = root / 'worktrees'
+            worktrees.mkdir()
+            cli = root / 'codex'
+            cli.write_text("""#!/bin/sh
+set -eu
+[ "$1 $2 $3 $4" = 'sandbox --permissions-profile :workspace --' ]
+shift 4
+case "$PROBE_RESULT" in
+  write) exec "$@" ;;
+  denied) exit 1 ;;
+  no-write) exit 0 ;;
+esac
+""")
+            cli.chmod(0o700)
+            for result in ('write', 'denied', 'no-write'):
+                with self.subTest(result=result):
+                    env = {**os.environ, 'PATH': directory + os.pathsep + os.environ['PATH'], 'PROBE_RESULT': result}
+                    check = subprocess.run(['sh', probe, worktrees], env=env, capture_output=True)
+                    self.assertEqual(check.returncode == 0, result == 'write')
+                    self.assertEqual(list(worktrees.iterdir()), [])
+
     def test_scoped_workflow_and_reporting_edits_use_the_operator_gateway(self):
         script = self.bootstrap.read_text()
         self.assertIn('request_header -X-Symphony-Options-Proof', script)
@@ -414,6 +439,7 @@ cp -- "$2" "$SIMULATED_VAULT"
         preflight = s.split('if ! "${offline[@]}"', 1)[1].split('\nfi\n', 1)[0]
         self.assertIn('offline=(docker run --rm --network none --cap-drop ALL', s)
         self.assertIn('/opt/symphony/marketplace-storage.sh --prepare-instance', preflight)
+        self.assertIn('/opt/symphony/check-codex-worktree.sh /var/lib/symphony/workspaces/worktrees', preflight)
         for mount in ('data_mount', 'codex_state', 'codex_mount', 'policy_mount'):
             self.assertIn(f'--mount "${mount}"', preflight)
             self.assertIn(f'--mount "${mount}"', s.split('docker run -d --name symphony-mp-engine', 1)[1].split('docker create', 1)[0])

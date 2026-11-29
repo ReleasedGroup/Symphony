@@ -174,7 +174,8 @@ policy_mount="type=bind,source=$state/installed-WORKFLOW.md,target=/config/insta
 if ! "${offline[@]}" --entrypoint /bin/sh -e "CODEX_HOME=$codex_home" \
   --mount "$data_mount" --mount "$codex_state" --mount "$codex_mount" --mount "$policy_mount" "$symphony" \
   -ec '/opt/symphony/marketplace-storage.sh --prepare-instance &&
-       test -r "$CODEX_HOME/config.toml" && codex --version && codex app-server --help && codex features list' >/dev/null; then
+       test -r "$CODEX_HOME/config.toml" && codex --version && codex app-server --help && codex features list &&
+       /opt/symphony/check-codex-worktree.sh /var/lib/symphony/workspaces/worktrees' >/dev/null; then
   echo 'Symphony storage or Codex CLI preflight failed. Check the image version and volume permissions.' >&2
   exit 9
 fi
