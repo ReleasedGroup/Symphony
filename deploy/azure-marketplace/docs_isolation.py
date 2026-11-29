@@ -70,9 +70,25 @@ class ModelRelay(http.server.BaseHTTPRequestHandler):
             self.send_header("Content-Type", response.getheader("Content-Type", "text/event-stream"))
             self.end_headers()
             total = 0
-            while data := response.read1(16384):
+            while data := response.readline(131073):
                 total += len(data)
-                if total > 4 * 1024 * 1024:
+                if total > 4 * 1024 * 1024 or len(data) > 131072:
+                    return
+                if data.startswith(b"data:"):
+                    raw = data[5:].strip()
+                    if raw != b"[DONE]":
+                        event = json.loads(raw)
+                        kind = event.get("type", "")
+                        if not kind.startswith(("response.created", "response.in_progress",
+                                "response.completed", "response.failed", "response.output_item.",
+                                "response.output_text.", "response.content_part.", "response.reasoning")):
+                            return
+                        items = event.get("response", {}).get("output", [])
+                        if "item" in event:
+                            items = [*items, event["item"]]
+                        if any(item.get("type") not in {"reasoning", "message"} for item in items):
+                            return
+                elif data.strip() and not data.startswith((b"event:", b":")):
                     return
                 self.wfile.write(data)
                 self.wfile.flush()
