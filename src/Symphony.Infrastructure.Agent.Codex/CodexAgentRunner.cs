@@ -247,6 +247,7 @@ public sealed partial class CodexAgentRunner(
             process.Id,
             request.TrackerQuery?.ApiKey);
         TerminationOutcome termination = TerminationOutcome.NotNeeded;
+        var waitingForChecks = false;
 
         try
         {
@@ -380,7 +381,7 @@ public sealed partial class CodexAgentRunner(
                         Message: $"Codex turn {turnNumber} started."),
                     cancellationToken);
 
-                await StreamTurnAsync(
+                waitingForChecks = await StreamTurnAsync(
                     protocolReader,
                     process.StandardInput,
                     request,
@@ -389,6 +390,15 @@ public sealed partial class CodexAgentRunner(
                     turnNumber,
                     onUpdate,
                     cancellationToken);
+
+                if (waitingForChecks)
+                {
+                    await ReportUpdateAsync(onUpdate, new AgentRunUpdate("waiting_for_pull_request_checks",
+                        DateTimeOffset.UtcNow, ThreadId: threadId, TurnId: turnId,
+                        Message: "GitHub merge is waiting for checks. The worker will resume on the polling interval."),
+                        cancellationToken);
+                    break;
+                }
 
                 if (turnNumber >= request.MaxTurns)
                 {
@@ -485,10 +495,11 @@ public sealed partial class CodexAgentRunner(
             Stdout: stdoutBuffer.ToText(),
             Stderr: AppendTerminationDetails(stderrBuffer.ToText(), termination),
             Duration: startedAt.Elapsed,
-            ErrorCode: success ? null : "process_failed");
+            ErrorCode: success ? null : "process_failed",
+            WaitingForPullRequestChecks: success && waitingForChecks);
     }
 
-    private async Task StreamTurnAsync(
+    private async Task<bool> StreamTurnAsync(
         ProtocolReader protocolReader,
         StreamWriter stdin,
         AgentRunRequest request,
@@ -500,6 +511,7 @@ public sealed partial class CodexAgentRunner(
     {
         using var turnCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         turnCts.CancelAfter(request.TimeoutMs);
+        var waitingForChecks = false;
 
         while (true)
         {
@@ -550,9 +562,24 @@ public sealed partial class CodexAgentRunner(
                     onUpdate,
                     cancellationToken);
 
-                if (IsTurnCompletedEvent(GetEventName(protocolLine.Document.RootElement)))
+                var message = protocolLine.Document.RootElement;
+                var eventName = GetEventName(message);
+                if (request.YieldForMarketplaceMerge && eventName == "item/completed" &&
+                    GetOptionalString(message, "params", "item", "type") == "mcpToolCall" &&
+                    GetOptionalString(message, "params", "item", "server") == "symphony_workspace" &&
+                    GetOptionalString(message, "params", "item", "tool") is "github_propose" or "github_resume_work" &&
+                    GetOptionalString(message, "params", "item", "status") == "completed")
                 {
-                    return;
+                    var state = GetOptionalString(message, "params", "item", "result", "structuredContent", "symphonyMergeState");
+                    if (state is "waiting_for_checks" or "applied" or "stale")
+                    {
+                        waitingForChecks = state == "waiting_for_checks";
+                    }
+                }
+
+                if (IsTurnCompletedEvent(eventName))
+                {
+                    return waitingForChecks;
                 }
             }
         }

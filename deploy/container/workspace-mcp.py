@@ -11,7 +11,7 @@ SOCKET = "/run/symphony-workspace/broker.sock"
 MAX_FRAME = 2 * 1024 * 1024
 STRING = {"type": "string"}
 REVISION = {"type": ["string", "null"]}
-PUBLICATION_TOOLS = {"github_publication_actions", "github_propose", "github_execute_approved", "github_publication_status"}
+PUBLICATION_TOOLS = {"github_publication_actions", "github_propose", "github_execute_approved", "github_publication_status", "github_resume_work"}
 
 
 def tool(name, description, properties, required):
@@ -33,16 +33,17 @@ TOOLS = [
     tool("read_tool_config", "Read this issue's persistent Codex config.toml and its revision.", {}, []),
     tool("save_tool_config", "Save issue config.toml. Set web_search and add approved MCP servers and enabled_tools. Changes load on the next Codex session.",
          {"text": STRING, "expectedRevision": STRING}, ["text", "expectedRevision"]),
-    tool("github_issue", "Read an issue and a page of comments from the installed repository. Continue using nextPage.",
+    tool("github_issue", "Read the issue, its linked pull requests with head check state, and a page of comments. Continue using nextPage.",
          {"number": {"type": "integer", "minimum": 1}, "page": {"type": "integer", "minimum": 1}}, ["number"]),
     tool("github_base_branch", "Read the configured base branch, its current SHA and the immutable repository ID.", {}, []),
     tool("github_publication_actions", "List supported GitHub actions and their required fields. File changes use path and complete UTF-8 text.", {}, []),
+    tool("github_resume_work", "Recover this issue's previously published PR numbers and retry its explicitly submitted merge at the same head and base. Use at the start of an attempt or when waiting for checks.", {}, []),
     tool("github_propose", "Execute a GitHub action on the configured VM and return its receipt. External publication returns a pending proposal. Reuse the requestKey on retry.",
          {"requestKey": STRING, "operation": STRING, "details": {"type": "object"}}, ["requestKey", "operation", "details"]),
     tool("github_execute_approved", "Request execution of an independently approved action with its complete digest.",
          {"id": STRING, "digest": STRING}, ["id", "digest"]),
     tool("github_publication_status", "Read a submission's review state and its GitHub receipt.", {"id": STRING}, ["id"]),
-    tool("github_pull_request", "Read a pull request and a page of reviews and comments from the installed repository. Continue using nextPage.",
+    tool("github_pull_request", "Read the current head, GitHub check and merge state, review threads and a page of reviews and comments. Continue using nextPage.",
          {"number": {"type": "integer", "minimum": 1}, "page": {"type": "integer", "minimum": 1}}, ["number"]),
     tool("read_web", "Fetch a public HTTPS page or small image from an approved web host.", {"url": STRING}, ["url"]),
     tool("run_check", "Run a repository check offline on a disposable copy of the assigned worktree.",
@@ -116,6 +117,15 @@ def serve(worktree):
                 if "revision" in item:
                     content.append({"type": "text", "text": json.dumps({"revision": item["revision"]})})
             response["result"] = {"isError": failed, "content": content}
+            if not failed and params["name"] in {"github_propose", "github_resume_work"}:
+                outcome = reply["result"]
+                if params["name"] == "github_resume_work":
+                    outcome = outcome.get("merge") or {}
+                elif params.get("arguments", {}).get("operation") != "merge_pull_request":
+                    outcome = {}
+                state = outcome.get("state")
+                if state in {"waiting_for_checks", "applied", "stale"}:
+                    response["result"]["structuredContent"] = {"symphonyMergeState": state}
         else:
             response["error"] = {"code": -32601, "message": "Unsupported workspace MCP method."}
         print(json.dumps(response), flush=True)

@@ -78,7 +78,7 @@ Marketplace install records from v0.1.23 use managed dispatch. Restarting that r
 
 1. Review the open issues carrying every execution label. Stop renewals from any controller and retire any other dispatcher for this execution scope. A standalone instance can claim eligible work as soon as you resume it.
 2. Call `POST /api/v1/management/drain?timeout_ms=30000` through the operator gateway. Wait for HTTP 200 and `quiescent=true`. Back up the disk using your normal recovery procedure.
-3. Place `migrate-standalone.sh`, `bootstrap.sh` and `github_publication.py` from the same release checkout in a root-owned directory on the VM. Set `SYMPHONY_RELEASE_IMAGE` to its full image reference from `symphony-container-image.txt`. Preload private preview images using an identity with pull access to that registry. Run the following from the reviewed directory.
+3. Place `migrate-standalone.sh`, `bootstrap.sh`, `github_publication.py` and `workspace_context.py` from the same release checkout in a root-owned directory on the VM. Set `SYMPHONY_RELEASE_IMAGE` to its full image reference from `symphony-container-image.txt`. Preload private preview images using an identity with pull access to that registry. Run the following from the reviewed directory.
 
 ```sh
 sudo systemctl stop symphony-marketplace.service
@@ -88,7 +88,7 @@ sudo systemctl start symphony-marketplace.service
 
 4. Check that the service is active and the management status still reports `paused=true` and `dispatchDeniedReason=null`. Call `POST /api/v1/management/resume` to start polling immediately. The journal, management status and dashboard’s **Instance** view show the selected dispatch mode. VM publication uses the setup PAT unless a writer override is configured. Startup updates the previous bundled Codex publication instructions. Operator-written instructions retain their wording.
 
-To return to managed dispatch, drain and stop the service, run `sudo bash ./migrate-standalone.sh rollback`, then start the service. The saved record, publisher and launcher live in the root-only `/etc/symphony-marketplace/dispatch-before-standalone` directory. The helper verifies that the engine has stopped and resets systemd’s start counter after each successful change. It can restore a stopped instance that hit its start limit. A managed restart requires a fresh valid renewal before resuming. Keep the original signing secret available for rollback.
+To return to managed dispatch, drain and stop the service, run `sudo bash ./migrate-standalone.sh rollback`, then start the service. The saved record, publisher, GitHub context helper and launcher live in the root-only `/etc/symphony-marketplace/dispatch-before-standalone` directory. The helper verifies that the engine has stopped and resets systemd’s start counter after each successful change. It can restore a stopped instance that hit its start limit. A managed restart requires a fresh valid renewal before resuming. Keep the original signing secret available for rollback.
 
 ## Entra application and operator group
 
@@ -122,6 +122,10 @@ The `run_check` tool supports .NET build and test, Node's test runner, npm test 
 Codex reads the base SHA using `github_base_branch` and uses `github_publication_actions` to discover action fields. It can create an issue and edit, comment on or close its assigned issue. It can also create an issue branch, publish a ready PR with UTF-8 file changes, update the PR's files or description, comment and merge. PR changes apply to the assigned issue's Symphony branches in the installed repository. A merge checks the reviewed head SHA, the configured base and GitHub's mergeability. Branch rules still apply. Each proposal expires in two hours.
 
 With **From this VM**, Codex submits the exact action through `github_propose` with a request key and receives the GitHub receipt in that call. The host pins the repository’s immutable identity, checks the assigned issue, verifies any expected revisions and performs the action with the setup PAT. Codex can retry a read or an unmet precondition using the same request key. Concurrent submissions with that key share one claim. A completed submission returns the saved receipt. If a write loses its response, the journal records the uncertain outcome and prevents a duplicate write.
+
+At the start of each issue attempt, `github_resume_work` returns the PR numbers published by earlier attempts. A second publication for the same issue is blocked while its PR is open or its first publication is in progress. `github_issue` also lists PRs linked through GitHub closing references. `github_pull_request` reports the observed head, aggregate CI result, merge state, review decision and unresolved thread counts. A missing check result means verification is unavailable.
+
+When the worker explicitly requests a merge before GitHub is ready, the publisher records `waiting_for_checks`. Symphony lets the current turn finish, releases the worker slot and checks again on the configured polling interval. On continuation, `github_resume_work` retries the submitted request while it is valid. It rechecks the assigned issue, repository identity, head, base, head check result, review decision and GitHub merge state before writing. Changed revisions need a fresh worker decision. A completed merge has a durable receipt, and an uncertain write is excluded from automatic retries.
 
 **External publication** is available for installations that keep their writer in an operator environment. An installation record created before this setting retains its existing publication policy until migrated. For this mode:
 

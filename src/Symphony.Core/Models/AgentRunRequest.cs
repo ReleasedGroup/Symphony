@@ -14,4 +14,5 @@ public sealed record AgentRunRequest(
     string TurnSandboxPolicy,
     int ReadTimeoutMs,
     TrackerQuery? TrackerQuery = null,
-    bool AllowGitHubGraphQlTool = true);
+    bool AllowGitHubGraphQlTool = true,
+    bool YieldForMarketplaceMerge = false);

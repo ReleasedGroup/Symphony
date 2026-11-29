@@ -235,4 +235,10 @@ if __name__ == "__main__":
     project_paths = (WORKTREES / key, WORKTREES.parent / "repo")
     projects = ", ".join(json.dumps(str(path)) + ' = {trust_level = "untrusted"}' for path in project_paths)
     args.extend(["-c", "projects={" + projects + "}"])
+    if re.fullmatch(r"[1-9][0-9]{0,9}", key):
+        recovery = ("Start each issue attempt with github_resume_work. Read previously published PRs with "
+                    "github_pull_request and continue the existing PR. When a merge is waiting for checks, "
+                    "call github_resume_work on continuation to recheck the submitted head and base.")
+        instructions = settings.get("developer_instructions", "") + "\n" + recovery
+        args.extend(["-c", "developer_instructions=" + json.dumps(instructions)])
     os.execvp("codex", ["codex", *args, "app-server"])

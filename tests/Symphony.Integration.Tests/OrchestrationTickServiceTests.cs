@@ -267,9 +267,11 @@ public sealed partial class OrchestrationTickServiceTests
     [InlineData(true, true, false, "Backlog")]
     // A failed eligibility refresh releases the claim even when the previous snapshot matched.
     [InlineData(true, true, false, "Open", true)]
+    [InlineData(true, true, true, "Open", false, true)]
     [Trait("Spec", "17.4")]
     public async Task Coordinator_ShouldOnlyScheduleSuccessfulContinuationWhileFiltersMatch(
-        bool configureLabels, bool matchesFilters, bool expectRetry, string refreshedState = "Open", bool refreshFails = false)
+        bool configureLabels, bool matchesFilters, bool expectRetry, string refreshedState = "Open", bool refreshFails = false,
+        bool waitingForChecks = false)
     {
         var root = Directory.CreateTempSubdirectory("symphony-continuation-").FullName;
         try
@@ -290,7 +292,7 @@ public sealed partial class OrchestrationTickServiceTests
             builder.Services.AddSingleton<IWorkspaceManager>(new PreparedWorkspaceManager(root));
             builder.Services.AddSingleton<IWorkspaceHookRunner, NoOpHookRunner>();
             builder.Services.AddSingleton<IWorkflowPromptRenderer, WorkflowPromptRenderer>();
-            builder.Services.AddSingleton<IAgentRunner, SuccessfulAgentRunner>();
+            builder.Services.AddSingleton<IAgentRunner>(new SuccessfulAgentRunner(waitingForChecks));
             builder.Services.AddSingleton<IssueExecutionCoordinator>();
             using var host = builder.Build();
             await using var scope = host.Services.CreateAsyncScope();
@@ -310,6 +312,7 @@ public sealed partial class OrchestrationTickServiceTests
             // Await the complete lifecycle, including claim release, without polling the fire-and-forget entry point.
             var execute = typeof(IssueExecutionCoordinator).GetMethod("ExecuteRunAsync", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!;
             using var cancellationSource = new CancellationTokenSource();
+            var started = DateTimeOffset.UtcNow;
             await (Task)execute.Invoke(coordinator, [request, cancellationSource])!;
             db.ChangeTracker.Clear();
 
@@ -317,7 +320,10 @@ public sealed partial class OrchestrationTickServiceTests
             Assert.Null((await db.RunAttempts.SingleAsync()).Error);
             if (expectRetry)
             {
-                Assert.Equal(RetryDelayTypes.Continuation, (await db.RetryQueue.SingleAsync()).DelayType);
+                var retry = await db.RetryQueue.SingleAsync();
+                Assert.Equal(RetryDelayTypes.Continuation, retry.DelayType);
+                var delay = waitingForChecks ? workflow.Runtime.Polling.IntervalMs : 1_000;
+                Assert.InRange(retry.DueAtUtc, started.AddMilliseconds(delay), DateTimeOffset.UtcNow.AddMilliseconds(delay));
             }
             Assert.Equal(RunStatusNames.Succeeded, (await db.RunAttempts.SingleAsync()).Status);
             var run = await db.Runs.SingleAsync();
@@ -348,10 +354,10 @@ public sealed partial class OrchestrationTickServiceTests
         public Task RunHookAsync(WorkspaceHookRequest request, CancellationToken cancellationToken = default) => Task.CompletedTask;
     }
 
-    private sealed class SuccessfulAgentRunner : IAgentRunner
+    private sealed class SuccessfulAgentRunner(bool waitingForChecks) : IAgentRunner
     {
         public Task<AgentRunResult> RunIssueAsync(AgentRunRequest request, Func<AgentRunUpdate, CancellationToken, Task>? onUpdate = null, CancellationToken cancellationToken = default)
-            => Task.FromResult(new AgentRunResult(true, 0, "", "", TimeSpan.Zero));
+            => Task.FromResult(new AgentRunResult(true, 0, "", "", TimeSpan.Zero, WaitingForPullRequestChecks: waitingForChecks));
     }
 
     [Fact]

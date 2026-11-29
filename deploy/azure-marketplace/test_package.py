@@ -484,6 +484,8 @@ cp -- "$2" "$SIMULATED_VAULT"
             launcher.write_text(source)
             publisher = path / 'github_publication.py'
             publisher.write_bytes((package.ROOT / 'github_publication.py').read_bytes())
+            context = path / 'workspace_context.py'
+            context.write_bytes((package.ROOT / 'workspace_context.py').read_bytes())
             config = path / 'config.json'
             original = {**self.config(), 'dispatchMode': 'managed'}
             original_bytes = json.dumps(original).encode()
@@ -506,6 +508,11 @@ cp -- "$2" "$SIMULATED_VAULT"
                 self.assertEqual(config.stat().st_mode & 0o777, 0o600)
             standalone = config.read_bytes()
             installed_publisher = publisher.read_bytes()
+            installed_context = context.read_bytes()
+            context.write_bytes(installed_context + b'# local edit\n')
+            self.assertNotEqual(run('rollback').returncode, 0)
+            self.assertEqual(config.read_bytes(), standalone)
+            context.write_bytes(installed_context)
             publisher.write_bytes(installed_publisher + b'# local edit\n')
             self.assertNotEqual(run('rollback').returncode, 0)
             self.assertEqual(config.read_bytes(), standalone)
@@ -520,6 +527,7 @@ cp -- "$2" "$SIMULATED_VAULT"
                 self.assertEqual(run('rollback').returncode, 0)
                 self.assertEqual(config.read_bytes(), original_bytes)
                 self.assertEqual(launcher.read_text(), source)
+                self.assertEqual(context.read_bytes(), installed_context)
             # A stopped service interrupted between the two replacements can retry.
             self.assertEqual(run('apply').returncode, 0)
             self.assertEqual(config.read_bytes(), standalone)

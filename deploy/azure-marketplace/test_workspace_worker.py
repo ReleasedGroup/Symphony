@@ -151,17 +151,24 @@ class WorkspaceWorkerTests(unittest.TestCase):
 
     def test_github_only_reads_the_configured_repository_and_public_web_gets_no_credentials(self):
         calls = []
-        def github(url, hosts, headers):
+        def github(url, hosts, headers, payload=None):
             calls.append((url, hosts, headers))
+            if payload is not None:
+                self.assertEqual(url, 'https://api.github.com/graphql')
+                data = {'data': {'repository': {'id':'R_local', 'issue': {'closedByPullRequestsReferences':
+                        {'nodes': [], 'pageInfo': {'hasNextPage': False}}}}}}
+                return url, 'application/json', json.dumps(data).encode()
             data = [] if "comments?" in url else {"number":106,"title":"Marketplace","labels":[]}
             return url, "application/json", json.dumps(data).encode()
         with patch.object(context, "fetch", side_effect=github):
             result = context.github_context("github_issue", 106, {"githubOwner":"ReleasedGroup","githubRepo":"Symphony"}, "fixture")
             self.assertEqual(result["title"], "Marketplace")
             self.assertIsNone(result["nextPage"])
+            self.assertEqual(result["linkedPullRequests"], [])
             context.github_context("github_issue", 106, {"githubOwner":"ReleasedGroup","githubRepo":"Symphony"}, "fixture", page=2)
-            self.assertTrue(calls[-1][0].endswith("page=2"))
-            self.assertTrue(all(url.startswith("https://api.github.com/repos/ReleasedGroup/Symphony/issues/106") and
+            self.assertTrue(calls[-2][0].endswith("page=2"))
+            self.assertTrue(all((url.startswith("https://api.github.com/repos/ReleasedGroup/Symphony/issues/106") or
+                                 url == "https://api.github.com/graphql") and
                                 hosts == {"api.github.com"} and headers["Authorization"] == "Bearer fixture" for url,hosts,headers in calls))
         with patch.object(context, "fetch", return_value=("https://docs.github.com/", "text/html", b"<p>public</p><script>ignored</script>")) as fetch:
             result = context.read_web("https://docs.github.com/", {"docs.github.com"})
@@ -173,6 +180,42 @@ class WorkspaceWorkerTests(unittest.TestCase):
         with patch.object(context.socket, "getaddrinfo", return_value=[(2,1,6,"",("127.0.0.1",443))]):
             with self.assertRaises(ValueError):
                 context.fetch("https://docs.github.com/", {"docs.github.com"})
+
+    def test_linked_prs_and_current_head_checks_survive_worker_restarts(self):
+        head = 'a' * 40
+        pr = {'number': 24, 'url': 'https://github.com/example/repo/pull/24', 'state': 'OPEN', 'isDraft': False,
+              'baseRefName': 'main', 'headRefName': 'topic', 'headRefOid': head, 'mergeStateStatus': 'CLEAN',
+              'reviewDecision': None, 'repository': {'id': 'R_local'},
+              'commits': {'nodes': [{'commit': {'oid': head, 'statusCheckRollup': {'state': 'SUCCESS'}}}]},
+              'reviewThreads': {'nodes': [{'isResolved': False, 'isOutdated': True}], 'pageInfo': {'hasNextPage': False}}}
+        config = {'githubOwner': 'example', 'githubRepo': 'repo'}
+        def fetch(url, hosts, headers, payload=None):
+            if payload:
+                request = json.loads(payload)
+                self.assertEqual(request['variables'], {'owner': 'example', 'repo': 'repo', 'number': 24})
+                self.assertEqual(url, 'https://api.github.com/graphql')
+                self.assertIn(request['query'], (context.ISSUE_PROGRESS, context.PULL_PROGRESS))
+                links = {'nodes': [pr, {**pr, 'repository': {'id': 'R_other'}, 'number': 42}], 'pageInfo': {'hasNextPage': False}}
+                data = {'data': {'repository': {'id': 'R_local', 'pullRequest': pr, 'issue': {'closedByPullRequestsReferences': links}}}}
+            elif '?' in url:
+                data = []
+            else:
+                data = {'number': 24, 'labels': [], 'head': {'sha': head}, 'base': {'sha': 'b'*40}, 'merged': False}
+            return url, 'application/json', json.dumps(data).encode()
+
+        with patch.object(context, 'fetch', side_effect=fetch):
+            linked = context.github_context('github_issue', 24, config, 'fixture')['linkedPullRequests']
+            self.assertEqual([item['number'] for item in linked], [24])
+            current = context.github_context('github_pull_request', 24, config, 'fixture')
+            self.assertEqual(current['progress']['checksState'], 'SUCCESS')
+            self.assertEqual(current['reviewThreads']['unresolvedOnCurrentDiff'], 0)
+            self.assertEqual(current['reviewThreads']['unresolved'], 1)
+            pr['commits']['nodes'][0]['commit']['oid'] = 'c'*40
+            self.assertIsNone(context.github_context('github_pull_request', 24, config, 'fixture')['progress']['checksState'])
+            pr['headRefOid'] = 'c'*40
+            changed = context.github_context('github_pull_request', 24, config, 'fixture')
+            self.assertTrue(changed['progressUnavailable'])
+            self.assertNotIn('progress', changed)
 
 
 if __name__ == "__main__":

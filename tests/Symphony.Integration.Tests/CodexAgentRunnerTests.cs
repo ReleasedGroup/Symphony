@@ -466,6 +466,49 @@ public sealed class CodexAgentRunnerTests
         Assert.True(tracker.RefreshCount > 0);
     }
 
+    [Theory]
+    [InlineData(true, "symphony_workspace", "waiting_for_checks", 1)]
+    [InlineData(true, "symphony_workspace", "applied", 2)]
+    [InlineData(true, "other_server", "waiting_for_checks", 2)]
+    [InlineData(false, "symphony_workspace", "waiting_for_checks", 2)]
+    [Trait("Spec", "17.4")]
+    public async Task MarketplaceRun_ShouldReleaseTheWorkerOnlyForItsDeferredMerge(
+        bool marketplace, string server, string mergeState, int turns)
+    {
+        var workspace = Directory.CreateTempSubdirectory("symphony-merge-").FullName;
+        var python = OperatingSystem.IsWindows() ? "python" : "python3";
+        using var harness = new AppServerHarness(workspace, $"{python} -u merge-app-server.py {server} {mergeState}");
+        await File.WriteAllTextAsync(Path.Combine(workspace, "merge-app-server.py"), """
+            import json, sys
+            def send(value): print(json.dumps(value), flush=True)
+            for line in sys.stdin:
+                msg = json.loads(line)
+                method = msg['method']
+                if 'id' not in msg: continue
+                result = {'thread': {'id':'thread-1'}} if method=='thread/start' else (
+                         {'turn': {'id':'turn-1'}} if method=='turn/start' else {})
+                send({'id':msg['id'], 'result':result})
+                if method=='shutdown': break
+                if method=='turn/start':
+                    send({'method':'item/completed', 'params':{'item':{'type':'mcpToolCall', 'status':'completed',
+                         'server':sys.argv[1], 'tool':'github_resume_work',
+                         'result':{'structuredContent':{'symphonyMergeState':sys.argv[2]}}}}})
+                    send({'method':'turn/completed','params':{'message':'done'}})
+            """);
+        var request = CreateRequest("merge", "#19", workspace, harness.Command, 30_000, maxTurns: 2) with
+        { YieldForMarketplaceMerge = marketplace };
+        var updates = new List<AgentRunUpdate>();
+        var result = await CreateRunner(new SequencedTrackerClient(["Open"])).RunIssueAsync(request, (update, _) =>
+        {
+            updates.Add(update);
+            return Task.CompletedTask;
+        });
+        Assert.True(result.Success, result.Stderr);
+        Assert.Equal(turns == 1, result.WaitingForPullRequestChecks);
+        Assert.Equal(turns, updates.Count(update => update.EventType == "session_started"));
+        Assert.Equal(turns == 1, updates.Any(update => update.EventType == "waiting_for_pull_request_checks"));
+    }
+
     [Fact]
     public async Task RunIssueAsync_ShouldClassifySupportedToolFailuresAsToolCallFailed()
     {

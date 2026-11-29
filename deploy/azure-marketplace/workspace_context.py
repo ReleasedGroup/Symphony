@@ -15,6 +15,22 @@ from urllib.parse import quote, urljoin, urlsplit, urlunsplit
 MAX_BODY = 512 * 1024
 SOCKET = "/run/symphony-workspace/context.sock"
 
+PR_FIELDS = """fragment Progress on PullRequest {
+  number url state isDraft baseRefName headRefName headRefOid mergeStateStatus reviewDecision repository { id }
+  commits(last: 1) { nodes { commit { oid statusCheckRollup { state } } } }
+}"""
+ISSUE_PROGRESS = """query($owner: String!, $repo: String!, $number: Int!) {
+  repository(owner: $owner, name: $repo) { id issue(number: $number) {
+    closedByPullRequestsReferences(first: 100) { nodes { ...Progress } pageInfo { hasNextPage } }
+  } }
+}""" + PR_FIELDS
+PULL_PROGRESS = """query($owner: String!, $repo: String!, $number: Int!) {
+  repository(owner: $owner, name: $repo) { pullRequest(number: $number) {
+    ...Progress
+    reviewThreads(first: 100) { nodes { isResolved isOutdated } pageInfo { hasNextPage } }
+  } }
+}""" + PR_FIELDS
+
 
 class PublicHTTPS(http.client.HTTPSConnection):
     def connect(self):
@@ -55,7 +71,7 @@ class PageText(HTMLParser):
             self.fragments.append(data.strip())
 
 
-def fetch(url, hosts, headers=None):
+def fetch(url, hosts, headers=None, payload=None):
     for _ in range(4):
         parsed = urlsplit(url)
         if (len(url) > 4096 or parsed.scheme != "https" or parsed.hostname not in hosts or
@@ -65,7 +81,8 @@ def fetch(url, hosts, headers=None):
         conn = PublicHTTPS(parsed.hostname, timeout=8, context=ssl.create_default_context())
         try:
             target = urlunsplit(("", "", parsed.path or "/", parsed.query, ""))
-            conn.request("GET", target, headers={"User-Agent": "Symphony-Marketplace", **(headers or {})})
+            conn.request("POST" if payload is not None else "GET", target, body=payload,
+                         headers={"User-Agent": "Symphony-Marketplace", **(headers or {})})
             response = conn.getresponse()
             if response.status in {301, 302, 303, 307, 308} and not headers:
                 location = response.getheader("Location")
@@ -113,7 +130,49 @@ def github_context(action, number, config, token, page=1):
         branch = config["baseBranch"]
         return {"repositoryId": get("")["node_id"], "base": branch,
                 "baseSha": get("/git/ref/heads/" + quote(branch, safe="/"))["object"]["sha"]}
-    return github_item(get, action, number, page)
+    result = github_item(get, action, number, page)
+    query = ISSUE_PROGRESS if action == "github_issue" else PULL_PROGRESS
+    variables = {"owner": config["githubOwner"], "repo": config["githubRepo"], "number": number}
+    try:
+        payload = json.dumps({"query": query, "variables": variables}).encode()
+        response = fetch("https://api.github.com/graphql", {"api.github.com"},
+                         {**headers, "Content-Type": "application/json"}, payload)
+        document = json.loads(response[2])
+        repository = document["data"]["repository"]
+        if document.get("errors"):
+            result["progressUnavailable"] = True
+        if action == "github_issue":
+            links = repository["issue"]["closedByPullRequestsReferences"]
+            result["linkedPullRequests"] = [pr_progress(pr) for pr in links["nodes"]
+                                            if pr["repository"]["id"] == repository["id"]]
+            result["moreLinkedPullRequests"] = links["pageInfo"]["hasNextPage"]
+        else:
+            pr = repository["pullRequest"]
+            if pr["headRefOid"] != result["headSha"]:
+                raise ValueError("Pull request head changed during the read.")
+            result["progress"] = pr_progress(pr)
+            threads = pr.get("reviewThreads")
+            if threads is not None:
+                result["reviewThreads"] = {
+                    "unresolved": sum(not thread["isResolved"] for thread in threads["nodes"]),
+                    "unresolvedOnCurrentDiff": sum(not thread["isResolved"] and not thread["isOutdated"]
+                                                   for thread in threads["nodes"]),
+                    "hasMore": threads["pageInfo"]["hasNextPage"],
+                }
+    except (KeyError, TypeError, ValueError, OSError, http.client.HTTPException):
+        result["progressUnavailable"] = True
+    return result
+
+
+def pr_progress(pr):
+    head = pr["headRefOid"]
+    commits = (pr.get("commits") or {}).get("nodes") or []
+    commit = ((commits[0] or {}).get("commit") or {}) if commits else {}
+    checks = (commit.get("statusCheckRollup") or {}).get("state") if commit.get("oid") == head else None
+    return {"number": pr["number"], "url": pr["url"], "state": pr["state"], "draft": pr["isDraft"],
+            "baseRef": pr["baseRefName"], "headRef": pr["headRefName"], "headSha": head,
+            "mergeState": pr.get("mergeStateStatus"), "reviewDecision": pr.get("reviewDecision"),
+            "checksState": checks}
 
 
 def github_item(get, action, number, page=1):
@@ -131,7 +190,8 @@ def github_item(get, action, number, page=1):
                  "state": row.get("state"), "url": row.get("html_url")} for row in rows]
     result["comments"] = notes(f"/issues/{number}/comments")
     if action == "github_pull_request":
-        result.update(headSha=issue["head"]["sha"], baseSha=issue["base"]["sha"], merged=issue["merged"])
+        result.update(headSha=issue["head"]["sha"], baseSha=issue["base"]["sha"], merged=issue["merged"],
+                      draft=issue.get("draft"), mergeable=issue.get("mergeable"), mergeState=issue.get("mergeable_state"))
         result["reviews"] = notes(f"/pulls/{number}/reviews")
         result["reviewComments"] = notes(f"/pulls/{number}/comments")
     result["nextPage"] = page + 1 if any(len(result.get(k, [])) == 10 for k in ("comments", "reviews", "reviewComments")) else None

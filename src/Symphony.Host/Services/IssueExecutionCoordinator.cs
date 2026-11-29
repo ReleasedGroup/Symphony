@@ -181,7 +181,8 @@ public sealed class IssueExecutionCoordinator(
                     request.WorkflowDefinition.Runtime.Codex.TurnSandboxPolicy,
                     request.WorkflowDefinition.Runtime.Codex.ReadTimeoutMs,
                     trackerQuery,
-                    AllowGitHubGraphQlTool: reporting is null),
+                    AllowGitHubGraphQlTool: reporting is null,
+                    YieldForMarketplaceMerge: reporting is not null),
                 (update, token) => PersistAgentUpdateAsync(request, update, token),
                 cancellationToken);
 
@@ -219,7 +220,8 @@ public sealed class IssueExecutionCoordinator(
                 {
                     retryPlan = new RetryPlan(
                         Attempt: 1,
-                        DueAtUtc: timeProvider.GetUtcNow().AddMilliseconds(1_000),
+                        DueAtUtc: timeProvider.GetUtcNow().AddMilliseconds(result.WaitingForPullRequestChecks
+                            ? request.WorkflowDefinition.Runtime.Polling.IntervalMs : 1_000),
                         DelayType: RetryDelayTypes.Continuation,
                         Error: null);
                 }

@@ -645,6 +645,9 @@ Important nuance:
 - Once the worker exits normally, the orchestrator still schedules a short continuation retry
   (about 1 second) so it can re-check whether the issue remains active and needs another worker
   session.
+- A Marketplace worker that submits a merge and receives `waiting_for_checks` finishes its current
+  turn and releases its slot. If the issue remains eligible, schedule its continuation at the configured
+  polling interval. The next worker resumes the submitted head and base through the publication tool.
 
 ### 7.2 Run Attempt Lifecycle
 
