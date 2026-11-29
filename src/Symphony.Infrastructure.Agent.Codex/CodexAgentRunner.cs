@@ -629,7 +629,24 @@ public sealed partial class CodexAgentRunner(
             throw new RunnerFailureException("turn_cancelled", update.Message ?? "Turn cancelled.");
         }
 
-        if (IsUserInputRequired(message, eventName))
+        if (eventName == "mcpServer/elicitation/request" &&
+            GetOptionalString(message, "params", "_meta", "codex_approval_kind") == "mcp_tool_call" &&
+            GetOptionalString(message, "params", "mode") == "form" &&
+            message.GetProperty("params").TryGetProperty("requestedSchema", out var schema) &&
+            schema.ValueKind == JsonValueKind.Object && schema.TryGetProperty("properties", out var fields) &&
+            fields.ValueKind == JsonValueKind.Object && !fields.EnumerateObject().Any() &&
+            TryGetResponseId(message, out var mcpRequestId))
+        {
+            await SendResponseAsync(stdin, mcpRequestId!, new { action = "accept", content = new { } }, cancellationToken);
+            await ReportUpdateAsync(onUpdate, update with
+            {
+                EventType = "approval_auto_approved",
+                Message = "Allowed the configured MCP tool call."
+            }, cancellationToken);
+            return;
+        }
+
+        if (eventName == "mcpServer/elicitation/request" || IsUserInputRequired(message, eventName))
         {
             await ReportUpdateAsync(
                 onUpdate,

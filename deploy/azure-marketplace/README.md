@@ -10,7 +10,7 @@ A standard public IP with a predictable Azure DNS name, a dedicated network and 
 
 SQLite and Git worktrees stay on local managed-disk-backed storage, not an Azure Files network share. The plan intentionally avoids autoscaling. Deploy a new isolated instance with distinct credentials and state for each repository. The OS disk is detached on VM deletion; arrange backups and disk cleanup as part of your retention policy. A VM, managed disk and public IP incur Azure charges.
 
-The single VM is the execution and recovery unit for one repository. Git worktrees, the SQLite database and offline builds need local disk and a Docker host. Caddy provides public TLS and OAuth2 Proxy enforces Entra operator access. File operations and repository checks start short-lived local workers. On-demand host services handle GitHub reads and reviewed writes using the repository PAT supplied during setup. A VM outage pauses work on that repository until the instance and its disk recover.
+The single VM is the execution and recovery unit for one repository. Git worktrees, the SQLite database and offline builds need local disk and a Docker host. Caddy provides public TLS and OAuth2 Proxy enforces Entra operator access. File operations and repository checks start short-lived local workers. On-demand host services handle GitHub reads and writes using the repository PAT supplied during setup. A VM outage pauses work on that repository until the instance and its disk recover.
 
 Azure Managed Run Command installs Docker, pulls the selected Symphony digest and copies the host installer and helpers from that image. It checks each host file against the SHA-256 manifest in the Marketplace ZIP before executing the installer. The same release supplies the engine, MCP tools and host services. The Azure template provisions one compute host for all of these services.
 
@@ -23,7 +23,7 @@ flowchart LR
         Symphony --> Disk[("SQLite and Git worktrees")]
         Codex --> Workers["Isolated file and build workers"] --> Disk
         Codex --> Reads["Repository and web reads"]
-        Codex --> Publisher["Reviewed GitHub actions"]
+        Codex --> Publisher["GitHub actions and receipts"]
     end
     Startup -->|managed identity| Vault["Azure Key Vault"]
     Auth --> Entra["Microsoft Entra ID"]
@@ -43,7 +43,7 @@ flowchart LR
    - **Create dedicated identity and vault** creates a new user-assigned managed identity, a dedicated RBAC-enabled Key Vault, three provider secret records and a Key Vault Secrets User grant scoped to that vault. Azure requires permission to deploy the resources and assign that role. Enter provider-issued values in the masked fields; they are ARM `secureString` inputs to the secret resources, not VM configuration or deployment outputs. Do not enable ARM request/response debugging. Use a fresh resource group; redeploying this mode can create new secret versions. The vault has soft delete and purge protection.
    - **Use existing identity and vault references** accepts the identity resource ID and three provider secret URIs. Grant the identity read access to the selected secrets. The deploying principal needs permission to attach it, and the VM must reach the vault's data endpoint. This is the default for direct ARM callers omitting `credentialMode`.
    - Both credential modes use three provider credentials.
-   - One fine-grained GitHub PAT scoped to the configured repository. Grant **Issues**, **Contents** and **Pull requests** read and write access for approved issue edits, branch creation, PRs and merges. For external publication, the setup PAT needs read access to those resources. [Create a fine-grained GitHub token](https://github.com/settings/personal-access-tokens/new)
+   - One fine-grained GitHub PAT scoped to the configured repository. Grant **Issues**, **Contents** and **Pull requests** read and write access for unattended issue edits, branch creation, PRs and merges. For external publication, the setup PAT needs read access to those resources. [Create a fine-grained GitHub token](https://github.com/settings/personal-access-tokens/new)
    - An approved OpenAI API key issued by the operator's [OpenAI Platform project](https://platform.openai.com/api-keys). Use a dedicated budgeted project. The wizard stores the value; it does not mint either provider's credential.
    - The Entra web application client secret.
    - For **Issue dispatch**, leave **Standalone** selected to run on this VM. **Managed by a signing controller** additionally requires a dedicated signing key shared with that controller. The wizard can generate a key in a new vault or accept an existing secret URI.
@@ -62,7 +62,7 @@ Before the first release, check the organization’s package inventory for a nam
 | **Standalone** (default) | Claims open issues matching every configured execution label, subject to capacity, dependencies and pause state. | GitHub, OpenAI and Entra credentials. |
 | **Managed by a signing controller** | Waits for the first valid signed renewal from the controller after every engine start. | The three provider credentials plus the controller's signing key. |
 
-Use one active standalone installation per repository and execution scope. The VM coordinates its workers through SQLite dispatch claims and heartbeats. An independent installation using another disk has its own claims. The operator can pause, drain or resume the instance through the authenticated management API. Reviewed GitHub writes still require approval for each proposed action.
+Use one active standalone installation per repository and execution scope. The VM coordinates its workers through SQLite dispatch claims and heartbeats. An independent installation using another disk has its own claims. The operator can pause, drain or resume the instance through the authenticated management API. With VM publication, Codex follows the Worker instructions and receives a receipt for each GitHub action.
 
 Direct ARM deployments default to `dispatchMode=standalone`. For an existing signing controller, pass `dispatchMode=managed` explicitly. In standalone mode Azure skips the signing secret, key-generation script, key-writer identity and its role assignment. The deployment outputs a generated signing-key URI only when managed dispatch requests a generated key.
 
@@ -74,11 +74,11 @@ Direct ARM deployments default to `dispatchMode=standalone`. For an existing sig
 
 ### Switch a running preview to standalone
 
-Marketplace install records from v0.1.23 use managed dispatch. Restarting that release or replaying its installer preserves that choice. The host migration below works with the original v0.1.23 launcher or a managed installation whose launcher matches this checkout. The v0.1.23 migration pairs the new launcher with its matching digest-pinned engine. It saves the old launcher, image reference and installation record for rollback. The instance generation, workflow, Codex configuration, SQLite database and Git worktrees stay on the VM.
+Marketplace install records from v0.1.23 use managed dispatch. Restarting that release or replaying its installer preserves that choice. The host migration below works with the original v0.1.23 launcher or a managed installation whose launcher matches this checkout. The v0.1.23 migration pairs the new launcher with its matching digest-pinned engine. It saves the old launcher, GitHub publisher, image reference and installation record for rollback. The instance generation, workflow, Codex configuration, SQLite database and Git worktrees stay on the VM.
 
 1. Review the open issues carrying every execution label. Stop renewals from any controller and retire any other dispatcher for this execution scope. A standalone instance can claim eligible work as soon as you resume it.
 2. Call `POST /api/v1/management/drain?timeout_ms=30000` through the operator gateway. Wait for HTTP 200 and `quiescent=true`. Back up the disk using your normal recovery procedure.
-3. Place `migrate-standalone.sh` and `bootstrap.sh` from the same reviewed release checkout in a root-owned directory on the VM. Set `SYMPHONY_RELEASE_IMAGE` to its full image reference from `symphony-container-image.txt`. Preload private preview images using an identity with pull access to that registry. Run the following from the reviewed directory.
+3. Place `migrate-standalone.sh`, `bootstrap.sh` and `github_publication.py` from the same release checkout in a root-owned directory on the VM. Set `SYMPHONY_RELEASE_IMAGE` to its full image reference from `symphony-container-image.txt`. Preload private preview images using an identity with pull access to that registry. Run the following from the reviewed directory.
 
 ```sh
 sudo systemctl stop symphony-marketplace.service
@@ -86,9 +86,9 @@ sudo bash ./migrate-standalone.sh apply "$SYMPHONY_RELEASE_IMAGE"
 sudo systemctl start symphony-marketplace.service
 ```
 
-4. Check that the service is active and the management status still reports `paused=true` and `dispatchDeniedReason=null`. Call `POST /api/v1/management/resume` to start polling immediately. The journal, management status and dashboard’s **Instance** view show the selected dispatch mode. VM publication uses the setup PAT unless a writer override is configured.
+4. Check that the service is active and the management status still reports `paused=true` and `dispatchDeniedReason=null`. Call `POST /api/v1/management/resume` to start polling immediately. The journal, management status and dashboard’s **Instance** view show the selected dispatch mode. VM publication uses the setup PAT unless a writer override is configured. Startup updates the previous bundled Codex publication instructions. Operator-written instructions retain their wording.
 
-To return to managed dispatch, drain and stop the service, run `sudo bash ./migrate-standalone.sh rollback`, then start the service. The saved record and launcher live in the root-only `/etc/symphony-marketplace/dispatch-before-standalone` directory. The helper verifies that the engine has stopped and resets systemd’s start counter after each successful change. It can restore a stopped instance that hit its start limit. A managed restart requires a fresh valid renewal before resuming. Keep the original signing secret available for rollback.
+To return to managed dispatch, drain and stop the service, run `sudo bash ./migrate-standalone.sh rollback`, then start the service. The saved record, publisher and launcher live in the root-only `/etc/symphony-marketplace/dispatch-before-standalone` directory. The helper verifies that the engine has stopped and resets systemd’s start counter after each successful change. It can restore a stopped instance that hit its start limit. A managed restart requires a fresh valid renewal before resuming. Keep the original signing secret available for rollback.
 
 ## Entra application and operator group
 
@@ -117,15 +117,17 @@ The `run_check` tool supports .NET build and test, Node's test runner, npm test 
 
 ### Publishing GitHub changes
 
-**From this VM** uses the setup GitHub PAT for reviewed issue edits, branches, PRs and merges. Leave **Override the GitHub publication token** blank. To use a dedicated writer identity, enter its Key Vault secret URI in the override field. The publisher receives the token through a private systemd credential. Codex reads repository context through the workspace MCP and receives publication receipts. The raw `github_graphql` tool is disabled for Marketplace agent sessions.
+**From this VM** uses the setup GitHub PAT for issue edits, branches, PRs and merges specified by the Worker instructions. Leave **Override the GitHub publication token** blank. To use a dedicated writer identity, enter its Key Vault secret URI in the override field. The publisher receives the token through a private systemd credential. Codex reads repository context through the workspace MCP and receives publication receipts. The raw `github_graphql` tool is disabled for Marketplace agent sessions.
 
 Codex reads the base SHA using `github_base_branch` and uses `github_publication_actions` to discover action fields. It can create an issue and edit, comment on or close its assigned issue. It can also create an issue branch, publish a ready PR with UTF-8 file changes, update the PR's files or description, comment and merge. PR changes apply to the assigned issue's Symphony branches in the installed repository. A merge checks the reviewed head SHA, the configured base and GitHub's mergeability. Branch rules still apply. Each proposal expires in two hours.
 
-1. Codex calls `github_propose` with a unique request key and the complete action. It gives the operator the returned ID and SHA-256 digest. Retrying the request key retrieves the same proposal.
-2. On the VM, run `sudo symphony-github-publication review --id "$id"`. Check the repository, base, issue, action and every file or text change. Obtain the immutable repository ID from `gh api repos/OWNER/REPO --jq .node_id` using a trusted account.
-3. Approve the reviewed proposal with `sudo symphony-github-publication approve --id "$id" --confirm "$digest" --repository-id "$repo_id"`. Codex calls `github_execute_approved` with the ID and digest and reads the receipt with `github_publication_status`. Approval applies to this one action.
+With **From this VM**, Codex submits the exact action through `github_propose` with a request key and receives the GitHub receipt in that call. The host pins the repository’s immutable identity, checks the assigned issue, verifies any expected revisions and performs the action with the setup PAT. Codex can retry a read or an unmet precondition using the same request key. Concurrent submissions with that key share one claim. A completed submission returns the saved receipt. If a write loses its response, the journal records the uncertain outcome and prevents a duplicate write.
 
-For external publication, choose **From an operator environment** in the wizard. Install records created before this field existed continue using their configured override or external publication until explicitly migrated. After Codex requests execution, run `sudo symphony-github-publication claim --id "$id" --confirm "$digest"` on the VM. Transfer that JSON over an authenticated operator channel. Use the matching release's publisher on the credentialed machine and record its JSON receipt on the VM.
+**External publication** is available for installations that keep their writer in an operator environment. An installation record created before this setting retains its existing publication policy until migrated. For this mode:
+
+1. Codex calls `github_propose`. Review the returned ID with `sudo symphony-github-publication review --id "$id"` and obtain the expected immutable repository ID with `gh api repos/OWNER/REPO --jq .node_id`.
+2. Run `sudo symphony-github-publication approve --id "$id" --confirm "$digest" --repository-id "$repo_id"`. Codex can request execution with `github_execute_approved`.
+3. Claim the request with `sudo symphony-github-publication claim --id "$id" --confirm "$digest"`. Transfer the JSON through an authenticated operator channel, publish from the credentialed machine and record its receipt on the VM.
 
 ```sh
 python3 -I -B deploy/azure-marketplace/github_publication.py publish \
@@ -170,7 +172,7 @@ Run Microsoft's [ARM template test toolkit](https://learn.microsoft.com/en-us/az
 
 The Marketplace wizard and `setup-symphony.sh` use the same Symphony installer to generate the initial workflow. Set the repository, base branch, execution labels, instructions and runtime limits in **GitHub and runtime**. Fresh installs poll every 600 seconds, allow five concurrent agents and allow 20 turns per run. The one-hour turn timeout and five-minute stall timeout are separate controls. Azure supplies the instance identity, private listener, Key Vault references and durable container paths.
 
-The default instructions cover issue comments and attachments, dependencies, build and test, a ready-for-review PR with `Closes #xx`, and review follow-up after an AI response or 30 minutes. Codex publishes changes through the reviewed GitHub actions above. The execution labels, repository permissions and branch rules govern work. Managed dispatch also checks the signed lease.
+The default instructions cover issue comments and attachments, dependencies, build and test, a ready-for-review PR with `Closes #xx`, and review follow-up after an AI response or 30 minutes. Codex publishes changes and receives GitHub receipts through the configured publisher. The execution labels, repository permissions and branch rules govern work. Managed dispatch also checks the signed lease.
 
 After deployment, sign in as an Entra operator and open **Configuration**. Each file has **Validate**, **Save changes** and **Reload** controls. The editor keeps drafts while switching files and returns HTTP 409 for a stale revision. **Reporting options** controls optional test, documentation and handoff summaries.
 
@@ -181,7 +183,7 @@ After deployment, sign in as an Entra operator and open **Configuration**. Each 
 | `appsettings.json` | Logging levels, polling/capacity defaults and coordination lease TTL | Logging reloads live. Restart for startup options. |
 | `tool-catalog.json` | Reviewed MCP URLs with allowed tools and public web host names | New tool connections and sessions |
 
-Execution requires every configured label, including `symphony-approved`. The installed profile accepts one to ten distinct labels, a polling interval of 30000–3600000 milliseconds, one to five concurrent agents and a positive turn limit. Azure owns repository identity and base branch, worktree paths, host bindings, credentials, executable hooks, the model provider and worker isolation.
+Execution requires every configured label. New installs suggest the `symphony` queue label. Leave this field empty to use the other workflow filters alone. The installed profile accepts up to ten distinct labels, a polling interval of 30000–3600000 milliseconds, one to five concurrent agents and a positive turn limit. Azure owns repository identity and base branch, worktree paths, host bindings, credentials, executable hooks, the model provider and worker isolation.
 
 The installer seeds `/var/lib/symphony/config/WORKFLOW.md` and `appsettings.json` on the data volume and `/home/symphony/.codex/config.toml` on the Codex volume. The active files survive service restarts. Read-only installation records supply the workflow and worker policy. The launcher marks repository-local configuration as untrusted for each session so Codex leaves the operator’s TOML revision intact. The operator tool catalog lives at `/var/lib/symphony-marketplace/tools/tool-catalog.json` on the existing VM disk.
 

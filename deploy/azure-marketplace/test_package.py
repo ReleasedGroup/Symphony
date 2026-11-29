@@ -482,6 +482,8 @@ cp -- "$2" "$SIMULATED_VAULT"
             launcher = path / 'start'
             source = self.bootstrap.read_text().split("<<'RUN'\n", 1)[1].split('\nRUN\n', 1)[0] + '\n'
             launcher.write_text(source)
+            publisher = path / 'github_publication.py'
+            publisher.write_bytes((package.ROOT / 'github_publication.py').read_bytes())
             config = path / 'config.json'
             original = {**self.config(), 'dispatchMode': 'managed'}
             original_bytes = json.dumps(original).encode()
@@ -490,8 +492,8 @@ cp -- "$2" "$SIMULATED_VAULT"
             release = 'ghcr.io/example/symphony@sha256:' + 'b' * 64
             def run(action, image=None):
                 argument = (release if action == 'apply' else '') if image is None else image
-                return subprocess.run(['bash', '-c', 'source "$1"; migrate_files "$2" "$3" "$4" "$5" "$6"',
-                    '--', script, action, path, launcher, self.bootstrap, argument], capture_output=True)
+                return subprocess.run(['bash', '-c', 'source "$1"; migrate_files "$2" "$3" "$4" "$5" "$6" "$7"',
+                    '--', script, action, path, launcher, self.bootstrap, argument, publisher], capture_output=True)
 
             launcher.write_text(source + '# local edit\n')
             self.assertNotEqual(run('apply').returncode, 0)
@@ -503,6 +505,11 @@ cp -- "$2" "$SIMULATED_VAULT"
                                  'leaseSecret': '', 'githubPublicationMode': 'vm', 'symphonyImage': release})
                 self.assertEqual(config.stat().st_mode & 0o777, 0o600)
             standalone = config.read_bytes()
+            installed_publisher = publisher.read_bytes()
+            publisher.write_bytes(installed_publisher + b'# local edit\n')
+            self.assertNotEqual(run('rollback').returncode, 0)
+            self.assertEqual(config.read_bytes(), standalone)
+            publisher.write_bytes(installed_publisher)
             self.assertNotEqual(run('apply', original['symphonyImage']).returncode, 0)
             self.assertEqual(config.read_bytes(), standalone)
             config.write_text(json.dumps({**original, 'githubRepo': 'changed'}))
@@ -557,14 +564,16 @@ secret() { echo "$1" >> vault-reads; printf '%s' "$FIXTURE_KEY"; }
                                         capture_output=True, env=env).returncode, 0)
 
     def test_invalid_config_reports_stage_without_input_values(self):
-        result = self.validate(dict(labels=['sensitive-fixture-marker']))
+        result = self.validate(dict(labels=['sensitive-fixture-marker!']))
         self.assertEqual(result.returncode, 1)
         self.assertIn('failed during validate configuration', result.stderr)
         self.assertNotIn('sensitive-fixture-marker', result.stderr)
         self.assertEqual(result.stdout, '')
 
     def test_invalid_config_fails_before_install(self):
-        cases = [dict(labels=[]),dict(labels=['bug']),dict(labels=['symphony-approved']*2),
+        for labels in ([], ['bug'], ['symphony']):
+            self.assertEqual(self.validate(dict(labels=labels)).returncode, 0)
+        cases = [dict(labels='bug'),dict(labels=['symphony-approved']*2),
                  dict(labels=['symphony-approved','bad\nlabel']),dict(stallSeconds=1801),
                  dict(turnSeconds=7201),dict(maxAgents=6),dict(pollSeconds=29),dict(pollSeconds=30.5),
                  dict(maxTurns=0),dict(maxTurns=1.5),dict(maxTurns=2**31),dict(workflowInstructions=' \n'),dict(workflowInstructions=[]),

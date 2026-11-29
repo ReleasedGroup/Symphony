@@ -676,10 +676,16 @@ public sealed class ApiSmokeTests
 
                 foreach (var (original, invalid) in new[] {
                     ("repo: project", "repo: other"), ("workspace-write", "read-only"),
-                    ("[symphony-approved, docs]", "[docs]"), ("45000", "1000"), ("agents: 2", "agents: 6"), ("turns: 3", "turns: 0") })
+                    ("[symphony-approved, docs]", "[docs!]"), ("45000", "1000"), ("agents: 2", "agents: 6"), ("turns: 3", "turns: 0") })
                 {
                     var rejected = edit with { FrontMatterText = edit.FrontMatterText.Replace(original, invalid) };
                     Assert.Equal(HttpStatusCode.BadRequest, (await client.PutAsJsonAsync(route, rejected, ct)).StatusCode);
+                }
+                foreach (var labels in new[] { "[docs]", "[]" })
+                {
+                    var workflow = edit with { FrontMatterText = edit.FrontMatterText.Replace("[symphony-approved, docs]", labels) };
+                    var result = await client.PostAsJsonAsync(route + "/validate", workflow, ct);
+                    Assert.True((await result.Content.ReadFromJsonAsync<WorkflowEditorValidationResult>(ct))!.Valid);
                 }
                 var validation = await client.PostAsJsonAsync(route + "/validate", edit, ct);
                 Assert.True((await validation.Content.ReadFromJsonAsync<WorkflowEditorValidationResult>(ct))!.Valid);

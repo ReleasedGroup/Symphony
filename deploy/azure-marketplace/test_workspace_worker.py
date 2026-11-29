@@ -26,6 +26,21 @@ config = load("worker_config", "workspace_config.py")
 
 
 class WorkspaceWorkerTests(unittest.TestCase):
+    def test_upgrade_only_replaces_the_previous_stock_codex_instructions(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            instance, baseline = Path(tmp) / 'config.toml', Path(tmp) / 'installed.toml'
+            previous = ('developer_instructions = ' + json.dumps(config.PREVIOUS_INSTRUCTIONS)).encode()
+            current = b'developer_instructions = "Follow the installed Worker instructions."'
+            baseline.write_bytes(current)
+            rest = b'# custom settings\r\nmodel = "fixture"\r\n'
+            instance.write_bytes(rest + previous + b'\r\n')
+            config.upgrade_default_instructions(instance, baseline)
+            self.assertEqual(instance.read_bytes(), rest + current + b'\r\n')
+            custom = rest + b'developer_instructions = "My workflow"\n'
+            instance.write_bytes(custom)
+            config.upgrade_default_instructions(instance, baseline)
+            self.assertEqual(instance.read_bytes(), custom)
+
     def test_instance_config_inherits_web_search_and_requires_approved_mcp(self):
         module = load("instance_config_test", "workspace_config.py")
         baseline = {"model_provider": "marketplace_openai", "mcp_servers": {"symphony_workspace": {"required": True}}}

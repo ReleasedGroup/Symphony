@@ -49,7 +49,7 @@ SPECS = {
     'githubOwner': ('GitHub owner', 'GitHub organisation or account name.', None, r'^[A-Za-z0-9][A-Za-z0-9-]{0,38}$', 'workflow'),
     'githubRepo': ('GitHub repository', 'Repository name, without owner or URL. Deploy a separate instance per repository.', None, r'^[A-Za-z0-9_][A-Za-z0-9_.-]{0,99}$', 'workflow'),
     'baseBranch': ('Base branch', 'The existing branch from which Symphony creates worktrees.', 'main', r'^[A-Za-z0-9][A-Za-z0-9/_.-]{0,127}$', 'workflow'),
-    'executionLabels': ('Execution labels', 'Comma-separated, no spaces around commas. Include symphony-approved; every label must be present.', 'symphony-approved', r'^[A-Za-z0-9][A-Za-z0-9_.: -]{0,49}(,[A-Za-z0-9][A-Za-z0-9_.: -]{0,49}){0,9}$', 'workflow'),
+    'executionLabels': ('Execution labels', 'Enter the queue labels that eligible issues must carry, separated by commas. Leave blank to poll all issues matching the workflow filters.', 'symphony', r'^$|^[A-Za-z0-9][A-Za-z0-9_.: -]{0,49}(,[A-Za-z0-9][A-Za-z0-9_.: -]{0,49}){0,9}$', 'workflow'),
     'pollSeconds': ('Polling interval in seconds', '30 to 3600 seconds.', '600', r'^[1-9][0-9]{1,3}$', 'workflow'),
     'turnSeconds': ('Agent turn timeout in seconds', '60 to 7200 seconds.', '3600', r'^[1-9][0-9]{1,3}$', 'workflow'),
     'stallSeconds': ('Stall timeout in seconds', '30 to 3600 seconds and no greater than the turn timeout.', '300', r'^[1-9][0-9]{1,3}$', 'workflow'),
@@ -209,7 +209,7 @@ def resources():
         'fqdn': v('fqdn'), 'tenantId': 'subscription().tenantId', 'dispatchMode': p('dispatchMode'),
         'githubPublicationMode': p('githubPublicationMode'),
         'identityClientId': f"reference({resolved_identity}, '{IDENTITY}').clientId",
-        'labels': f"split({p('executionLabels')}, ',')",
+        'labels': f"if(empty({p('executionLabels')}), json('[]'), split({p('executionLabels')}, ','))",
         **{x: p(x) for x in SPECS if x not in {'dnsLabel', 'sshPublicKey', 'identityResourceId', 'executionLabels', *SECRET_INPUTS}},
         **{key: f"if({new}, concat('https://', {v('vault')}, '.vault.azure.net/secrets/{name}'), {p(key)})"
            for key, (_, name, _) in SECRET_INPUTS.items()},
@@ -250,7 +250,7 @@ def main_template(symphony_image=None):
     params['dispatchMode'] = dict(type='string', defaultValue='standalone', allowedValues=['standalone', 'managed'],
         metadata=dict(description='Standalone polls GitHub on startup. Managed requires signed renewals from your controller.'))
     params['githubPublicationMode'] = dict(type='string', defaultValue='vm', allowedValues=['vm', 'external'],
-        metadata=dict(description='Publish reviewed actions on the VM using the setup GitHub token or in an operator environment.'))
+        metadata=dict(description='The VM publishes GitHub actions from Worker instructions automatically. External publication uses an operator environment.'))
     params['leaseKeyMode'] = dict(type='string', defaultValue='supplied',
         allowedValues=['generate', 'existing', 'supplied'],
         metadata=dict(description='Generate in the application vault, use an existing secret URI, or supply the legacy secure parameter.'))
@@ -321,8 +321,8 @@ def ui(symphony_image=None):
     outputs['dispatchMode'] = expr(dispatch)
     publication = "steps('identity').githubPublicationMode"
     id_step.append(dict(name='githubPublicationMode', type='Microsoft.Common.DropDown',
-        label='Publish approved GitHub changes', defaultValue='From this VM',
-        toolTip='The VM uses the setup GitHub token. Grant Issues, Contents and Pull requests read and write access in the selected repository.',
+        label='Publish GitHub changes', defaultValue='From this VM',
+        toolTip='The VM follows Worker instructions without prompting. Grant the setup token Issues, Contents and Pull requests read and write access in the selected repository.',
         constraints=dict(required=True, allowedValues=[
             dict(label='From this VM', value='vm'), dict(label='From an operator environment', value='external')])))
     outputs['githubPublicationMode'] = expr(publication)
@@ -358,6 +358,8 @@ def ui(symphony_image=None):
                     constraints=dict(required=True,regex=pattern,validationMessage=f'Enter a valid {label.lower()}.'))
         if key == 'workflowInstructions':
             text.update(multiLine=True, constraints=dict(required=True))
+        if key == 'executionLabels':
+            text['constraints']['required'] = False
         if key in {'publisherSecret', 'githubWriteSecret'}:
             text['constraints']['required'] = False
             text['constraints']['regex'] = '^$|' + SECRET

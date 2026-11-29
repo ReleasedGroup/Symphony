@@ -23,7 +23,7 @@ jq -e '
   (.githubOwner|test("^[A-Za-z0-9][A-Za-z0-9-]{0,38}$")) and
   (.githubRepo|test("^[A-Za-z0-9_][A-Za-z0-9_.-]{0,99}$")) and
   (.baseBranch|test("^[A-Za-z0-9][A-Za-z0-9/_.-]{0,127}$")) and
-  (.labels|length >= 1 and length <= 10 and unique == sort and all(.[];test("^[A-Za-z0-9][_A-Za-z0-9 .:-]{0,49}$")) and any(.[]; . == "symphony-approved")) and
+  (.labels|type == "array" and length <= 10 and unique == sort and all(.[];test("^[A-Za-z0-9][_A-Za-z0-9 .:-]{0,49}$"))) and
   (.pollSeconds|interval(30;3600)) and (.turnSeconds|interval(60;7200)) and
   (.stallSeconds|interval(30;3600)) and (.stallSeconds <= .turnSeconds) and
   (.maxAgents|interval(1;5)) and
@@ -162,7 +162,7 @@ approval_policy = "never"
 sandbox_mode = "workspace-write"
 check_for_update_on_startup = false
 web_search = "live"
-developer_instructions = "Use symphony_workspace for issue files, offline checks, GitHub issues and pull requests, approved web pages, and the issue config.toml. Use github_publication_actions and github_propose for exact changes. Give the operator the ID and digest, then call github_execute_approved after review and check github_publication_status for the GitHub receipt. Use web search for other public sources. Report any checks that need unavailable dependencies."
+developer_instructions = "Follow the Worker instructions for the assigned issue. Use symphony_workspace for files, checks, GitHub issues and pull requests, web pages and issue config.toml. Use github_publication_actions for the available fields. Submit each exact change with github_propose and use its GitHub receipt to continue. Reuse its requestKey on retry. External publication returns pending. Use web search for other public sources and report unavailable checks."
 
 [features]
 shell_tool = false

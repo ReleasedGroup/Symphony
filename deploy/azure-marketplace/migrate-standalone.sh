@@ -16,24 +16,29 @@ verify_image() (
   docker cp "$container:/opt/symphony/marketplace-host/." "$tmp/"
   [[ -z $(find "$tmp" ! -type f ! -type d -print -quit) ]] || fail 'Unexpected file type in image host programs.'
   cmp -s "$tmp/bootstrap.sh" "$bootstrap" || fail 'The selected engine and reviewed host launcher must come from the same release.'
-  for file in docs_intake.py docs_draft_broker.py docs_service.py docs_isolation.py workspace_broker.py workspace_context.py github_publication.py markdown_drafts.py tool-catalog.json; do
+  cmp -s "$tmp/github_publication.py" "$(dirname -- "$bootstrap")/github_publication.py" ||
+    fail 'The selected engine and GitHub publisher must come from the same release.'
+  for file in docs_intake.py docs_draft_broker.py docs_service.py docs_isolation.py workspace_broker.py workspace_context.py markdown_drafts.py tool-catalog.json; do
     cmp -s "$tmp/$file" "/usr/local/lib/symphony-docs/$file" || fail "Host helper $file also needs an upgrade. Use a fresh installation."
   done
 )
 
 migrate_files() (
-  local action=$1 config_dir=$2 launcher=$3 bootstrap=$4 image=${5:-}
+  local action=$1 config_dir=$2 launcher=$3 bootstrap=$4 image=${5:-} publisher=$6
+  local new_publisher="$(dirname -- "$bootstrap")/github_publication.py"
   cd "$config_dir"
   exec 9>dispatch-maintenance.lock
   flock -n 9 || fail 'Another dispatch migration is in progress.'
   backup=dispatch-before-standalone
   tmp=$(mktemp -d .dispatch-migration.XXXXXX)
   staged_launcher=$(mktemp "${launcher}.XXXXXX")
-  trap 'rm -rf -- "$tmp"; rm -f -- "$staged_launcher"' EXIT
+  staged_publisher=$(mktemp "${publisher}.XXXXXX")
+  trap 'rm -rf -- "$tmp"; rm -f -- "$staged_launcher" "$staged_publisher"' EXIT
   hash() { sha256sum -- "$1" | cut -d' ' -f1; }
-  # v0.1.23 and this update share the same worker sockets, host helpers and database schema.
+  # v0.1.23 uses the same sockets. Its publisher and launcher are replaced together.
   legacy=e49f35bc4e5dc15ffecbdf94f3450e46bd822c5ce235695f42b68c9bc2d29b40
-  compatible=01b105b58a9d44f443f2710ba542c225f3759f392a23b07b67fa50afa5ef956a
+  compatible=dc0eec5a2adc7c43bb658aedd5769dd87ea16f43bc84063c7753ee04618dc50c
+  legacy_publisher=586ddb0ab61bed0ea917328ad5f48d104a3686998e4e9f6df5cb308c8ce360e6
   current=$(hash "$launcher")
   if [[ $action == apply ]]; then
     awk '$0 == "cat > /usr/local/sbin/symphony-marketplace-start <<\047RUN\047" {copy=1; next}
@@ -46,8 +51,11 @@ migrate_files() (
     [[ $action == apply ]] || fail 'No saved managed installation to restore.'
     [[ $current == "$updated" || ( $current == "$legacy" && $updated == "$compatible" ) ]] ||
       fail 'The installed launcher and release are incompatible. Use the matching release or a fresh installation.'
+    [[ $(hash "$publisher") == "$legacy_publisher" ]] || cmp -s -- "$publisher" "$new_publisher" ||
+      fail 'The installed GitHub publisher has local changes. Inspect it before migrating.'
     if jq -e '.dispatchMode == "standalone"' config.json >/dev/null; then
       [[ $current == "$updated" ]] || fail 'Standalone configuration has a different launcher.'
+      cmp -s "$publisher" "$new_publisher" || fail 'Standalone configuration has a different publisher.'
       [[ -z $image || $image == "$(jq -er .symphonyImage config.json)" ]] || fail 'Use the release upgrade procedure to replace an existing standalone image.'
       echo 'Standalone configuration is already installed.'
       exit 0
@@ -58,6 +66,8 @@ migrate_files() (
     mkdir "$tmp/saved"
     cp -- config.json "$tmp/saved/config.json"
     cp -- "$launcher" "$tmp/saved/launcher"
+    cp -- "$publisher" "$tmp/saved/publisher"
+    cp -- "$new_publisher" "$tmp/saved/standalone-publisher"
     jq --arg image "$image" '.dispatchMode = "standalone" | .leaseSecret = "" |
        .githubPublicationMode //= "vm" | if $image != "" then .symphonyImage = $image else . end' \
        config.json > "$tmp/saved/standalone.json"
@@ -71,16 +81,23 @@ migrate_files() (
   saved=$(hash "$backup/launcher")
   expected=$(cat "$backup/standalone.sha256")
   [[ $current == "$saved" || $current == "$expected" ]] || fail 'The installed launcher changed since the backup.'
+  cmp -s "$publisher" "$backup/publisher" || cmp -s "$publisher" "$backup/standalone-publisher" ||
+    fail 'The installed GitHub publisher changed since the backup.'
   if [[ $action == rollback ]]; then
     cp -- "$backup/config.json" "$tmp/config.json"
     mv -fT -- "$tmp/config.json" config.json
     install -m 0700 "$backup/launcher" "$staged_launcher"
     mv -fT -- "$staged_launcher" "$launcher"
+    install -m 0644 "$backup/publisher" "$staged_publisher"
+    mv -fT -- "$staged_publisher" "$publisher"
     echo 'Restored the saved managed configuration. Start Symphony to apply it.'
   else
     [[ $updated == "$expected" ]] || fail 'Use the same release checkout that created this migration backup.'
+    cmp -s "$backup/standalone-publisher" "$new_publisher" || fail 'Use the matching release GitHub publisher.'
     [[ -z $image || $image == "$(jq -er .symphonyImage "$tmp/config.json")" ]] || fail 'The image differs from the saved migration.'
-    # A new launcher reading the old record still waits for signed renewals.
+    # Both new programs retain managed dispatch and reviewed publication while the old record is active.
+    install -m 0644 "$backup/standalone-publisher" "$staged_publisher"
+    mv -fT -- "$staged_publisher" "$publisher"
     install -m 0700 "$tmp/launcher" "$staged_launcher"
     mv -fT -- "$staged_launcher" "$launcher"
     mv -fT -- "$tmp/config.json" config.json
@@ -102,7 +119,7 @@ if [[ ${BASH_SOURCE[0]} == "$0" ]]; then
     [[ -n $image ]] || image=$(jq -er .symphonyImage /etc/symphony-marketplace/config.json)
     verify_image "$image" "$bundle/bootstrap.sh"
   fi
-  migrate_files "$1" /etc/symphony-marketplace /usr/local/sbin/symphony-marketplace-start "$bundle/bootstrap.sh" "$image"
+  migrate_files "$1" /etc/symphony-marketplace /usr/local/sbin/symphony-marketplace-start "$bundle/bootstrap.sh" "$image" /usr/local/lib/symphony-docs/github_publication.py
   # A deliberate start of the new or restored version gets a fresh startup allowance.
   systemctl reset-failed symphony-marketplace.service
 fi

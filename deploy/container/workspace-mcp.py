@@ -37,7 +37,7 @@ TOOLS = [
          {"number": {"type": "integer", "minimum": 1}, "page": {"type": "integer", "minimum": 1}}, ["number"]),
     tool("github_base_branch", "Read the configured base branch, its current SHA and the immutable repository ID.", {}, []),
     tool("github_publication_actions", "List supported GitHub actions and their required fields. File changes use path and complete UTF-8 text.", {}, []),
-    tool("github_propose", "Submit an exact GitHub action for operator review. Use the same requestKey to recover a submission.",
+    tool("github_propose", "Execute a GitHub action on the configured VM and return its receipt. External publication returns a pending proposal. Reuse the requestKey on retry.",
          {"requestKey": STRING, "operation": STRING, "details": {"type": "object"}}, ["requestKey", "operation", "details"]),
     tool("github_execute_approved", "Request execution of an independently approved action with its complete digest.",
          {"id": STRING, "digest": STRING}, ["id", "digest"]),

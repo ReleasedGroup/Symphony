@@ -1,4 +1,4 @@
-"""Publish one independently reviewed, repository-bound GitHub action."""
+"""Publish a repository-bound GitHub action and keep its receipt across retries."""
 
 import argparse
 import hashlib
@@ -98,6 +98,9 @@ def db_open(path=STATE):
         id TEXT PRIMARY KEY, workspace TEXT NOT NULL, request_key TEXT NOT NULL,
         digest TEXT NOT NULL, manifest TEXT NOT NULL, state TEXT NOT NULL, receipt TEXT, repository_id TEXT,
         UNIQUE(workspace, request_key))""")
+    db.execute("""CREATE TABLE IF NOT EXISTS repository_bindings(
+        generation TEXT NOT NULL, repository TEXT NOT NULL, node_id TEXT NOT NULL,
+        PRIMARY KEY(generation, repository))""")
     return db
 
 
@@ -375,10 +378,38 @@ def execute(api, manifest, fingerprint, repository, repository_id, base):
     }
 
 
-def execute_approved(db, identifier, fingerprint, workspace, config, writer, api_factory=GitHub):
+def bind_repository(db, api, manifest):
+    scope = manifest["generation"], manifest["repository"]
+    query = "SELECT node_id FROM repository_bindings WHERE generation=? AND repository=?"
+    bound = db.execute(query, scope).fetchone()
+    if bound:
+        return bound["node_id"]
+    repo = api("GET", "/repos/" + manifest["repository"])
+    if (repo["full_name"].casefold() != manifest["repository"].casefold()
+            or not re.fullmatch(r"[A-Za-z0-9_=-]{1,128}", repo["node_id"])):
+        raise ValueError("GitHub returned an unexpected repository identity.")
+    with db:
+        db.execute("INSERT OR IGNORE INTO repository_bindings VALUES(?,?,?)", (*scope, repo["node_id"]))
+    return db.execute(query, scope).fetchone()["node_id"]
+
+
+def execute_approved(db, identifier, fingerprint, workspace, config, writer, api_factory=GitHub, *, automatic=False):
     desired = "applying" if writer else "requested"
+    row = lookup(db, identifier, workspace)
+    if row["digest"] != fingerprint:
+        raise ValueError("Digest does not match the stored action.")
+    if row["state"] in {"requested", "applying", "applied"}:
+        return view(row)
+    expected = "pending" if automatic else "approved"
+    if row["state"] != expected:
+        raise ValueError("Action has not reached the required publication state.")
+    if automatic and not writer:
+        raise ValueError("The installed GitHub publication credential is unavailable.")
+    api = api_factory(writer) if writer else None
+    manifest = json.loads(row["manifest"])
+    repository_id = bind_repository(db, api, manifest) if automatic else None
     try:
-        claimed = transition(db, identifier, fingerprint, "approved", desired, workspace)
+        claimed = transition(db, identifier, fingerprint, expected, desired, workspace, repository_id)
     except ValueError:
         row = lookup(db, identifier, workspace)
         if row["digest"] == fingerprint and row["state"] in {"requested", "applying", "applied"}:
@@ -386,15 +417,37 @@ def execute_approved(db, identifier, fingerprint, workspace, config, writer, api
         raise
     if not writer:
         return view(lookup(db, identifier))
-    receipt = execute(
-        api_factory(writer),
-        claimed["manifest"],
-        fingerprint,
-        config["githubOwner"] + "/" + config["githubRepo"],
-        claimed["repositoryId"],
-        config["baseBranch"],
-    )
+    attempted_write = False
+
+    def send(method, *args):
+        nonlocal attempted_write
+        if method != "GET":
+            attempted_write = True
+        return api(method, *args)
+
+    try:
+        if automatic and manifest["action"] not in {"read_issue", "read_pull_request"}:
+            issue = api("GET", f"/repos/{manifest['repository']}/issues/{manifest['issue']}")
+            if issue.get("number") != manifest["issue"] or issue.get("state") != "open" or "pull_request" in issue:
+                raise ValueError("The assigned GitHub issue is no longer open.")
+        receipt = execute(send, manifest, fingerprint, config["githubOwner"] + "/" + config["githubRepo"],
+                          claimed["repositoryId"], config["baseBranch"])
+    except Exception:
+        # A GitHub precondition (including pending checks) can be retried. A lost
+        # response to a mutation must never cause a second publication.
+        if not attempted_write:
+            with db:
+                db.execute("UPDATE proposals SET state=? WHERE id=? AND state='applying'", (expected, identifier))
+        raise
     return complete(db, identifier, fingerprint, receipt)
+
+
+def submit(db, workspace, args, config, generation, writer, api_factory=GitHub):
+    proposal = propose(db, workspace, args["requestKey"], args["operation"], args["details"], config, generation)
+    if config.get("githubPublicationMode") != "vm":
+        return proposal
+    return execute_approved(db, proposal["id"], proposal["digest"], workspace, config, writer, api_factory,
+                            automatic=True)
 
 
 def serve():
@@ -419,9 +472,7 @@ def serve():
             if name == "github_publication_actions" and not args:
                 return {name: sorted(keys) for name, keys in FIELDS.items()}
             if name == "github_propose" and set(args) == {"requestKey", "operation", "details"}:
-                return propose(
-                    db, workspace, args["requestKey"], args["operation"], args["details"], config, generation
-                )
+                return submit(db, workspace, args, config, generation, (creds / "writer").read_text().strip())
             row = lookup(db, args["id"], workspace)
             manifest = json.loads(row["manifest"])
             if (

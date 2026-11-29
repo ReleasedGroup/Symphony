@@ -33,6 +33,65 @@ class GithubPublicationTests(unittest.TestCase):
         publication.transition(self.db, *record, "approved", "requested", workspace="11")
         return publication.transition(self.db, *record, "requested", "applying")
 
+    def test_worker_submission_executes_once_and_pins_the_repository(self):
+        config = {**CONFIG, "githubPublicationMode": "vm"}
+        args = {"requestKey": "auto-create", "operation": "create_issue",
+                "details": {"title": "Fixture", "body": "Details"}}
+        identity = {"node_id": REPO_ID, "full_name": REPO}
+        writes = []
+
+        def submit():
+            return publication.submit(self.db, "11", args, config, "generation", "setup-token", lambda _: api)
+
+        def api(method, path, body=None):
+            if path == "/repos/" + REPO:
+                return identity
+            if method == "GET":
+                return {"state": "open", "number": 11}
+            writes.append(body)
+            self.assertEqual(submit()["state"], "applying")
+            return {"number": 12, "html_url": "https://github.com/example/fixture/issues/12"}
+
+        result = submit()
+        self.assertEqual(result["state"], "applied")
+        self.assertEqual(result["receipt"]["number"], 12)
+        self.assertEqual(submit(), result)
+        args["requestKey"] = "auto-next"
+        identity["node_id"] = "R_replaced"
+        with self.assertRaisesRegex(ValueError, "identity changed"):
+            submit()
+        self.assertEqual(len(writes), 1)
+        identity["node_id"] = REPO_ID
+        self.assertEqual(submit()["state"], "applied")
+        self.assertEqual(len(writes), 2)
+
+    def test_external_submission_and_unknown_write_outcome_do_not_replay(self):
+        args = {"requestKey": "comment-issue", "operation": "comment_issue", "details": {"body": "Fixture"}}
+        external = {**CONFIG, "githubPublicationMode": "external"}
+        factory = Mock()
+        status = publication.submit(self.db, "11", args, external, "manual", "", factory)
+        self.assertEqual(status["state"], "pending")
+        factory.assert_not_called()
+        args["requestKey"] = "auto-comment"
+        auto = {**CONFIG, "githubPublicationMode": "vm"}
+        writes = []
+
+        def api(method, path, body=None):
+            if path == "/repos/" + REPO:
+                return {"node_id": REPO_ID, "full_name": REPO}
+            if method == "GET":
+                return {"state": "open", "number": 11}
+            writes.append(body)
+            raise TimeoutError("Connection lost after sending the comment.")
+
+        def submit():
+            return publication.submit(self.db, "11", args, auto, "automatic", "setup-token", lambda _: api)
+
+        with self.assertRaises(TimeoutError):
+            submit()
+        self.assertEqual(submit()["state"], "applying")
+        self.assertEqual(len(writes), 1)
+
     def test_operator_approval_is_exact_atomic_and_issue_scoped(self):
         info = {"title": "Test issue", "body": "Evidence"}
         request = self.propose("create_issue", info)

@@ -21,10 +21,10 @@ internal sealed partial class MarketplaceWorkflowPolicy(WorkflowDefinition insta
     internal static void ValidateSettings(WorkflowDefinition workflow)
     {
         var labels = workflow.Runtime.Tracker.Labels;
-        if (labels.Count is < 1 or > 10 || !labels.Contains("symphony-approved", StringComparer.Ordinal) ||
+        if (labels.Count > 10 ||
             labels.Distinct(StringComparer.Ordinal).Count() != labels.Count || labels.Any(label => !LabelPattern().IsMatch(label)))
             throw new WorkflowLoadException("marketplace_invalid_labels",
-                "Supply one to ten distinct execution labels, including symphony-approved. Each label must start with a letter or digit and contain up to 50 characters.");
+                "Supply up to ten distinct execution labels. Each label must start with a letter or digit and contain up to 50 characters.");
 
         if (workflow.Runtime.Polling.IntervalMs is < 30_000 or > 3_600_000 || workflow.Runtime.Agent.MaxConcurrentAgents is < 1 or > 5)
             throw new WorkflowLoadException("marketplace_invalid_limits",

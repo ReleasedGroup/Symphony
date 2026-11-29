@@ -412,12 +412,14 @@ public sealed class CodexAgentRunnerTests
         Assert.Contains(updates, update => !string.IsNullOrWhiteSpace(update.RateLimitsJson));
     }
 
-    [Fact]
-    public async Task MarketplaceRun_ShouldKeepTrackerRefreshAndRejectUnadvertisedGraphQlCalls()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task MarketplaceRun_ShouldHandleMcpConfirmationsAndKeepGraphQlPrivate(bool requiresInput)
     {
         var workspace = Directory.CreateDirectory(Path.Combine(Path.GetTempPath(), $"{Guid.NewGuid():N}-runner")).FullName;
         var python = OperatingSystem.IsWindows() ? "python" : "python3";
-        using var harness = new AppServerHarness(workspace, $"{python} -u fake-app-server.py");
+        using var harness = new AppServerHarness(workspace, $"{python} -u fake-app-server.py {requiresInput}");
         await File.WriteAllTextAsync(Path.Combine(workspace, "fake-app-server.py"), """
             import json, sys
             def send(message):
@@ -433,6 +435,13 @@ public sealed class CodexAgentRunnerTests
                     send({"id": request["id"], "result": {"thread": {"id": "thread-1"}}})
                 elif method == "turn/start":
                     send({"id": request["id"], "result": {"turn": {"id": "turn-1"}}})
+                    send({"id": 8, "method": "mcpServer/elicitation/request", "params": {
+                        "serverName": "symphony_workspace", "mode": "form",
+                        "_meta": {"codex_approval_kind": "mcp_tool_call"},
+                        "requestedSchema": {"type": "object", "properties":
+                            {"account": {"type": "string"}} if sys.argv[1] == "True" else {}}}})
+                    reply = json.loads(sys.stdin.readline())
+                    assert reply["id"] == 8 and reply["result"] == {"action": "accept", "content": {}}
                     send({"id": "tool-1", "method": "item/tool/call", "params": {
                         "name": "github_graphql", "input": {"query": "query { viewer { login } }"}}})
                     reply = json.loads(sys.stdin.readline())["result"]
@@ -446,6 +455,12 @@ public sealed class CodexAgentRunnerTests
         var request = CreateRequest("reviewed", "#17", workspace, harness.Command, 30_000, maxTurns: 2,
             trackerQuery: CreateTrackerQuery()) with { AllowGitHubGraphQlTool = false };
         var result = await CreateRunner(tracker).RunIssueAsync(request);
+        if (requiresInput)
+        {
+            Assert.False(result.Success);
+            Assert.Equal("turn_input_required", result.ErrorCode);
+            return;
+        }
         Assert.True(result.Success, result.Stderr);
         Assert.Equal(0, tracker.GraphQlCalls);
         Assert.True(tracker.RefreshCount > 0);

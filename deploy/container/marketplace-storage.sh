@@ -54,4 +54,5 @@ seed_file() {
 
 seed_file "$state/config/WORKFLOW.md" /config/installed-WORKFLOW.md
 seed_file "$codex_home/config.toml" /config/installed-codex.toml
+CODEX_HOME="$codex_home" python3 -I -B /opt/symphony/workspace_config.py --upgrade-default-instructions
 seed_file "$state/config/appsettings.json" /opt/symphony/marketplace-appsettings.json

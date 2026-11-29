@@ -15,6 +15,35 @@ BASELINE = Path(os.environ.get("SYMPHONY_CODEX_BASELINE", "/config/installed-cod
 CONFIG_ROOT = Path("/home/symphony/.codex/issues")
 DEFAULT = "# Inherit the instance web search and MCP settings.\n"
 RESERVED = {"symphony_workspace"}
+PREVIOUS_INSTRUCTIONS = (
+    "Use symphony_workspace for issue files, offline checks, GitHub issues and pull requests, approved web pages, "
+    "and the issue config.toml. Use github_publication_actions and github_propose for exact changes. Give the "
+    "operator the ID and digest, then call github_execute_approved after review and check github_publication_status "
+    "for the GitHub receipt. Use web search for other public sources. Report any checks that need unavailable dependencies."
+)
+
+
+def upgrade_default_instructions(instance, baseline):
+    original = instance.read_bytes()
+    old_line = ('developer_instructions = ' + json.dumps(PREVIOUS_INSTRUCTIONS)).encode()
+    if old_line not in original or tomllib.loads(original.decode()).get("developer_instructions") != PREVIOUS_INSTRUCTIONS:
+        return
+    current = tomllib.loads(baseline.read_text()).get("developer_instructions")
+    if not current or current == PREVIOUS_INSTRUCTIONS:
+        return
+    updated = re.sub(rb"(?m)^" + re.escape(old_line) + rb"(?=\r?$)",
+                     lambda _: ("developer_instructions = " + json.dumps(current)).encode(), original, count=1)
+    if updated == original:
+        return
+    with tempfile.NamedTemporaryFile(dir=instance.parent, delete=False) as out:
+        temp = Path(out.name)
+        try:
+            out.write(updated)
+            out.flush()
+            os.fsync(out.fileno())
+            os.replace(temp, instance)
+        finally:
+            temp.unlink(missing_ok=True)
 
 
 def assigned_key(path):
@@ -163,6 +192,9 @@ def validate_instance(text, baseline, catalog):
 
 if __name__ == "__main__":
     import sys
+    if sys.argv[1:] == ["--upgrade-default-instructions"]:
+        upgrade_default_instructions(Path(os.environ["CODEX_HOME"]) / "config.toml", BASELINE)
+        sys.exit(0)
     if sys.argv[1:] in (["--validate-instance"], ["--validate-catalog"]):
         try:
             text = sys.stdin.read(262145)
