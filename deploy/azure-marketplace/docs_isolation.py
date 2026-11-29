@@ -18,6 +18,7 @@ import threading
 
 PROFILE = "docs-install-heading-v1"
 PROVIDER = '''model_provider = "isolated"
+web_search = "disabled"
 approval_policy = "never"
 sandbox_mode = "workspace-write"
 [sandbox_workspace_write]
@@ -50,11 +51,13 @@ class ModelRelay(http.server.BaseHTTPRequestHandler):
             return
         self.server.remaining -= 1
         payload = json.loads(self.rfile.read(size))
-        if (not isinstance(payload, dict) or any(tool.get("type") not in
-                {"function", "custom", "local_shell"} for tool in payload.get("tools", []))
-                or any(k in payload for k in ("conversation", "previous_response_id", "background"))):
+        if not isinstance(payload, dict) or any(payload.get(k) for k in ("conversation", "previous_response_id", "background")):
             self.send_error(403)
             return
+        # Forward only the local editing tools for this one profile.
+        payload["tools"] = [tool for tool in payload.get("tools", [])
+                            if tool.get("type") in {"function", "custom"}
+                            and tool.get("name") in {"exec_command", "apply_patch"}]
         payload["store"] = False
         upstream = http.client.HTTPSConnection("api.openai.com", timeout=45)
         try:
@@ -106,10 +109,9 @@ def serve(message, image, model_key):
                 result = subprocess.run(["docker", "run", "--rm", "--name", name, "--pull=never",
                     "--network=none", "--read-only", "--cap-drop=ALL", "--security-opt=no-new-privileges",
                     "--memory=512m", "--pids-limit=96", "--tmpfs", "/tmp", "--tmpfs", "/work:mode=1777",
-                    "-v", str(bridge) + ":/bridge:ro", "-e", "CODEX_HOME=/tmp/codex", "--entrypoint",
+                    "-v", str(bridge) + ":/bridge:ro", "-e", "CODEX_HOME=/home/symphony/.codex", "--entrypoint",
                     "/bin/sh", image, "-ec", """test "$(id -u)" != 0
-mkdir -m 700 /tmp/codex
-cp /bridge/config.toml /tmp/codex/config.toml
+cp /bridge/config.toml "$CODEX_HOME/config.toml"
 cp /bridge/README.md /work/README.md
 chmod u+w /work/README.md
 node /bridge/relay.cjs &
