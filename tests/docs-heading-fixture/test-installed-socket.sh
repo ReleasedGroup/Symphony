@@ -21,7 +21,7 @@ install -d -m 0700 /run/symphony-docs-publisher
 printf 'synthetic-publisher-only' > /run/symphony-docs-publisher/token
 printf 'R1' > /etc/symphony-docs-approved-repository
 for unit in symphony-docs.service symphony-docs-isolation.socket symphony-docs-isolation@.service; do
-  awk -v unit="$unit" '$0=="DOCS_UNIT"{emit=0} emit{print} index($0, "/etc/systemd/system/"unit" <<")==1+length("cat > "){emit=1}' "$source_dir/bootstrap.sh" > "/etc/systemd/system/$unit"
+  awk -v unit="$unit" '$0=="DOCS_UNIT"{emit=0} emit{print} index($0, "/etc/systemd/system/"unit" <<")==1+length("cat > "){emit=1}' "$profile/bootstrap.sh" > "/etc/systemd/system/$unit"
   test -s "/etc/systemd/system/$unit"
 done
 install -d /etc/systemd/system/symphony-docs-isolation@.service.d
