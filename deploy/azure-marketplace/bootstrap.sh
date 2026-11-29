@@ -38,6 +38,14 @@ branch=$(jq -r '.baseBranch' <<<"$config")
 case "$branch" in */|*//*|*..*|*.lock|*./*|*/.*|*/-*|HEAD|refs/*) echo 'Invalid base branch' >&2; exit 3;; esac
 git check-ref-format --branch "$branch" >/dev/null
 if [[ ${1:-} == --validate-only ]]; then exit 0; fi
+stage='install inactive documentation profile'
+install -d -m 0755 /usr/local/lib/symphony-docs
+for component in docs_intake.py docs_draft_broker.py; do
+  printf '%s' "${SYMPHONY_DOCS_PROFILE_B64:?}" | base64 -d | jq -er --arg name "$component" '.[$name]' |
+    base64 -d > "/usr/local/lib/symphony-docs/$component.new"
+  chmod 0644 "/usr/local/lib/symphony-docs/$component.new"
+  mv "/usr/local/lib/symphony-docs/$component.new" "/usr/local/lib/symphony-docs/$component"
+done
 stage='prepare service files'
 install -d -m 0700 /etc/symphony-marketplace /var/lib/symphony-marketplace
 cd /etc/symphony-marketplace

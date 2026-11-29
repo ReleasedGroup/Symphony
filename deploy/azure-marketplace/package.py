@@ -203,7 +203,10 @@ def resources():
                              f"if({supplied_lease}, {config['leaseSecret']}, {p('leaseSecret')}))")
     kv = ', '.join(f"'{key}', {value}" for key,value in config.items())
     prefix = base64.b64encode(b"#!/bin/bash\nexport SYMPHONY_CONFIG_B64='").decode()
-    suffix = base64.b64encode(b"'\n").decode()
+    profile_files = ("docs_intake.py", "docs_draft_broker.py")
+    payload = {name: base64.b64encode((ROOT / name).read_bytes()).decode() for name in profile_files}
+    encoded_profile = base64.b64encode(json.dumps(payload, sort_keys=True).encode())
+    suffix = base64.b64encode(b"'\nexport SYMPHONY_DOCS_PROFILE_B64='" + encoded_profile + b"'\n").decode()
     inline = expr(f"concat(base64ToString('{prefix}'), base64(string(createObject({kv}))), "
                   f"base64ToString('{suffix}'), base64ToString({v('bootstrap')}))")
     yield res(f'{vm_type}/runCommands', COMPUTE, f"concat({v('vm')}, '/configure')", dict(

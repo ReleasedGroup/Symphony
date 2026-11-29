@@ -26,9 +26,11 @@ jobs:
         run: |
           set -euo pipefail
           image=ghcr.io/releasedgroup/symphony-marketplace@sha256:dfc6b665fa9e6be530548b5c7c40fcc9647af38fe741e520357650b5f2e83d5a
+          python3 deploy/azure-marketplace/package.py --tracking-id pid-offline-fixture-partnercenter --out "$RUNNER_TEMP/arm"
+          PYTHONPATH=deploy/azure-marketplace python3 tests/docs-heading-fixture/stage.py "$RUNNER_TEMP/arm/symphony-marketplace.zip" "$RUNNER_TEMP/profile"
           docker pull --platform linux/amd64 "$image"
           docker run --rm --platform linux/amd64 --network none --read-only --cap-drop ALL \
             --security-opt no-new-privileges --pids-limit 64 --tmpfs /tmp --tmpfs /work:mode=1777 \
             -v "$RUNNER_TEMP/worker:/worker:ro" -v "$PWD/tests/docs-heading-fixture/codex:/usr/bin/codex:ro" -v "$PWD/tests/docs-heading-fixture/codex:/usr/local/bin/codex:ro" -e SYMPHONY_SYNTHETIC_DIAGNOSTICS=1 \
             --entrypoint /bin/bash "$image" -ec 'test "$(id -u)" != 0; printf "## Instalation" > /work/README.md; exec dotnet /worker/DocsHeadingWorker.dll docs-install-heading-v1' > "$RUNNER_TEMP/heading-result.json"
-          PYTHONPATH=deploy/azure-marketplace python3 tests/docs-heading-fixture/verify.py < "$RUNNER_TEMP/heading-result.json"
+          PYTHONPATH="$RUNNER_TEMP/profile:deploy/azure-marketplace" python3 tests/docs-heading-fixture/verify.py "$RUNNER_TEMP/profile/selected.json" < "$RUNNER_TEMP/heading-result.json"
