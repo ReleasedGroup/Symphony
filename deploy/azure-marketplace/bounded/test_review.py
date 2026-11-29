@@ -1,4 +1,4 @@
-import hmac
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 import tempfile
 import unittest
 from pathlib import Path
@@ -23,11 +23,11 @@ class ReviewTests(unittest.TestCase):
             self.assertIn("&lt;script&gt;", form)
             self.assertIn(revision(snapshot), form)
             grant = approved_grant(reader, 1, revision(snapshot), "i", "g", 3, 140, 100)
-            key = b"fixture-only" * 4
-            signature = hmac.digest(key, b"symphony/offline-maintenance/v1\0" + encode(grant), "sha256")
+            key = Ed25519PrivateKey.generate()
+            signature = key.sign(b"symphony/offline-maintenance/v1\0" + encode(grant))
             dispatch_snapshot = reader.recheck(1, grant["revision"])
         with tempfile.TemporaryDirectory() as temp, patch("socket.socket", side_effect=AssertionError), \
                 patch("subprocess.Popen", side_effect=AssertionError), patch("os.system", side_effect=AssertionError):
-            report = execute(Path(temp) / "reports", key, grant, signature, dispatch_snapshot,
+            report = execute(Path(temp) / "reports", key.public_key(), grant, signature, dispatch_snapshot,
                              "i", "g", 3, lambda: 110)
             self.assertEqual(report, dict(review_required=True, checked=0, unchecked=1))
