@@ -50,7 +50,7 @@ internal static class SymphonyHostApplication
             var commandLine = HostCommandLineOptions.Parse(args);
             if (commandLine.Mode is HostCommandMode.Version)
             {
-                await standardOutput.WriteLineAsync($"{SymphonyProductInfo.Name} {SymphonyProductInfo.DisplayVersion}");
+                await standardOutput.WriteLineAsync($"{SymphonyProductInfo.Name} {SymphonyProductInfo.ReleaseTag ?? SymphonyProductInfo.DisplayVersion}");
                 return 0;
             }
 
@@ -334,7 +334,8 @@ internal static class SymphonyHostApplication
                 application = new
                 {
                     name = SymphonyProductInfo.Name,
-                    version = SymphonyProductInfo.DisplayVersion
+                    version = SymphonyProductInfo.DisplayVersion,
+                    releaseTag = SymphonyProductInfo.ReleaseTag
                 },
                 runtimeDefaults = new
                 {

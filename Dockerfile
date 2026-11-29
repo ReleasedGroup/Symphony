@@ -2,7 +2,8 @@ FROM mcr.microsoft.com/dotnet/sdk:10.0 AS build
 WORKDIR /src
 
 COPY . .
-RUN dotnet publish src/Symphony.Host/Symphony.Host.csproj -c Release -o /app/publish /p:UseAppHost=false
+ARG SYMPHONY_RELEASE_TAG
+RUN dotnet publish src/Symphony.Host/Symphony.Host.csproj -c Release -o /app/publish /p:UseAppHost=false "-p:SymphonyReleaseTag=${SYMPHONY_RELEASE_TAG}"
 
 FROM mcr.microsoft.com/dotnet/aspnet:10.0 AS runtime
 ARG CODEX_NPM_VERSION=0.135.0

@@ -8,6 +8,7 @@ public sealed class SymphonyProductInfoTests
     public void ProductMetadata_ShouldExposeStableApplicationIdentity()
     {
         Assert.Equal("Symphony", SymphonyProductInfo.Name);
+        Assert.Null(SymphonyProductInfo.ReleaseTag);
         Assert.False(string.IsNullOrWhiteSpace(SymphonyProductInfo.DisplayVersion));
         Assert.False(string.IsNullOrWhiteSpace(SymphonyProductInfo.ProtocolVersion));
         Assert.False(string.IsNullOrWhiteSpace(SymphonyProductInfo.UserAgentVersion));

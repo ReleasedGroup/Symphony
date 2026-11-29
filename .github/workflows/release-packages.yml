@@ -102,6 +102,7 @@ jobs:
         shell: pwsh
         env:
           SYMPHONY_VERSION: ${{ steps.version.outputs.version }}
+          RELEASE_TAG: ${{ github.event.release.tag_name }}
           SYMPHONY_VERSION_PREFIX: ${{ steps.version.outputs.version_prefix }}
           SYMPHONY_VERSION_SUFFIX: ${{ steps.version.outputs.version_suffix }}
         run: |
@@ -114,6 +115,7 @@ jobs:
             '--self-contained', 'true',
             '--output', $publishDir,
             "-p:Version=$env:SYMPHONY_VERSION",
+            "-p:SymphonyReleaseTag=$env:RELEASE_TAG",
             "-p:VersionPrefix=$env:SYMPHONY_VERSION_PREFIX",
             "-p:InformationalVersion=$env:SYMPHONY_VERSION"
           )
@@ -196,11 +198,11 @@ jobs:
           [[ "$RELEASE_TAG" =~ ^v?[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ && ${#RELEASE_TAG} -le 128 ]]
           repository="ghcr.io/${GITHUB_REPOSITORY,,}-marketplace"
           tagged="$repository:$RELEASE_TAG"
-          docker build --platform linux/amd64 --tag "$tagged" \
+          docker build --build-arg "SYMPHONY_RELEASE_TAG=$RELEASE_TAG" --platform linux/amd64 --tag "$tagged" \
             --label "org.opencontainers.image.source=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" \
             --label "org.opencontainers.image.revision=$GITHUB_SHA" \
             --label "org.opencontainers.image.version=$RELEASE_TAG" .
-          bash deploy/container/smoke-test.sh "$tagged"
+          bash deploy/container/smoke-test.sh "$tagged" "$RELEASE_TAG"
 
           signed_in=$(mktemp -d)
           trap 'rm -rf -- "$signed_in"' EXIT
@@ -228,6 +230,7 @@ jobs:
         id: verify
         shell: bash
         env:
+          RELEASE_TAG: ${{ github.event.release.tag_name }}
           PUBLISHED_IMAGE: ${{ needs.publish-container.outputs.image }}
         run: |
           set -euo pipefail
@@ -251,7 +254,7 @@ jobs:
           fi
           printf '%s  %s\n' "${ref##*:}" "$anonymous/manifest" | sha256sum -c -
           docker --config "$anonymous" pull --platform linux/amd64 "$ref"
-          bash deploy/container/smoke-test.sh "$ref"
+          bash deploy/container/smoke-test.sh "$ref" "$RELEASE_TAG"
           printf 'image=%s\n' "$ref" >> "$GITHUB_OUTPUT"
 
   package-azure-marketplace:
