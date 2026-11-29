@@ -14,6 +14,22 @@ The single VM is the execution and recovery unit for one repository. Git worktre
 
 Azure Managed Run Command installs Docker, pulls the selected Symphony digest and copies the host installer and helpers from that image. It checks each host file against the SHA-256 manifest in the Marketplace ZIP before executing the installer. The same release supplies the engine, MCP tools and host services. The Azure template provisions one compute host for all of these services.
 
+```mermaid
+flowchart LR
+    Operator -->|HTTPS| Caddy
+    subgraph VM["One Ubuntu VM per repository"]
+        Caddy --> Auth["OAuth2 Proxy"] --> Symphony --> Codex["Codex app-server"]
+        Symphony --> Disk[("SQLite and Git worktrees")]
+        Codex --> Workers["Isolated file and build workers"] --> Disk
+        Codex --> Reads["Repository and web reads"]
+        Codex --> Publisher["Reviewed GitHub actions"]
+    end
+    Auth --> Entra["Microsoft Entra ID"]
+    Reads --> GitHub
+    Reads --> Web["Approved web hosts"]
+    Publisher --> GitHub
+```
+
 ## Before installing
 
 1. Choose an Azure public-cloud region and a globally available DNS label within that region. The deployment will use `https://<label>.<region>.cloudapp.azure.com/`. Use a new resource group and substitute the actual region programmatic name (for example `australiaeast`).
@@ -65,13 +81,13 @@ The release image pins Codex CLI. The protected model process uses the Responses
 
 The `run_check` tool supports .NET build and test, Node's test runner, npm test and Python unittest. Checks run on a disposable copy. The source mount is read-only, and dependencies must already be available to the offline check. The host fetches the pinned Microsoft .NET SDK image on first use. Each check reports its exit code and up to 32 KiB of output. The deployment preflight calls the installed Codex app-server to write and read a file and reject a sibling path and Git metadata. This works on the Ubuntu Marketplace VM where Docker denies the namespace required by Codex's built-in shell sandbox.
 
-**GitHub and web.** The context service uses the instance's repository-scoped tracker token to read issues, pull requests and paginated reviews and comments. Only that service attaches the token to its GitHub requests. Codex can fetch HTTPS text pages and small images from the operator's approved public hosts and use provider-backed live web search. The file and test workers receive no credentials. Repository publication continues to require the repository's existing permissions and approvals.
+**GitHub and web.** Symphony uses the repository-scoped tracker token for polling and cloning. The context service sends it to the GitHub API to read issues, pull requests and paginated reviews and comments for Codex. Codex can fetch HTTPS text pages and small images from approved public hosts and use provider-backed live web search. File and test workers run without deployment credentials.
 
 ### Publishing GitHub changes
 
 For publication on the VM, supply the **Reviewed GitHub actions token URL** in the Marketplace wizard. Use a separate fine-grained token limited to the installed repository, with Issues, Contents and Pull requests set to read and write. The VM identity needs secret read access. The publisher receives the value through a private systemd credential. The model and worktree workers receive the operation result.
 
-Codex reads the base SHA using `github_base_branch` and uses `github_publication_actions` to discover action fields. It can propose creating, editing, commenting on or closing its assigned issue, creating an issue branch, publishing a ready PR with UTF-8 file changes, updating its files or description, commenting on it and merging it. PR changes apply to the assigned issue's Symphony branches in the installed repository. A merge checks the reviewed head SHA, the configured base and GitHub's mergeability. Branch rules still apply. Each proposal expires in two hours.
+Codex reads the base SHA using `github_base_branch` and uses `github_publication_actions` to discover action fields. It can create an issue and edit, comment on or close its assigned issue. It can also create an issue branch, publish a ready PR with UTF-8 file changes, update the PR's files or description, comment and merge. PR changes apply to the assigned issue's Symphony branches in the installed repository. A merge checks the reviewed head SHA, the configured base and GitHub's mergeability. Branch rules still apply. Each proposal expires in two hours.
 
 1. Codex calls `github_propose` with a unique request key and the complete action. It gives the operator the returned ID and SHA-256 digest. Retrying the request key retrieves the same proposal.
 2. On the VM, run `sudo symphony-github-publication review --id "$id"`. Check the repository, base, issue, action and every file or text change. Obtain the immutable repository ID from `gh api repos/OWNER/REPO --jq .node_id` using a trusted account.

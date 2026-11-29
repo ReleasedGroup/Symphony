@@ -178,6 +178,55 @@ class GithubPublicationTests(unittest.TestCase):
             "PUT", "/repos/example/fixture/pulls/9/merge", {"sha": HEAD, "merge_method": "squash"}
         )
 
+    def test_followup_commit_preserves_executable_mode_and_only_fast_forwards(self):
+        changes = [
+            {"path": "scripts/run.sh", "text": "echo verified\n"},
+            {"path": "new.md", "text": "fixture"},
+        ]
+        claimed = self.approved(
+            "update_pull_request", {"number": 9, "message": "Update", "headSha": HEAD, "files": changes}
+        )
+        meta = {"full_name": REPO, "node_id": REPO_ID}
+        pr = {
+            "number": 9,
+            "state": "open",
+            "head": {"ref": BRANCH, "repo": meta, "sha": HEAD},
+            "base": {"ref": "main", "repo": meta},
+            "html_url": "https://github.com/example/fixture/pull/9",
+        }
+        directory = {"path": "scripts", "type": "tree", "mode": "040000", "sha": "subtree"}
+        executable = {"path": "run.sh", "type": "blob", "mode": "100755", "sha": "file"}
+
+        def transport(method, path, body=None):
+            if path.endswith("/pulls/9"):
+                return pr
+            if path.endswith("/git/commits/" + HEAD):
+                return {"tree": {"sha": "tree"}}
+            if path.endswith("/git/trees/tree"):
+                return {"tree": [directory]}
+            if path.endswith("/git/trees/subtree"):
+                return {"tree": [executable]}
+            if method == "POST" and path.endswith("/git/trees"):
+                self.assertEqual([entry["mode"] for entry in body["tree"]], ["100755", "100644"])
+                return {"sha": "new-tree"}
+            if method == "POST" and path.endswith("/git/commits"):
+                self.assertEqual(body["parents"], [HEAD])
+                return {"sha": MERGE}
+            if method == "PATCH":
+                self.assertTrue(path.endswith("/git/refs/heads/" + BRANCH))
+                self.assertEqual(body, {"sha": MERGE, "force": False})
+                return {"object": {"sha": MERGE}}
+            self.assertEqual(path, "/repos/" + REPO)
+            return meta
+
+        args = claimed["manifest"], claimed["digest"], REPO, REPO_ID, "main"
+        self.assertEqual(publication.execute(transport, *args)["headSha"], MERGE)
+        executable["mode"] = "120000"
+        api = Mock(side_effect=transport)
+        with self.assertRaisesRegex(ValueError, "regular files"):
+            publication.execute(api, *args)
+        self.assertTrue(all(call.args[0] == "GET" for call in api.call_args_list))
+
     def test_read_receipt_exposes_the_real_private_item_to_its_worktree(self):
         claimed = self.approved("read_issue", {"page": 1})
         issue = {
