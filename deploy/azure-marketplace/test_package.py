@@ -12,6 +12,9 @@ import zipfile
 
 import package
 
+# Synthetic plan identifier for temporary offline test packages only.
+TEST_TRACKING_ID = "pid-offline-fixture-partnercenter"
+
 
 class MarketplacePackageTest(unittest.TestCase):
     def setUp(self):
@@ -53,7 +56,7 @@ class MarketplacePackageTest(unittest.TestCase):
 
     def test_rendered_size_selector_drives_vm(self):
         with tempfile.TemporaryDirectory() as output:
-            subprocess.run([sys.executable, str(package.ROOT / 'package.py'), '--out', output], check=True)
+            subprocess.run([sys.executable, str(package.ROOT / 'package.py'), '--tracking-id', TEST_TRACKING_ID, '--out', output], check=True)
             with zipfile.ZipFile(Path(output) / 'symphony-marketplace.zip') as archive:
                 self.assertCountEqual(archive.namelist(), ['mainTemplate.json', 'createUiDefinition.json'])
                 template = json.loads(archive.read('mainTemplate.json'))
@@ -142,10 +145,24 @@ class MarketplacePackageTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             a,b = [Path(d)/x for x in ['a','b']]
             for path in [a,b]:
-                subprocess.run([sys.executable,package.ROOT/'package.py','--out',path],check=True)
+                subprocess.run([sys.executable,package.ROOT/'package.py','--tracking-id', TEST_TRACKING_ID, '--out',path],check=True)
             self.assertEqual((a/'symphony-marketplace.zip').read_bytes(),(b/'symphony-marketplace.zip').read_bytes())
             with zipfile.ZipFile(a/'symphony-marketplace.zip') as archive:
                 self.assertEqual(set(archive.namelist()), {'mainTemplate.json','createUiDefinition.json'})
+
+    def test_literal_tracking_resource_is_empty_and_separate_from_seed(self):
+        template = json.loads(package.files(tracking_id=TEST_TRACKING_ID)['mainTemplate.json'])
+        deployments = {r['name']: r for r in template['resources'] if r['type'] == 'Microsoft.Resources/deployments'}
+        self.assertEqual(set(deployments), {'symphony-lease-slot', TEST_TRACKING_ID})
+        marker = deployments[TEST_TRACKING_ID]
+        self.assertNotIn('condition', marker)
+        self.assertEqual(marker['properties']['mode'], 'Incremental')
+        self.assertEqual(marker['properties']['template']['resources'], [])
+        self.assertEqual(deployments['symphony-lease-slot']['properties']['template']['resources']['slot']['@options'],
+                         {'onlyIfNotExists': []})
+        for invalid in ('', ' pid-invalid', "[parameters('trackingId')]", 'pid-' + 'a' * 61):
+            with self.assertRaises(ValueError):
+                package.files(tracking_id=invalid)
 
     def test_release_uses_dedicated_marketplace_package(self):
         workflow = package.ROOT.parents[1] / '.github/workflows/release-packages.yml'
@@ -168,7 +185,7 @@ class MarketplacePackageTest(unittest.TestCase):
         for configured in (None, release_image):
             with self.subTest(release_image=bool(configured)), tempfile.TemporaryDirectory() as d:
                 args = ['--symphony-image', configured] if configured else []
-                subprocess.run([sys.executable, package.ROOT / 'package.py', '--out', d, *args], check=True)
+                subprocess.run([sys.executable, package.ROOT / 'package.py', '--tracking-id', TEST_TRACKING_ID, '--out', d, *args], check=True)
                 with zipfile.ZipFile(Path(d) / 'symphony-marketplace.zip') as archive:
                     template = json.loads(archive.read('mainTemplate.json'))
                     ui = json.loads(archive.read('createUiDefinition.json'))
@@ -182,7 +199,7 @@ class MarketplacePackageTest(unittest.TestCase):
                         self.assertRegex(expected, package.IMAGE)
         for invalid in ('ghcr.io/releasedgroup/symphony-marketplace:latest', 'ghcr.io/releasedgroup/symphony-marketplace@sha256:123'):
             with self.assertRaises(ValueError):
-                package.files(invalid)
+                package.files(invalid, tracking_id=TEST_TRACKING_ID)
 
     def test_provisioning_secrets_flow_only_from_secure_inputs_to_vault(self):
         resources = self.template['resources']

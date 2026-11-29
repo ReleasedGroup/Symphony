@@ -45,11 +45,13 @@ jobs:
         run: python3 -m unittest -v
 
       - name: Build Azure Marketplace package
-        if: runner.os == 'Linux'
-        run: python3 deploy/azure-marketplace/package.py --out artifacts/marketplace
+        if: runner.os == 'Linux' && vars.MARKETPLACE_TRACKING_ID != ''
+        env:
+          MARKETPLACE_TRACKING_ID: ${{ vars.MARKETPLACE_TRACKING_ID }}
+        run: python3 deploy/azure-marketplace/package.py --tracking-id "$MARKETPLACE_TRACKING_ID" --out artifacts/marketplace
 
       - name: Upload Azure Marketplace ZIP
-        if: runner.os == 'Linux'
+        if: runner.os == 'Linux' && vars.MARKETPLACE_TRACKING_ID != ''
         uses: actions/upload-artifact@v4
         with:
           name: symphony-azure-marketplace

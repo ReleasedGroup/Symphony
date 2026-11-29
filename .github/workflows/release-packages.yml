@@ -20,6 +20,12 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
+      - name: Validate Marketplace plan tracking ID before release
+        if: runner.os == 'Linux'
+        env:
+          MARKETPLACE_TRACKING_ID: ${{ vars.MARKETPLACE_TRACKING_ID }}
+        run: python3 deploy/azure-marketplace/package.py --check-tracking-id --tracking-id "$MARKETPLACE_TRACKING_ID"
+
       - name: Setup .NET
         uses: actions/setup-dotnet@v4
         with:
@@ -264,9 +270,10 @@ jobs:
 
       - name: Build Azure Marketplace package
         env:
+          MARKETPLACE_TRACKING_ID: ${{ vars.MARKETPLACE_TRACKING_ID }}
           SYMPHONY_IMAGE: ${{ needs.verify-container.outputs.image }}
         run: |
-          python3 deploy/azure-marketplace/package.py --out artifacts/marketplace --symphony-image "${SYMPHONY_IMAGE:?Missing published image digest}"
+          python3 deploy/azure-marketplace/package.py --tracking-id "$MARKETPLACE_TRACKING_ID" --out artifacts/marketplace --symphony-image "${SYMPHONY_IMAGE:?Missing published image digest}"
           printf '%s\n' "$SYMPHONY_IMAGE" > artifacts/marketplace/symphony-container-image.txt
           cd artifacts/marketplace
           sha256sum symphony-marketplace.zip > symphony-marketplace.zip.sha256

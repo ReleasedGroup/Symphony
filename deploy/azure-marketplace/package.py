@@ -358,20 +358,39 @@ def ui(symphony_image=None):
                               basics=[],steps=list(built.values()),outputs=outputs)}
 
 
-def files(symphony_image=None):
+def plan_tracking_id(value):
+    if not re.fullmatch(r'pid-[A-Za-z0-9_.-]+', value) or len(value) > 64:
+        raise ValueError("Copy the literal pid- tracking ID from the plan's Technical configuration page.")
+    return value
+
+
+def files(symphony_image=None, *, tracking_id):
     if symphony_image is not None and not re.fullmatch(IMAGE, symphony_image):
         raise ValueError('Symphony image must be specified as registry/repository@sha256:<64 hex characters>.')
+    template = main_template(symphony_image)
+    template['resources'].append({
+        'type': 'Microsoft.Resources/deployments', 'apiVersion': '2020-06-01',
+        'name': plan_tracking_id(tracking_id),
+        'properties': {'mode': 'Incremental', 'template': {
+            '$schema': 'https://schema.management.azure.com/schemas/2015-01-01/deploymentTemplate.json#',
+            'contentVersion': '1.0.0.0', 'resources': []}}})
     return {name: (json.dumps(data,ensure_ascii=True,indent=2)+'\n').encode('utf-8') for name,data in
-            [('mainTemplate.json', main_template(symphony_image)), ('createUiDefinition.json', ui(symphony_image))]}
+            [('mainTemplate.json', template), ('createUiDefinition.json', ui(symphony_image))]}
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--out',type=Path, required=True)
+    action = parser.add_mutually_exclusive_group(required=True)
+    action.add_argument('--out', type=Path)
+    action.add_argument('--check-tracking-id', action='store_true')
+    parser.add_argument('--tracking-id', required=True, help="Literal tracking ID from this Marketplace plan.")
     parser.add_argument('--symphony-image', help='Verified release image reference, including @sha256 digest.')
     args = parser.parse_args()
     try:
-        payloads = files(args.symphony_image)
+        plan_tracking_id(args.tracking_id)
+        if args.check_tracking_id:
+            return
+        payloads = files(args.symphony_image, tracking_id=args.tracking_id)
     except ValueError as error:
         parser.error(str(error))
     args.out.mkdir(parents=True,exist_ok=True)

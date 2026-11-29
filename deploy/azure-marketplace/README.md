@@ -68,7 +68,7 @@ From the repository root:
 ```sh
 cd deploy/azure-marketplace
 python3 -m unittest -v
-python3 package.py --out ../../../symphony-marketplace-build
+python3 package.py --tracking-id "$MARKETPLACE_TRACKING_ID" --out ../../../symphony-marketplace-build
 ```
 
 The ZIP has exactly `mainTemplate.json` and `createUiDefinition.json` at its root. Linux CI produces it in the `symphony-azure-marketplace` workflow artifact. The release CD workflow rebuilds and tests it, then attaches `symphony-marketplace.zip` and its SHA-256 checksum to published GitHub releases alongside the existing runtime packages. This does not upload or publish an Azure Marketplace offer.
@@ -98,3 +98,5 @@ Deployment outputs:
 - This is a pilot package, not evidence of a tested Azure install or Microsoft certification. Verify anonymous portal redirect, anonymous API 401, correct signed Entra cookie and bearer access, wrong issuer/audience and missing-group denial, failure of cross-origin mutation, absence of ports 22/8080, managed identity isolation, private repo clone, Codex Linux sandbox support, idle boot without lease, expiry/pause/drain, and managed-disk persistence across controlled reboot. Run tests with a disposable non-production repo, test credentials and synthetic issues only. Keep the offer unpublished until those checks pass.
 
 The wizard checks the DNS label in the selected subscription and region before review. A failed check requires a retry. This check does not reserve the label. Azure makes the final allocation when creating the public IP, including for direct ARM deployments.
+
+Copy the literal Tracking ID from Partner Center → Symphony → Plan overview → Community → Technical configuration. Set the non-secret repository Actions variable `MARKETPLACE_TRACKING_ID` to that exact value before release. The functional lease-slot deployment requires a separate empty attribution deployment. Local fixture packages are for tests only.
