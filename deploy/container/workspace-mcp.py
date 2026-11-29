@@ -11,6 +11,7 @@ SOCKET = "/run/symphony-workspace/broker.sock"
 MAX_FRAME = 2 * 1024 * 1024
 STRING = {"type": "string"}
 REVISION = {"type": ["string", "null"]}
+PUBLICATION_TOOLS = {"github_publication_actions", "github_propose", "github_execute_approved", "github_publication_status"}
 
 
 def tool(name, description, properties, required):
@@ -34,6 +35,13 @@ TOOLS = [
          {"text": STRING, "expectedRevision": STRING}, ["text", "expectedRevision"]),
     tool("github_issue", "Read an issue and a page of comments from the installed repository. Continue using nextPage.",
          {"number": {"type": "integer", "minimum": 1}, "page": {"type": "integer", "minimum": 1}}, ["number"]),
+    tool("github_base_branch", "Read the configured base branch, its current SHA and the immutable repository ID.", {}, []),
+    tool("github_publication_actions", "List supported GitHub actions and their required fields. File changes use path and complete UTF-8 text.", {}, []),
+    tool("github_propose", "Submit an exact GitHub action for operator review. Use the same requestKey to recover a submission.",
+         {"requestKey": STRING, "operation": STRING, "details": {"type": "object"}}, ["requestKey", "operation", "details"]),
+    tool("github_execute_approved", "Request execution of an independently approved action with its complete digest.",
+         {"id": STRING, "digest": STRING}, ["id", "digest"]),
+    tool("github_publication_status", "Read a submission's review state and its GitHub receipt.", {"id": STRING}, ["id"]),
     tool("github_pull_request", "Read a pull request and a page of reviews and comments from the installed repository. Continue using nextPage.",
          {"number": {"type": "integer", "minimum": 1}, "page": {"type": "integer", "minimum": 1}}, ["number"]),
     tool("read_web", "Fetch a public HTTPS page or small image from an approved web host.", {"url": STRING}, ["url"]),
@@ -52,13 +60,17 @@ def call(worktree, name, arguments):
         return {"result": read_catalog()}
     if name in {"read_tool_config", "save_tool_config"}:
         return {"result": tool_config(worktree, arguments if name == "save_tool_config" else None)}
-    context = name in {"github_issue", "github_pull_request", "read_web"}
+    endpoint = SOCKET
+    if name in {"github_issue", "github_pull_request", "github_base_branch", "read_web"}:
+        endpoint = "/run/symphony-workspace/context.sock"
+    elif name in PUBLICATION_TOOLS:
+        endpoint = "/run/symphony-workspace/publication.sock"
     frame = json.dumps({"workspace": worktree, "action": name, "arguments": arguments}).encode() + b"\n"
     if len(frame) > MAX_FRAME:
         raise ValueError("Workspace request too large.")
     with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as connection:
         connection.settimeout(290)
-        connection.connect("/run/symphony-workspace/context.sock" if context else SOCKET)
+        connection.connect(endpoint)
         connection.sendall(frame)
         with connection.makefile("rb") as reader:
             response = reader.readline(MAX_FRAME + 1)

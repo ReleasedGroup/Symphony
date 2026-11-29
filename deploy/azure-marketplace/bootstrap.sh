@@ -7,12 +7,8 @@ trap 'status=$?; printf "Symphony configure failed during %s (line %s, exit %s).
 [ -n "${SYMPHONY_CONFIG_B64:-}" ] || exit 2
 if [[ ${1:-} != --validate-only ]]; then
   [[ ${EUID} == 0 ]] || exit 2
-  export DEBIAN_FRONTEND=noninteractive
-  stage='update package index'
-  apt-get -qq -o DPkg::Lock::Timeout=180 update
-  stage='install prerequisites'
-  apt-get -qq -o DPkg::Lock::Timeout=180 install -y docker.io git iptables jq curl ca-certificates openssl >/dev/null
 fi
+release_bundle=$(dirname -- "$(realpath -- "${BASH_SOURCE[0]}")")
 stage='decode configuration'
 config=$(printf '%s' "$SYMPHONY_CONFIG_B64" | base64 -d)
 stage='validate configuration'
@@ -33,29 +29,18 @@ jq -e '
   ((has("maxTurns")|not) or (.maxTurns|interval(1;2147483647))) and
   ((has("workflowInstructions")|not) or (.workflowInstructions|type == "string" and test("\\S"))) and
   ([.symphonyImage,.caddyImage,.oauthImage]|all(.[];image)) and
-  ((.publisherSecret // "") == "" or ((.publisherSecret|secret) and
-     ([.publisherSecret,.githubSecret,.codexSecret,.oidcSecret,.leaseSecret]|
-      map(ascii_downcase | split("/")[0:5] | join("/"))|unique|length)==5)) and
-  ([.githubSecret,.codexSecret,.oidcSecret,.leaseSecret]|all(.[];secret) and (unique|length)==4)
+  ([.githubSecret,.codexSecret,.oidcSecret,.leaseSecret]|all(.[];secret)) and
+  ([.githubSecret,.codexSecret,.oidcSecret,.leaseSecret,.publisherSecret,.githubWriteSecret]
+   | map(select(. != null and . != "")) | all(.[];secret) and
+     (map(ascii_downcase | split("/")[0:5] | join("/")) | length == (unique|length)))
 ' <<<"$config" >/dev/null 2>/dev/null
 # GitHub branch checks beyond the UI regex. Reject ambiguous revisions and traversal.
 branch=$(jq -r '.baseBranch' <<<"$config")
 case "$branch" in */|*//*|*..*|*.lock|*./*|*/.*|*/-*|HEAD|refs/*) echo 'Invalid base branch' >&2; exit 3;; esac
 git check-ref-format --branch "$branch" >/dev/null
 if [[ ${1:-} == --validate-only ]]; then exit 0; fi
-stage='install inactive documentation profile'
-install -d -m 0755 /usr/local/lib/symphony-docs
-for component in docs_intake.py docs_draft_broker.py docs_service.py docs_isolation.py workspace_broker.py workspace_context.py tool-catalog.json; do
-  printf '%s' "${SYMPHONY_DOCS_PROFILE_B64:?}" | base64 -d | gzip -dc | jq -er --arg name "$component" '.[$name]' |
-    base64 -d > "/usr/local/lib/symphony-docs/$component.new"
-  chmod 0644 "/usr/local/lib/symphony-docs/$component.new"
-  mv "/usr/local/lib/symphony-docs/$component.new" "/usr/local/lib/symphony-docs/$component"
-done
 stage='prepare service files'
 install -d -m 0700 /etc/symphony-marketplace /var/lib/symphony-marketplace
-if [[ ! -e /etc/symphony-marketplace/tool-catalog.json ]]; then
-  install -m 0444 /usr/local/lib/symphony-docs/tool-catalog.json /etc/symphony-marketplace/tool-catalog.json
-fi
 cd /etc/symphony-marketplace
 printf '%s\n' "$config" > config.new
 # This is install-only; do not overwrite a live instance or rotate its lease generation on replays.
@@ -65,6 +50,15 @@ else
   install -m 0600 config.new config.json
 fi
 rm -f config.new
+stage='install host helpers from the pinned Symphony image'
+install -d -m 0755 /usr/local/lib/symphony-docs
+for component in docs_intake.py docs_draft_broker.py docs_service.py docs_isolation.py workspace_broker.py workspace_context.py github_publication.py markdown_drafts.py tool-catalog.json; do
+  install -m 0644 "$release_bundle/$component" "/usr/local/lib/symphony-docs/$component.new"
+  mv "/usr/local/lib/symphony-docs/$component.new" "/usr/local/lib/symphony-docs/$component"
+done
+if [[ ! -e tool-catalog.json ]]; then
+  install -m 0444 /usr/local/lib/symphony-docs/tool-catalog.json tool-catalog.json
+fi
 if [[ ! -e generation ]]; then openssl rand -hex 16 > generation; fi
 if [[ ! -e oauth-cookie ]]; then openssl rand -base64 32 | tr '+/' '-_' > oauth-cookie; fi
 
@@ -141,7 +135,7 @@ approval_policy = "never"
 sandbox_mode = "workspace-write"
 check_for_update_on_startup = false
 web_search = "live"
-developer_instructions = "Use symphony_workspace for issue files, offline checks, GitHub issue and pull request context, approved web pages, and the issue config.toml. Use web search for other public sources. Report any checks that need unavailable dependencies."
+developer_instructions = "Use symphony_workspace for issue files, offline checks, GitHub issues and pull requests, approved web pages, and the issue config.toml. Use github_publication_actions and github_propose for exact changes. Give the operator the ID and digest, then call github_execute_approved after review and check github_publication_status for the GitHub receipt. Use web search for other public sources. Report any checks that need unavailable dependencies."
 
 [features]
 shell_tool = false
@@ -181,8 +175,8 @@ codex_state="type=volume,source=symphony-marketplace-codex,target=$codex_home"
 offline=(docker run --rm --network none --cap-drop ALL --security-opt no-new-privileges)
 worker_uid=$("${offline[@]}" --entrypoint /usr/bin/id "$symphony" -u)
 [[ $worker_uid =~ ^[1-9][0-9]*$ ]] || exit 9
-systemctl start symphony-workspace.socket symphony-context.socket
-chown "$worker_uid" /run/symphony-workspace/{broker,context}.sock
+systemctl start symphony-workspace.socket symphony-context.socket symphony-publication.socket
+chown "$worker_uid" /run/symphony-workspace/{broker,context,publication}.sock
 catalog_mount='type=bind,source=/etc/symphony-marketplace/tool-catalog.json,target=/config/tool-catalog.json,readonly'
 worker_mount='type=bind,source=/run/symphony-workspace,target=/run/symphony-workspace,readonly'
 jq -c '{githubOwner,githubRepo,baseBranch,labels,pollSeconds,maxAgents,turnSeconds,stallSeconds,maxTurns,workflowInstructions}
@@ -225,6 +219,13 @@ esac
 EOF
 chmod 0755 "$state/git-askpass"
 codex=$(secret .codexSecret)
+install -d -m 0700 /run/symphony-publication
+if [[ -n $(jq -r '.githubWriteSecret // empty' config.json) ]]; then
+  secret .githubWriteSecret > /run/symphony-publication/writer.new
+else
+  : > /run/symphony-publication/writer.new
+fi
+mv /run/symphony-publication/writer.new /run/symphony-publication/writer
 if [[ -n $(jq -r '.publisherSecret // empty' config.json) ]]; then
   install -d -m 0700 /run/symphony-docs-publisher /run/symphony-docs-model
   secret .publisherSecret > /run/symphony-docs-publisher/token.new
@@ -361,8 +362,8 @@ chmod 0700 /usr/local/sbin/symphony-marketplace-start
 cat >/etc/systemd/system/symphony-marketplace.service <<'UNIT'
 [Unit]
 Description=Symphony Marketplace instance
-Requires=docker.service symphony-workspace.socket symphony-context.socket
-After=docker.service symphony-workspace.socket symphony-context.socket network-online.target
+Requires=docker.service symphony-workspace.socket symphony-context.socket symphony-publication.socket
+After=docker.service symphony-workspace.socket symphony-context.socket symphony-publication.socket network-online.target
 Wants=network-online.target
 StartLimitIntervalSec=600
 StartLimitBurst=3
@@ -443,6 +444,45 @@ LoadCredential=catalog:/etc/symphony-marketplace/tool-catalog.json
 LoadCredential=github:/run/symphony-markdown/github
 ExecStart=/usr/bin/python3 -I -B /usr/local/lib/symphony-docs/workspace_context.py
 CONTEXT_SERVICE
+cat > /usr/local/sbin/symphony-github-publication <<'OPERATOR'
+#!/bin/sh
+exec /usr/bin/python3 -I -B /usr/local/lib/symphony-docs/github_publication.py "$@"
+OPERATOR
+chmod 0755 /usr/local/sbin/symphony-github-publication
+getent passwd symphony-publish >/dev/null || useradd --system --no-create-home --shell /usr/sbin/nologin symphony-publish
+cat > /etc/systemd/system/symphony-publication.socket <<'PUBLICATION_SOCKET'
+[Unit]
+Description=Symphony reviewed GitHub actions
+[Socket]
+ListenStream=/run/symphony-workspace/publication.sock
+SocketMode=0600
+DirectoryMode=0711
+Accept=yes
+MaxConnections=16
+RemoveOnStop=yes
+PUBLICATION_SOCKET
+cat > /etc/systemd/system/symphony-publication@.service <<'PUBLICATION_SERVICE'
+[Service]
+User=symphony-publish
+StateDirectory=symphony-publications
+StateDirectoryMode=0700
+StandardInput=socket
+StandardOutput=socket
+StandardError=journal
+UMask=0077
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+CapabilityBoundingSet=
+IPAddressDeny=169.254.169.254
+RuntimeMaxSec=180
+LoadCredential=config:/etc/symphony-marketplace/config.json
+LoadCredential=generation:/etc/symphony-marketplace/generation
+LoadCredential=writer:/run/symphony-publication/writer
+ExecStart=/usr/bin/python3 -I -B /usr/local/lib/symphony-docs/github_publication.py --socket
+PUBLICATION_SERVICE
 cat > /etc/systemd/system/symphony-docs-isolation.socket <<'DOCS_UNIT'
 [Unit]
 Description=Private worker socket for the README correction
@@ -499,8 +539,6 @@ OnUnitInactiveSec=5min
 WantedBy=timers.target
 DOCS_UNIT
 stage='install optional Markdown draft profile'
-printf '%s' "${SYMPHONY_DRAFTS_B64:?}" | base64 -d > /etc/symphony-marketplace/markdown_drafts.py
-install -m 0644 /etc/symphony-marketplace/markdown_drafts.py /usr/local/lib/symphony-markdown-drafts.py
 cat > /etc/systemd/system/symphony-markdown.service <<'PROFILE'
 [Unit]
 Description=Prepare local issue formatting drafts
@@ -522,7 +560,7 @@ CapabilityBoundingSet=
 IPAddressDeny=169.254.169.254
 LoadCredential=config:/etc/symphony-marketplace/config.json
 LoadCredential=github:/run/symphony-markdown/github
-ExecStart=/usr/bin/python3 -I /usr/local/lib/symphony-markdown-drafts.py
+ExecStart=/usr/bin/python3 -I /usr/local/lib/symphony-docs/markdown_drafts.py
 PROFILE
 cat > /etc/systemd/system/symphony-markdown.timer <<'PROFILE'
 [Unit]

@@ -1,9 +1,10 @@
 """Broker-side publisher for the single README installation-heading repair."""
 import hashlib
-import http.client
 import json
 import re
 from urllib.parse import urlencode, quote
+from urllib.error import HTTPError
+from urllib.request import HTTPRedirectHandler, Request, build_opener
 
 PATH = "README.md"
 OLD = "## Instalation"
@@ -11,28 +12,36 @@ NEW = "## Installation"
 PROFILE = "docs-install-heading-v1"
 
 
+class NoRedirect(HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
 class GitHub:
-    """Instantiate only inside the publisher process with a short-lived installation token."""
+    """Use the publisher's credential exclusively at the configured GitHub API origin."""
     def __init__(self, token):
         self.token = token
+        self.opener = build_opener(NoRedirect())
 
     def __call__(self, method, path, body=None, optional=False):
-        conn = http.client.HTTPSConnection("api.github.com", timeout=10)
+        if not path.startswith("/") or path.startswith("//"):
+            raise ValueError("GitHub requires an API path.")
+        request = Request("https://api.github.com" + path, method=method,
+                          data=None if body is None else json.dumps(body).encode(),
+                          headers={"Authorization": "Bearer " + self.token, "User-Agent": "Symphony-publisher",
+                                   "Content-Type": "application/json", "Accept": "application/vnd.github+json"})
         try:
-            conn.request(method, path, None if body is None else json.dumps(body),
-                         {"Authorization": "Bearer " + self.token, "User-Agent": "Symphony-docs-broker",
-                          "Content-Type": "application/json", "Accept": "application/vnd.github+json"})
-            response = conn.getresponse()
-            if optional and response.status == 404:
+            with self.opener.open(request, timeout=10) as response:
+                if response.status not in (200, 201):
+                    raise ValueError(f"GitHub publication request failed (HTTP {response.status})")
+                raw = response.read(2**21 + 1)
+        except HTTPError as exc:
+            if optional and exc.code == 404:
                 return None
-            if response.status not in (200, 201):
-                raise ValueError(f"GitHub publication request failed (HTTP {response.status})")
-            raw = response.read(2**21 + 1)
-            if len(raw) > 2**21:
-                raise ValueError("GitHub response too large")
-            return json.loads(raw)
-        finally:
-            conn.close()
+            raise ValueError(f"GitHub publication request failed (HTTP {exc.code})") from None
+        if len(raw) > 2**21:
+            raise ValueError("GitHub response too large")
+        return json.loads(raw)
 
 
 def issue_revision(issue):

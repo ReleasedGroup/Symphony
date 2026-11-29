@@ -10,6 +10,10 @@ A standard public IP with a predictable Azure DNS name, a dedicated network and 
 
 SQLite and Git worktrees stay on local managed-disk-backed storage, not an Azure Files network share. The plan intentionally avoids autoscaling. Deploy a new isolated instance with distinct credentials and state for each repository. The OS disk is detached on VM deletion; arrange backups and disk cleanup as part of your retention policy. A VM, managed disk and public IP incur Azure charges.
 
+The single VM is the execution and recovery unit for one repository. Git worktrees, the SQLite database and offline builds need local disk and a Docker host. Caddy provides public TLS and OAuth2 Proxy enforces Entra operator access. File operations and repository checks start short-lived local workers. GitHub reads and reviewed writes use separate on-demand host services with different credentials. A VM outage pauses work on that repository until the instance and its disk recover.
+
+Azure Managed Run Command installs Docker, pulls the selected Symphony digest and copies the host installer and helpers from that image. The same release supplies the engine, MCP tools and host services. The Marketplace ZIP carries the resource template, wizard and small image installer. The VM uses the published release image directly. The Azure template provisions one compute host for all of these services.
+
 ## Before installing
 
 1. Choose an Azure public-cloud region and a globally available DNS label within that region. The deployment will use `https://<label>.<region>.cloudapp.azure.com/`. Use a new resource group and substitute the actual region programmatic name (for example `australiaeast`).
@@ -63,6 +67,27 @@ The `run_check` tool supports .NET build and test, Node's test runner, npm test 
 
 **GitHub and web.** The context service uses the instance's repository-scoped tracker token to read issues, pull requests and paginated reviews and comments. Only that service attaches the token to its GitHub requests. Codex can fetch HTTPS text pages and small images from the operator's approved public hosts and use provider-backed live web search. The file and test workers receive no credentials. Repository publication continues to require the repository's existing permissions and approvals.
 
+### Publishing GitHub changes
+
+For publication on the VM, supply the **Reviewed GitHub actions token URL** in the Marketplace wizard. Use a separate fine-grained token limited to the installed repository, with Issues, Contents and Pull requests set to read and write. The VM identity needs secret read access. The publisher receives the value through a private systemd credential. The model and worktree workers receive the operation result.
+
+Codex reads the base SHA using `github_base_branch` and uses `github_publication_actions` to discover action fields. It can propose creating, editing, commenting on or closing its assigned issue, creating an issue branch, publishing a ready PR with UTF-8 file changes, updating its files or description, commenting on it and merging it. PR changes apply to the assigned issue's Symphony branches in the installed repository. A merge checks the reviewed head SHA, the configured base and GitHub's mergeability. Branch rules still apply. Each proposal expires in two hours.
+
+1. Codex calls `github_propose` with a unique request key and the complete action. It gives the operator the returned ID and SHA-256 digest. Retrying the request key retrieves the same proposal.
+2. On the VM, run `sudo symphony-github-publication review --id "$id"`. Check the repository, base, issue, action and every file or text change. Obtain the immutable repository ID from `gh api repos/OWNER/REPO --jq .node_id` using a trusted account.
+3. Approve the reviewed proposal with `sudo symphony-github-publication approve --id "$id" --confirm "$digest" --repository-id "$repo_id"`. Codex calls `github_execute_approved` with the ID and digest and reads the receipt with `github_publication_status`. Approval applies to this one action.
+
+If the write credential is bound to an operator environment, leave the wizard's writer URL empty. After Codex requests execution, run `sudo symphony-github-publication claim --id "$id" --confirm "$digest"` on the VM. Transfer that JSON over an authenticated operator channel. Use the matching release's publisher on the credentialed machine and record its JSON receipt on the VM.
+
+```sh
+python3 -I -B deploy/azure-marketplace/github_publication.py publish \
+  --confirm "$digest" --repository "$owner/$repo" --repository-id "$repo_id" \
+  --base "$base" < claimed.json > receipt.json
+sudo symphony-github-publication record --id "$id" --confirm "$digest" < receipt.json
+```
+
+Use one trusted external publisher and keep its persistent replay journal. Repeating a completed submission returns the stored receipt. If a request stopped while applying, inspect the issue, comment, branch or PR on GitHub and reconcile the exact effect before recording its receipt. GitHub comments, new issues and PR bodies carry the proposal ID. Branch names include both the assigned issue and proposal ID. The reviewed `read_issue` and `read_pull_request` operations also support private repository reads through the operator credential.
+
 **Codex tool configuration.** Each issue has a persistent `/home/symphony/.codex/issues/<issue-key>/config.toml`. Codex can inspect the tool catalog, read this file and save a new revision with `list_tool_catalog`, `read_tool_config` and `save_tool_config`. The next Codex session for that issue loads the chosen web search mode and MCP tools. Other issues retain their own choices. This configuration enables two OpenAI documentation tools.
 
 ```toml
@@ -97,7 +122,7 @@ Run Microsoft's [ARM template test toolkit](https://learn.microsoft.com/en-us/az
 
 The Marketplace wizard and `setup-symphony.sh` use the same Symphony installer to generate the initial workflow. Set the repository, base branch, execution labels, instructions and runtime limits in **GitHub and runtime**. Fresh installs poll every 600 seconds, allow five concurrent agents and allow 20 turns per run. The one-hour turn timeout and five-minute stall timeout are separate controls. Azure supplies the instance identity, private listener, Key Vault references and durable container paths.
 
-The default instructions cover issue comments and attachments, dependencies, build and test, a ready-for-review PR with `Closes #xx`, and review follow-up after an AI response or 30 minutes. Any GitHub write or merge requires the corresponding repository permissions and branch approvals. With the recommended read-only tracker token, a maintainer performs those steps. The instructions do not grant credentials or approve a lease.
+The default instructions cover issue comments and attachments, dependencies, build and test, a ready-for-review PR with `Closes #xx`, and review follow-up after an AI response or 30 minutes. Codex publishes changes through the reviewed GitHub actions above. The repository permissions, branch rules and managed lease govern execution.
 
 After deployment, sign in as an Entra operator and open **WORKFLOW.md → Expand editor**. Edit the Markdown instructions and these YAML fields, then choose **Save WORKFLOW.md**.
 

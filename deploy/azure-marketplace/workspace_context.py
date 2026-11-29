@@ -101,10 +101,6 @@ def read_web(url, hosts):
 
 
 def github_context(action, number, config, token, page=1):
-    if type(number) is not int or not 1 <= number <= 2_147_483_647:
-        raise ValueError("Supply a positive GitHub issue or pull request number.")
-    if type(page) is not int or not 1 <= page <= 2_147_483_647:
-        raise ValueError("Supply a positive comment page.")
     base = "https://api.github.com/repos/" + "/".join(quote(config[k], safe="") for k in ("githubOwner", "githubRepo"))
     headers = {"Accept": "application/vnd.github+json", "X-GitHub-Api-Version": "2022-11-28"}
     if token:
@@ -113,8 +109,20 @@ def github_context(action, number, config, token, page=1):
     def get(path):
         return json.loads(fetch(base + path, {"api.github.com"}, headers)[2])
 
+    if action == "github_base_branch":
+        branch = config["baseBranch"]
+        return {"repositoryId": get("")["node_id"], "base": branch,
+                "baseSha": get("/git/ref/heads/" + quote(branch, safe="/"))["object"]["sha"]}
+    return github_item(get, action, number, page)
+
+
+def github_item(get, action, number, page=1):
+    if type(number) is not int or not 1 <= number <= 2_147_483_647:
+        raise ValueError("Supply a positive GitHub issue or pull request number.")
+    if type(page) is not int or not 1 <= page <= 2_147_483_647:
+        raise ValueError("Supply a positive comment page.")
     issue = get(f"/{'issues' if action == 'github_issue' else 'pulls'}/{number}")
-    result = {key: issue.get(key) for key in ("number", "title", "state", "body", "html_url")}
+    result = {key: issue.get(key) for key in ("number", "title", "state", "body", "html_url", "updated_at")}
     result["milestone"] = (issue.get("milestone") or {}).get("title")
     result["labels"] = [label["name"] for label in issue.get("labels", [])]
     def notes(route):
@@ -123,6 +131,7 @@ def github_context(action, number, config, token, page=1):
                  "state": row.get("state"), "url": row.get("html_url")} for row in rows]
     result["comments"] = notes(f"/issues/{number}/comments")
     if action == "github_pull_request":
+        result.update(headSha=issue["head"]["sha"], baseSha=issue["base"]["sha"], merged=issue["merged"])
         result["reviews"] = notes(f"/pulls/{number}/reviews")
         result["reviewComments"] = notes(f"/pulls/{number}/comments")
     result["nextPage"] = page + 1 if any(len(result.get(k, [])) == 10 for k in ("comments", "reviews", "reviewComments")) else None
@@ -146,8 +155,9 @@ def main():
         creds = Path(os.environ["CREDENTIALS_DIRECTORY"])
         if action == "read_web" and set(args) == {"url"} and isinstance(args["url"], str):
             result = read_web(args["url"], set(json.loads((creds / "catalog").read_text())["webHosts"]))
-        elif action in {"github_issue", "github_pull_request"} and {"number"} <= set(args) <= {"number", "page"}:
-            result = github_context(action, args["number"], json.loads((creds / "config").read_text()),
+        elif (action == "github_base_branch" and not args or
+              action in {"github_issue", "github_pull_request"} and {"number"} <= set(args) <= {"number", "page"}):
+            result = github_context(action, args.get("number"), json.loads((creds / "config").read_text()),
                                     (creds / "github").read_text().strip(), args.get("page", 1))
         else:
             raise ValueError("Unsupported context request.")

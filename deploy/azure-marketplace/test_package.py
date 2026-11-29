@@ -46,6 +46,14 @@ class MarketplacePackageTest(unittest.TestCase):
         self.assertIn('MarketplaceReporting__ProofHash=$options_hash', script)
         self.assertNotIn('MarketplaceReporting__Proof=$options_proof', script)
 
+    def test_separate_writer_reference_and_versioned_aliases(self):
+        tracker = self.config()["githubSecret"]
+        self.assertEqual(self.validate({"githubWriteSecret": tracker + "/" + "a" * 32}).returncode, 1)
+        writer = tracker.rsplit("/", 1)[0] + "/reviewed-writer"
+        self.assertEqual(self.validate({"githubWriteSecret": writer}).returncode, 0)
+        self.assertNotEqual(self.validate({"githubWriteSecret": writer, "publisherSecret": writer}).returncode, 0)
+
+
     def test_wizard_uses_installer_instructions_and_limits(self):
         step = next(step for step in self.ui['parameters']['steps'] if step['name'] == 'workflow')
         fields = {field['name']: field for field in step['elements']}
@@ -145,7 +153,10 @@ class MarketplacePackageTest(unittest.TestCase):
         run = resources[-1]['properties']
         self.assertTrue(run['treatFailureAsDeploymentFailure'])
         self.assertFalse(run['asyncExecution'])
-        self.assertEqual(self.bootstrap.read_bytes(),base64.b64decode(self.template['variables']['bootstrap']))
+        entry = (package.ROOT / 'install-image.sh').read_bytes()
+        self.assertEqual(entry, base64.b64decode(self.template['variables']['bootstrap']))
+        self.assertIn(b'docker cp "$container:/opt/symphony/marketplace-host/."', entry)
+        self.assertNotIn('markdownProfileExport', self.template['variables'])
 
     def test_wizard_deploys_with_azure_recovery_public_key(self):
         wizard = self.ui['parameters']
