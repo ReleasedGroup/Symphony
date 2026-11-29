@@ -1,8 +1,9 @@
 #!/usr/bin/env node
 // Synthetic app-server peer. No model call or GitHub transport.
-const fs = require("node:fs");
-const readline = require("node:readline");
-const assert = require("node:assert/strict");
+(async () => {
+const fs = await import("node:fs");
+const readline = await import("node:readline");
+const {default: assert} = await import("node:assert/strict");
 const send = message => console.log(JSON.stringify(message));
 readline.createInterface({input: process.stdin}).on("line", line => {
   const {method, params, id} = JSON.parse(line);
@@ -24,3 +25,5 @@ readline.createInterface({input: process.stdin}).on("line", line => {
   }
   if (method === "shutdown") { send({id,result:{}}); process.exit(0); }
 });
+
+})();
