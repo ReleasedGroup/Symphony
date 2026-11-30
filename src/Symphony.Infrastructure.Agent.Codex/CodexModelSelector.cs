@@ -2,11 +2,14 @@ using System.Text.Json;
 
 namespace Symphony.Infrastructure.Agent.Codex;
 
+public sealed record CodexReasoningOption(string Effort, string? Description);
+
+public sealed record CodexModelOption(string Id, string Model, string DisplayName, bool IsDefault, bool IsHidden,
+    string? DefaultReasoningEffort, IReadOnlyList<CodexReasoningOption> ReasoningEfforts);
+
 internal static class CodexModelSelector
 {
-    internal sealed record Model(string Id, bool IsDefault, bool IsHidden);
-
-    internal sealed record Page(IReadOnlyList<Model> Models, string? NextCursor);
+    internal sealed record Page(IReadOnlyList<CodexModelOption> Models, string? NextCursor);
 
     public static Page? ParsePage(JsonElement response)
     {
@@ -29,7 +32,7 @@ internal static class CodexModelSelector
             nextCursor = cursor.ValueKind == JsonValueKind.String ? cursor.GetString() : null;
         }
 
-        var models = new List<Model>();
+        var models = new List<CodexModelOption>();
         foreach (var item in data.EnumerateArray())
         {
             if (item.ValueKind != JsonValueKind.Object)
@@ -37,12 +40,14 @@ internal static class CodexModelSelector
                 continue;
             }
 
-            var id = GetModelId(item);
+            var model = StringProperty(item, "model");
+            var id = StringProperty(item, "id") ?? model;
             if (!string.IsNullOrWhiteSpace(id))
             {
-                models.Add(new Model(id,
+                models.Add(new CodexModelOption(id, model ?? id, StringProperty(item, "displayName") ?? id,
                     item.TryGetProperty("isDefault", out var isDefault) && isDefault.ValueKind == JsonValueKind.True,
-                    item.TryGetProperty("hidden", out var hidden) && hidden.ValueKind == JsonValueKind.True));
+                    item.TryGetProperty("hidden", out var hidden) && hidden.ValueKind == JsonValueKind.True,
+                    StringProperty(item, "defaultReasoningEffort"), ReadEfforts(item)));
             }
         }
 
@@ -57,25 +62,26 @@ internal static class CodexModelSelector
         }
 
         var models = pages.SelectMany(page => page.Models).ToArray();
-        if (models.Any(model => model.Id.Equals(selectedModel, StringComparison.OrdinalIgnoreCase)))
+        if (models.Any(model => model.Id.Equals(selectedModel, StringComparison.OrdinalIgnoreCase) ||
+                                model.Model.Equals(selectedModel, StringComparison.OrdinalIgnoreCase)))
         {
             return null;
         }
 
-        return models.FirstOrDefault(model => model.IsDefault && !model.IsHidden)?.Id
-            ?? models.FirstOrDefault(model => !model.IsHidden)?.Id;
+        return models.FirstOrDefault(model => model.IsDefault && !model.IsHidden)?.Model
+            ?? models.FirstOrDefault(model => !model.IsHidden)?.Model;
     }
 
-    private static string? GetModelId(JsonElement item)
+    private static IReadOnlyList<CodexReasoningOption> ReadEfforts(JsonElement item)
     {
-        foreach (var key in new[] { "id", "model" })
-        {
-            if (item.TryGetProperty(key, out var value) && value.ValueKind == JsonValueKind.String)
-            {
-                return value.GetString();
-            }
-        }
-
-        return null;
+        if (!item.TryGetProperty("supportedReasoningEfforts", out var efforts) || efforts.ValueKind != JsonValueKind.Array)
+            return [];
+        return efforts.EnumerateArray()
+            .Where(e => e.ValueKind == JsonValueKind.Object && !string.IsNullOrWhiteSpace(StringProperty(e, "reasoningEffort")))
+            .Select(e => new CodexReasoningOption(StringProperty(e, "reasoningEffort")!, StringProperty(e, "description")))
+            .DistinctBy(e => e.Effort).ToArray();
     }
+
+    private static string? StringProperty(JsonElement item, string key) =>
+        item.TryGetProperty(key, out var value) && value.ValueKind == JsonValueKind.String ? value.GetString() : null;
 }

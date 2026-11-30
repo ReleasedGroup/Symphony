@@ -251,28 +251,8 @@ public sealed partial class CodexAgentRunner(
 
         try
         {
-            await SendRequestAsync(
-                process.StandardInput,
-                requestId: 1,
-                method: "initialize",
-                @params: new
-                {
-                    clientInfo = new { name = ClientName, version = SymphonyProductInfo.ProtocolVersion },
-                    capabilities = BuildCapabilities(request)
-                },
-                cancellationToken);
-
-            using (var initializeResponse = await ReadResponseAsync(
-                       protocolReader,
-                       expectedRequestId: 1,
-                       onUpdate,
-                       request.ReadTimeoutMs,
-                       cancellationToken))
-            {
-                EnsureNoProtocolError(initializeResponse.RootElement, "initialize");
-            }
-
-            await SendNotificationAsync(process.StandardInput, "initialized", new { }, cancellationToken);
+            await InitializeAppServerAsync(process.StandardInput, protocolReader, BuildCapabilities(request),
+                onUpdate, request.ReadTimeoutMs, cancellationToken);
 
             var modelCatalog = IsDirectCodexCliAppServerCommand(request.Command)
                 ? await ReadModelCatalogAsync(process.StandardInput, protocolReader, onUpdate,
@@ -877,12 +857,25 @@ public sealed partial class CodexAgentRunner(
     private static bool IsDirectCodexCliAppServerCommand(string command)
         => Regex.IsMatch(command, @"\bcodex(?:\.exe|\.cmd)?\s+app-server\b", RegexOptions.IgnoreCase);
 
+    private static async Task InitializeAppServerAsync(StreamWriter stdin, ProtocolReader reader, object capabilities,
+        Func<AgentRunUpdate, CancellationToken, Task>? onUpdate, int readTimeoutMs, CancellationToken ct)
+    {
+        await SendRequestAsync(stdin, 1, "initialize", new
+        {
+            clientInfo = new { name = ClientName, version = SymphonyProductInfo.ProtocolVersion }, capabilities
+        }, ct);
+        using var response = await ReadResponseAsync(reader, 1, onUpdate, readTimeoutMs, ct);
+        EnsureNoProtocolError(response.RootElement, "initialize");
+        await SendNotificationAsync(stdin, "initialized", new { }, ct);
+    }
+
     private static async Task<IReadOnlyList<CodexModelSelector.Page>?> ReadModelCatalogAsync(
         StreamWriter stdin,
         ProtocolReader protocolReader,
         Func<AgentRunUpdate, CancellationToken, Task>? onUpdate,
         int readTimeoutMs,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        bool includeHidden = true)
     {
         var pages = new List<CodexModelSelector.Page>();
         var seenCursors = new HashSet<string>(StringComparer.Ordinal);
@@ -890,8 +883,8 @@ public sealed partial class CodexAgentRunner(
         for (var pageNumber = 0; pageNumber < 100; pageNumber++)
         {
             var parameters = cursor is null
-                ? (object)new { limit = 100, includeHidden = true }
-                : new { limit = 100, includeHidden = true, cursor };
+                ? (object)new { limit = 100, includeHidden }
+                : new { limit = 100, includeHidden, cursor };
             await SendRequestAsync(stdin, 5, "model/list", parameters, cancellationToken);
             using var response = await ReadResponseAsync(protocolReader, 5, onUpdate, readTimeoutMs, cancellationToken);
             try

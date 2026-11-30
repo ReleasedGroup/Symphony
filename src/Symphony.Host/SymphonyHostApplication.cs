@@ -423,6 +423,8 @@ internal static class SymphonyHostApplication
         var configs = app.MapGroup("/api/v1/config").AddEndpointFilter(OperatorAccess.Filter)
             .WithMetadata(new Microsoft.AspNetCore.Mvc.RequestSizeLimitAttribute(2 * 1024 * 1024));
         configs.MapGet("", (InstanceConfigFiles files) => Results.Ok(files.Available));
+        configs.MapPost("/codex/model-options", (InstanceConfigFiles.ModelEdit edit, InstanceConfigFiles files, CancellationToken ct) =>
+            files.ModelOptions(edit, ct));
         configs.MapGet("/{kind}", (string kind, InstanceConfigFiles files, CancellationToken ct) =>
             files.Access(kind, null, false, ct));
         configs.MapPut("/{kind}", async (string kind, InstanceConfigFiles.Edit edit, InstanceConfigFiles files, ILogger<InstanceConfigFiles> logger, CancellationToken ct) =>

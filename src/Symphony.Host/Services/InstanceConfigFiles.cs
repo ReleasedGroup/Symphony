@@ -2,6 +2,7 @@ using System.Diagnostics;
 using System.Text;
 
 using Microsoft.Data.Sqlite;
+using Symphony.Infrastructure.Agent.Codex;
 using Symphony.Infrastructure.Workflows;
 
 namespace Symphony.Host.Services;
@@ -10,6 +11,7 @@ internal sealed class InstanceConfigFiles(IHostEnvironment host, IConfiguration 
 {
     private const int MaxBytes = 256 * 1024;
     internal sealed record Edit(string? Text, string? ExpectedRevision);
+    internal sealed record ModelEdit(string? Text, CodexModelDraft.Selection? Selection);
     internal sealed record Document(string Name, string Text, string Revision, bool HasMaskedValues, bool Managed, string? ValidationError = null);
     private sealed record Target(string Path, bool Toml = false, bool Catalog = false);
     private bool Managed => configuration["MarketplaceReporting:ProofHash"] is not null;
@@ -29,6 +31,25 @@ internal sealed class InstanceConfigFiles(IHostEnvironment host, IConfiguration 
     }
 
     internal IEnumerable<string> Available => Managed && configuration["MarketplaceReporting:InstalledCodexPath"] is null ? [] : new[] { "codex", "host", "tools" }.Where(key => Resolve(key) is not null);
+
+    internal async Task<IResult> ModelOptions(ModelEdit edit, CancellationToken ct)
+    {
+        if (!Available.Contains("codex")) return Error(403, "Upgrade this Marketplace installation to enable instance configuration.");
+        if (edit.Text is null || Encoding.UTF8.GetByteCount(edit.Text) > MaxBytes)
+            return Error(400, "Configuration must be at most 256 KiB.");
+        try
+        {
+            var draft = new CodexModelDraft(edit.Text);
+            var current = draft.Read();
+            var models = await CodexAgentRunner.ListModelsAsync(ct);
+            if (models.Count == 0) return Error(503, "Codex reported no available models. Check its configuration and try again.");
+            if (edit.Selection is null) return Results.Ok(new { models, current });
+            edit.Selection.Validate(models);
+            return Results.Ok(new { text = draft.Apply(current, edit.Selection) });
+        }
+        catch (InvalidDataException ex) { return Error(400, ex.Message); }
+        catch (IOException ex) { return Error(503, ex.Message); }
+    }
 
     internal async Task<IResult> Access(string kind, Edit? edit, bool save, CancellationToken ct)
     {

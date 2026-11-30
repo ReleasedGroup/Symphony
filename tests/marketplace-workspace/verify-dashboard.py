@@ -7,6 +7,7 @@ from pathlib import Path
 import secrets
 import subprocess
 import time
+import tomllib
 from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 
@@ -74,18 +75,36 @@ def catalog_with_fixture(text):
     return json.dumps(catalog)
 
 
+def codex_with_fixture(text):
+    text = text.replace('web_search = "live"', 'web_search = "cached"')
+    text += '\n[mcp_servers.fixture_docs]\nurl = "https://docs.example.invalid/mcp"\nenabled_tools = ["lookup"]\nenabled = false\n'
+    path = "config/codex/model-options"
+    with http(path, "POST", {"text": text}) as response:
+        models = json.load(response)["models"]
+    assert models and all(not model["isHidden"] for model in models)
+    choices = [model for model in models if model["reasoningEfforts"]]
+    selected = next((model for model in choices if not model["isDefault"]), choices[0])
+    levels = [level["effort"] for level in selected["reasoningEfforts"]]
+    effort = next((level for level in levels if level != selected["defaultReasoningEffort"]), levels[0])
+    selection = {"model": selected["model"], "reasoningEffort": effort}
+    with http(path, "POST", {"text": text, "selection": selection}) as response:
+        draft = json.load(response)["text"]
+    assert tomllib.loads(draft) == {**tomllib.loads(text), "model": selected["model"], "model_reasoning_effort": effort}
+    return draft
+
+
 def verify():
     with engine():
-        for route in ("config/codex", "logs/export"):
+        for route, method, payload in (("config/codex", "GET", None), ("logs/export", "GET", None),
+                                       ("config/codex/model-options", "POST", {"text": ""})):
             try:
-                http(route, headers={}).close()
+                http(route, method, payload, headers={}).close()
                 raise AssertionError("Operator proof required")
             except HTTPError as error:
                 assert error.code == 403
         assert set(get("config")) == {"codex", "host", "tools"}
         edit("tools", catalog_with_fixture)
-        codex = edit("codex", lambda text: 'model_reasoning_effort = "low"\n' + text.replace('web_search = "live"', 'web_search = "cached"') +
-                     '\n[mcp_servers.fixture_docs]\nurl = "https://docs.example.invalid/mcp"\nenabled_tools = ["lookup"]\nenabled = false\n')
+        codex = edit("codex", codex_with_fixture)
         assert Path(os.environ["CODEX_HOME"], "config.toml").read_text() == codex["text"]
         rejected = {"text": codex["text"].replace("shell_tool = false", "shell_tool = true"), "expectedRevision": codex["revision"]}
         try:

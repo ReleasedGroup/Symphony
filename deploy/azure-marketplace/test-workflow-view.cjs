@@ -7,6 +7,7 @@ const assets = resolve(__dirname, "../../src/Symphony.Host/wwwroot/assets");
 const url = text => "data:text/javascript;base64," + Buffer.from(text).toString("base64");
 const ui = url(fs.readFileSync(resolve(assets, "ui.js"), "utf8"));
 const mcp = url(fs.readFileSync(resolve(assets, "codex-mcp.js"), "utf8").replace('"./ui.js"', JSON.stringify(ui)));
+const models = url(fs.readFileSync(resolve(assets, "codex-models.js"), "utf8").replace('"./ui.js"', JSON.stringify(ui)));
 const elements = new Map(), listeners = {};
 const element = id => {
   if (!elements.has(id)) elements.set(id, { innerHTML: "", value: "", dataset: {}, classList: { toggle() {} }, setSelectionRange() {}, focus() {} });
@@ -38,7 +39,8 @@ global.fetch = async (path, options) => {
   assert.equal(appendMcp("", "docs", "https://example.com", []), '[mcp_servers."docs"]\nurl = "https://example.com"\n');
   assert.equal(appendMcp("# existing\n\n", "docs", "https://example.com", []), '# existing\n\n[mcp_servers."docs"]\nurl = "https://example.com"\n');
   const { openConfig, hasDraft } = await import(url(fs.readFileSync(resolve(assets, "configuration.js"), "utf8")
-    .replace('"./ui.js"', JSON.stringify(ui)).replace('"./codex-mcp.js"', JSON.stringify(mcp))));
+    .replace('"./ui.js"', JSON.stringify(ui)).replace('"./codex-mcp.js"', JSON.stringify(mcp))
+    .replace('"./codex-models.js"', JSON.stringify(models))));
   const panel = element("view-config");
   await openConfig("workflow");
   assert.match(panel.innerHTML, /readonly/); assert.doesNotMatch(panel.innerHTML, /data-edit="save"/);
@@ -47,6 +49,7 @@ global.fetch = async (path, options) => {
   await openConfig("codex");
   assert.match(panel.innerHTML, /<h2>config.toml<\/h2>/);
   assert.match(element("edit-feedback").innerHTML, /Upgrade/); assert.doesNotMatch(panel.innerHTML, /data-edit="mcp"/);
+  assert.doesNotMatch(panel.innerHTML, /data-edit="model"/);
   available = ["codex", "host", "tools"]; access = "scoped";
   click("reload"); await new Promise(setImmediate);
   await openConfig("workflow");
@@ -55,6 +58,7 @@ global.fetch = async (path, options) => {
   await openConfig("codex");
   assert.match(panel.innerHTML, /<label for="config-source">TOML source/);
   assert.match(panel.innerHTML, /data-edit="mcp"/);
+  assert.match(panel.innerHTML, /data-edit="model"/);
   const input = element("config-source"); input.id = "config-source"; input.value = "# Draft\n" + source;
   listeners.input({ target: input }); assert.equal(hasDraft(), true);
   await openConfig("host"); await openConfig("codex"); assert.match(panel.innerHTML, /# Draft/);

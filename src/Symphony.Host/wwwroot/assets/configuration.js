@@ -1,5 +1,6 @@
 import { el, html, icon, request, send } from "./ui.js";
 import { addMcpServer } from "./codex-mcp.js";
+import { chooseCodexModel } from "./codex-models.js";
 
 const files = {
   workflow: ["WORKFLOW.md", "YAML + Markdown", "file-text"],
@@ -46,8 +47,8 @@ async function read(key) {
 
 function guidance(key, entry) {
   if (key === "codex") return entry?.managed ?
-    "Edit the instance TOML or add an MCP from the tool catalog. The deployment supplies the provider and sandbox." :
-    "Edit the service account’s TOML directly or use the form to add an HTTPS MCP server.";
+    "Choose a model and reasoning level, edit the instance TOML or add an MCP from the tool catalog. The deployment supplies the provider and sandbox." :
+    "Choose a model and reasoning level, edit the service account’s TOML or add an HTTPS MCP server.";
   if (key === "tools") return "Register HTTPS MCP endpoints and their allowed tools, and the hosts workers may read. Changes apply to subsequent tool calls and sessions.";
   if (key === "host") return entry?.managed ?
     "Set logging levels, coordination lease TTL and runtime defaults. Restart Symphony to apply startup settings. Azure supplies identity, storage and HTTP binding." :
@@ -77,7 +78,8 @@ function draw() {
       <button data-part="frontMatterText" aria-pressed="${field === "frontMatterText"}">Workflow YAML</button>
       <button data-part="promptTemplate" aria-pressed="${field === "promptTemplate"}">Worker instructions</button></div>` : ""}
     ${entry?.original ? `<div class="${active === "codex" ? "source-toolbar" : "sr-only"}"><label for="config-source">${label}</label>
-      ${active === "codex" && !entry.readOnly ? `<button class="button" data-edit="mcp" ${entry.busy ? "disabled" : ""}>${icon("plug")} Add MCP server</button>` : ""}</div>
+      ${active === "codex" && !entry.readOnly ? `<div class="source-actions"><button class="button" data-edit="model" ${entry.busy ? "disabled" : ""}>${icon("adjustments-horizontal")} Model and reasoning</button>
+        <button class="button" data-edit="mcp" ${entry.busy ? "disabled" : ""}>${icon("plug")} Add MCP server</button></div>` : ""}</div>
       <textarea id="config-source" class="source" spellcheck="false" autocapitalize="off" autocomplete="off" ${entry.busy || entry.readOnly ? "readonly" : ""}>
 ${html(entry.draft[field])}</textarea>
       <div class="editor-meta"><span>${icon("git-branch")} Revision <code>${html(revision?.slice(0, 9).toLowerCase() || "unknown")}</code></span>
@@ -114,6 +116,8 @@ function chrome() {
   const save = document.querySelector('[data-edit="save"]'), validate = document.querySelector('[data-edit="validate"]');
   if (save) save.disabled = !entry.dirty || entry.busy;
   if (validate) validate.disabled = entry.busy;
+  const model = document.querySelector('[data-edit="model"]');
+  if (model) model.disabled = entry.busy || (!!entry.original.validationError && !entry.dirty);
 }
 
 function changeSource(value) {
@@ -152,19 +156,23 @@ document.addEventListener("click", event => {
   const action = event.target.closest("[data-edit]")?.dataset.edit;
   if (action === "reload" && (!entries.get(active)?.dirty || window.confirm("Discard your unsaved changes and reload this file?"))) void read(active);
   if (action === "save" || action === "validate") void write(active, action === "validate");
-  if (action === "mcp") void insertMcp();
+  if (action === "mcp" || action === "model") void editCodexDraft(action);
   if (action === "report") void reporting();
 });
 
-async function insertMcp() {
+async function editCodexDraft(action) {
   const entry = entries.get("codex");
   if (active !== "codex" || !entry?.draft || entry.busy || entry.readOnly) return;
   const text = entry.draft.text;
-  const updated = await addMcpServer(text, entry.original.revision, entry.managed);
+  const updated = action === "model" ? await chooseCodexModel(text) : await addMcpServer(text, entry.original.revision, entry.managed);
   if (updated === undefined || active !== "codex" || entries.get("codex") !== entry || entry.draft.text !== text) return;
   const source = el("config-source");
   source.value = updated;
   changeSource(updated);
+  if (action === "model") {
+    entry.message = "Model settings added to the draft. Save changes to use them for new sessions.";
+    chrome(); return;
+  }
   source.focus();
   source.setSelectionRange(source.value.length, source.value.length);
   source.scrollTop = source.scrollHeight;
