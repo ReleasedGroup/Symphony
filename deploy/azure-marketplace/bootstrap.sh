@@ -522,6 +522,7 @@ RuntimeMaxSec=180
 LoadCredential=config:/etc/symphony-marketplace/config.json
 LoadCredential=generation:/etc/symphony-marketplace/generation
 LoadCredential=writer:/run/symphony-publication/writer
+LoadCredential=github:/run/symphony-markdown/github
 ExecStart=/usr/bin/python3 -I -B /usr/local/lib/symphony-docs/github_publication.py --socket
 PUBLICATION_SERVICE
 cat > /etc/systemd/system/symphony-docs-isolation.socket <<'DOCS_UNIT'

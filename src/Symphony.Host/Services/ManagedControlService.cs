@@ -45,6 +45,10 @@ public sealed class ManagedControlService(
         var activeRuns = await dbContext.Runs
             .AsNoTracking()
             .CountAsync(run => run.Status == RunStatusNames.Running, cancellationToken);
+        var cleanupLeases = await dbContext.InstanceLeases.AsNoTracking()
+            .Where(lease => lease.LeaseName.StartsWith(WorkerLeaseNames.CleanupPrefix))
+            .Select(lease => lease.ExpiresAtUtc).ToListAsync(cancellationToken);
+        activeRuns += cleanupLeases.Count(expiry => expiry > timeProvider.GetUtcNow());
         var pendingRetries = await dbContext.RetryQueue
             .AsNoTracking()
             .CountAsync(cancellationToken);

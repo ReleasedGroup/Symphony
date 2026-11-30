@@ -34,6 +34,7 @@ public sealed partial class OrchestrationTickService
             await ReleaseReopenedCleanupReservationAsync(issueId, instanceId, cancellationToken);
             return;
         }
+        long claimId;
         await using (var reservation = await dbContext.Database.BeginTransactionAsync(cancellationToken))
         {
             if (await dbContext.Runs.AnyAsync(
@@ -77,6 +78,7 @@ public sealed partial class OrchestrationTickService
             cleanupClaim.UpdatedAtUtc = timeProvider.GetUtcNow();
             cleanupClaim.ReleasedAtUtc = null;
             await dbContext.SaveChangesAsync(cancellationToken);
+            claimId = cleanupClaim.Id;
             await reservation.CommitAsync(cancellationToken);
         }
 
@@ -124,13 +126,27 @@ public sealed partial class OrchestrationTickService
                 return;
             }
 
-            var result = await workspaceManager.CleanupIssueWorkspaceAsync(new WorkspaceCleanupRequest(
+            var ticket = new CleanupReviewTicket(issueId, identifier, claimId, instanceId,
+                currentWorkflow.Runtime.Tracker.Owner, currentWorkflow.Runtime.Tracker.Repo, currentWorkflow.Runtime.Workspace);
+            var receipt = await CleanupReviewReceipt.ReadAsync(dbContext, ticket, cancellationToken);
+            var request = new WorkspaceCleanupRequest(
                 identifier, workflow.Runtime.Workspace.Root, workflow.Runtime.Workspace.SharedClonePath,
                 workflow.Runtime.Workspace.WorktreesRoot, currentWorkflow.Runtime.Hooks.BeforeRemove,
-                currentWorkflow.Runtime.Hooks.TimeoutMs), cancellationToken);
+                currentWorkflow.Runtime.Hooks.TimeoutMs)
+            {
+                BaseBranch = currentWorkflow.Runtime.Workspace.BaseBranch,
+                ReviewedFingerprint = receipt?.Outcome is "discard" or "merged" ? receipt.Fingerprint : null
+            };
+            var result = await workspaceManager.CleanupIssueWorkspaceAsync(request, cancellationToken);
             if (result.Existed && !result.RemovedNow)
             {
-                if (result.PreservedReason is { } reason)
+                if (result.Review is { } review && cleanupWorker is not null)
+                {
+                    if (!(receipt?.Fingerprint == review.Fingerprint && receipt.RetryAfter > timeProvider.GetUtcNow()) &&
+                        !await managedControlService.IsPausedAsync(cancellationToken))
+                        cleanupWorker.Schedule(ticket);
+                }
+                else if (result.PreservedReason is { } reason)
                 {
                     logger.LogInformation("workspace_cleanup_preserved for {IssueId} {IssueIdentifier}. Reason={Reason}",
                         issueId, identifier, reason);
@@ -208,6 +224,7 @@ public sealed partial class OrchestrationTickService
         await dbContext.RetryQueue.Where(entry => entry.IssueId == issueId).ExecuteDeleteAsync(cancellationToken);
         await dbContext.DispatchClaims.Where(entry => entry.IssueId == issueId).ExecuteDeleteAsync(cancellationToken);
         await dbContext.WorkspaceRecords.Where(entry => entry.IssueId == issueId).ExecuteDeleteAsync(cancellationToken);
+        await dbContext.InstanceLeases.Where(lease => lease.LeaseName == WorkerLeaseNames.ForCleanup(issueId)).ExecuteDeleteAsync(cancellationToken);
         foreach (var relatedRunId in relatedRunIds)
         {
             var workerLeasePrefix = WorkerLeaseNames.ForRun(relatedRunId);

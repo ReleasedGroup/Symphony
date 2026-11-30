@@ -362,6 +362,63 @@ public sealed class WorkspaceManagerTests
         }
     }
 
+    [Theory]
+    [InlineData("conflict")]
+    [InlineData("staged")]
+    [InlineData("untracked")]
+    [InlineData("commit")]
+    [Trait("Spec", "17.3")]
+    public async Task ReviewedCleanupBindsRemovalToTheOriginalGitContents(string scenario)
+    {
+        var root = Directory.CreateTempSubdirectory("symphony-cleanup-review-").FullName;
+        try
+        {
+            var origin = Path.Combine(root, "origin");
+            await RunGitAsync(root, ["init", "-b", "main", origin]);
+            await RunGitAsync(origin, ["config", "user.name", "Fixture"]);
+            await RunGitAsync(origin, ["config", "user.email", "fixture@example.com"]);
+            await File.WriteAllTextAsync(Path.Combine(origin, "change.txt"), "base");
+            await RunGitAsync(origin, ["add", "."]);
+            await RunGitAsync(origin, ["commit", "-m", "base"]);
+            var shared = Path.Combine(root, "repo");
+            var trees = Path.Combine(root, "trees");
+            var hooks = new RecordingWorkspaceHookRunner();
+            var manager = new GitWorktreeWorkspaceManager(hooks, NullLogger<GitWorktreeWorkspaceManager>.Instance);
+            var work = await manager.PrepareIssueWorkspaceAsync(new("id", "#12", null, root, shared, trees, "main", origin));
+            var path = work.WorkspacePath;
+            await RunGitAsync(path, ["config", "user.name", "Fixture"]);
+            await RunGitAsync(path, ["config", "user.email", "fixture@example.com"]);
+            var file = Path.Combine(path, scenario == "untracked" ? "new.txt" : "change.txt");
+            await File.WriteAllTextAsync(file, "issue change");
+            if (scenario != "untracked") await RunGitAsync(path, ["add", "change.txt"]);
+            if (scenario is "commit" or "conflict") await RunGitAsync(path, ["commit", "-m", "local issue change"]);
+            if (scenario == "conflict")
+            {
+                await File.WriteAllTextAsync(Path.Combine(origin, "change.txt"), "upstream change");
+                await RunGitAsync(origin, ["commit", "-am", "base change"]);
+                await RunGitAsync(path, ["fetch", "origin", "main"]);
+                Assert.NotEqual(0, (await RunGitAsync(path, ["merge", "FETCH_HEAD"], false)).ExitCode);
+            }
+            var request = new WorkspaceCleanupRequest("#12", root, shared, trees, "before-remove", 1000) { BaseBranch = "main" };
+            var snapshot = (await manager.CleanupIssueWorkspaceAsync(request with { InspectOnly = true })).Review!;
+            Assert.Contains(scenario == "untracked" ? "new.txt" : "issue change", snapshot.Evidence);
+            if (scenario == "conflict") Assert.Contains("upstream change", snapshot.Evidence);
+            Assert.Empty(hooks.Requests);
+            var reviewed = request with { ReviewedFingerprint = snapshot.Fingerprint };
+            await File.AppendAllTextAsync(file, " edit after review");
+            var changed = await manager.CleanupIssueWorkspaceAsync(reviewed);
+            Assert.False(changed.RemovedNow);
+            Assert.NotEqual(snapshot.Fingerprint, changed.Review!.Fingerprint);
+            Assert.Empty(hooks.Requests);
+            var removed = await manager.CleanupIssueWorkspaceAsync(request with { ReviewedFingerprint = changed.Review.Fingerprint });
+            Assert.True(removed.RemovedNow);
+            Assert.False(Directory.Exists(path));
+            Assert.Single(hooks.Requests);
+            Assert.Equal(0, (await RunGitAsync(shared, ["show-ref", "--verify", $"refs/heads/{work.BranchName}"])).ExitCode);
+        }
+        finally { TryDeleteDirectory(root); }
+    }
+
     [Fact]
     public async Task CleanupIssueWorkspaceAsync_ShouldRunBeforeRemoveAndDeleteWorktree()
     {

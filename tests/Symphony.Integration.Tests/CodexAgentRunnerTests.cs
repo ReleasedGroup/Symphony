@@ -11,6 +11,17 @@ namespace Symphony.Integration.Tests;
 
 public sealed class CodexAgentRunnerTests
 {
+    [Fact]
+    public void CleanupGrantMatchesMarketplacePublisherWireFormat()
+    {
+        var query = new TrackerQuery("fixture", "fixture-key", "example", "fixture", ["Open"], [], null);
+        var request = new AgentRunRequest("fixture-id", "#11", "Cleanup", "worktree", "", "codex app-server", 60_000, 1,
+            "never", "workspace-write", "workspace-write", 5000, query, false)
+        { CleanupReview = new WorkspaceCleanupReview("fingerprint", "", "main") };
+        Assert.Equal("1830000060.af4a70200f781c0139b3ca0712313791785f907bd0570050682fbfe69705be8d",
+            CodexAgentRunner.CreateCleanupGrant(request, DateTimeOffset.FromUnixTimeSeconds(1830000000)));
+    }
+
     private const int AppServerHarnessReadTimeoutMs = 60_000;
 
     [Fact]

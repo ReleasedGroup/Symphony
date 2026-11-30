@@ -6,4 +6,9 @@ public sealed record WorkspaceCleanupRequest(
     string SharedClonePath,
     string WorktreesRoot,
     string? BeforeRemoveHook,
-    int HookTimeoutMs);
+    int HookTimeoutMs)
+{
+    public string? BaseBranch { get; init; }
+    public string? ReviewedFingerprint { get; init; }
+    public bool InspectOnly { get; init; }
+}

@@ -15,4 +15,7 @@ public sealed record AgentRunRequest(
     int ReadTimeoutMs,
     TrackerQuery? TrackerQuery = null,
     bool AllowGitHubGraphQlTool = true,
-    bool YieldForMarketplaceMerge = false);
+    bool YieldForMarketplaceMerge = false)
+{
+    public WorkspaceCleanupReview? CleanupReview { get; init; }
+}

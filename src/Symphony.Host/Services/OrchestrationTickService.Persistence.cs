@@ -327,7 +327,7 @@ public sealed partial class OrchestrationTickService
         };
     }
 
-    private static TrackerQuery BuildTrackerQuery(WorkflowDefinition workflowDefinition, string apiKey)
+    internal static TrackerQuery BuildTrackerQuery(WorkflowDefinition workflowDefinition, string apiKey)
     {
         return new TrackerQuery(
             workflowDefinition.Runtime.Tracker.Endpoint,

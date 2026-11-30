@@ -1,6 +1,6 @@
 # Workspace lifecycle cleanup
 
-## Administrator policy (new in this change)
+## Administrator policy
 
 `workspace.cleanup.mode` accepts `retain` (leave workspace and local history),
 `terminal` (only confirmed terminal issues), or `ineligible` (default: existing
@@ -58,16 +58,30 @@ Symphony verifies each link's literal text against its Git index entry and lets
 a removal hook nor a recursive filesystem fallback. Windows reparse points, ignored
 or changed links, and checkouts with links and a configured removal hook are retained.
 
-Uncommitted tracked changes and non-ignored untracked files are preserved for
-recovery. The log records `workspace_cleanup_preserved` and the reason at Information
-level. A later poll reevaluates the checkout. Ignored build output in a link-free
-checkout remains disposable. A sibling `.symphony-cleanup` marker records a verified clean worktree
-before deletion, including file hashes. Later retries after `.git` is partially removed preserve any new or modified files rather than relying solely on the old path marker. Ownership and cleanliness are verified under the shared-clone lock before hooks, and again before removal; copied Git references must match the registration backpointer. Local
-branches are retained. Unknown or dirty directories need operator review; they are
-not forcibly erased. Workspace roots must remain writable only by trusted workers
-and administrators; path checks are not a sandbox against concurrent hostile edits.
+## Recovering leftover issue work
 
-No database migration or service restart is needed to review/test this change.
-Tests use temporary repositories, temporary SQLite files and disposable Windows
-lock fixtures. Applying the new behavior to a deployed service remains a separate
-operational action.
+When a registered issue branch has leftover work, Symphony schedules a Codex cleanup
+review. The poller continues serving other issues. Codex sees the current base,
+local commits, staged edits, merge conflicts and untracked filenames. It reads the
+issue and its previous PRs to determine which changes still belong in the repository.
+
+Codex can finish an open issue PR or publish a follow-up when the previous PR has
+closed. It resolves conflicts and uses the configured repository checks before
+merging. GitHub must confirm a merge into the configured base. If all the remaining
+changes are already integrated, generated or obsolete, Codex records why they can
+be discarded. Pending checks and unsuccessful attempts return to the polling cycle.
+The worker operates without an approval prompt.
+
+The operational log records `workspace_cleanup_review_started` and the review
+outcome, reason and PR number. Symphony stores the decision with the cleanup claim
+and a fingerprint of the branch, index and affected files. Before removing the worktree
+it checks the tracker, claim, location and fingerprint again. Edits made after
+review trigger a fresh assessment. A restart can resume a recorded decision.
+Pausing dispatch defers new model turns. A review already in progress counts as
+an active worker while the instance drains.
+
+Ignored build output in a link-free checkout remains disposable. A sibling
+`.symphony-cleanup` marker records file hashes before deletion so interrupted
+filesystem cleanup can distinguish remaining files from later edits. Local branches
+stay in the shared clone. Workspace roots must be writable only by trusted workers
+and administrators.

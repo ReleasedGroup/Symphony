@@ -445,7 +445,7 @@ public sealed partial class OrchestrationTickService
 
     private static string NormalizeStateKey(string state) => state.Trim().ToLowerInvariant();
 
-    private static bool MatchesTerminalState(string state, IReadOnlyList<string> terminalStates)
+    internal static bool MatchesTerminalState(string state, IReadOnlyList<string> terminalStates)
     {
         if (terminalStates.Count == 0)
         {

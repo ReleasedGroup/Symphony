@@ -1071,8 +1071,9 @@ public sealed partial class OrchestrationTickServiceTests
             string? variablesJson,
             CancellationToken cancellationToken = default)
         {
-            return Task.FromResult(new GitHubGraphQlExecutionResult(true, "{\"data\":{}}"));
+            return Task.FromResult(new GitHubGraphQlExecutionResult(true, GraphQlResponse));
         }
+        public string GraphQlResponse { get; set; } = "{\"data\":{}}";
     }
 
     private sealed class FakeWorkspaceManager : IWorkspaceManager
@@ -1081,6 +1082,7 @@ public sealed partial class OrchestrationTickServiceTests
         public Exception? CleanupException { get; set; }
         public bool WorkspaceRemains { get; set; }
         public bool WorkspaceAbsent { get; set; }
+        public string? ReviewFingerprint { get; set; }
         public Action? OnCleanup { get; set; }
 
         public Task<WorkspacePreparationResult> PrepareIssueWorkspaceAsync(WorkspacePreparationRequest request, CancellationToken cancellationToken = default)
@@ -1094,6 +1096,11 @@ public sealed partial class OrchestrationTickServiceTests
             {
                 throw CleanupException;
             }
+            if (ReviewFingerprint is { } fingerprint && fingerprint != request.ReviewedFingerprint)
+                return Task.FromResult(new WorkspaceCleanupResult("worktree", true, false)
+                {
+                    Review = new WorkspaceCleanupReview(fingerprint, "fixture Git evidence", "main")
+                });
             return Task.FromResult(new WorkspaceCleanupResult($"C:\\tmp\\{request.IssueIdentifier}",
                 Existed: !WorkspaceAbsent, RemovedNow: !WorkspaceRemains && !WorkspaceAbsent));
         }

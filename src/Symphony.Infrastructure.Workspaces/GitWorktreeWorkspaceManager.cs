@@ -9,7 +9,7 @@ using Symphony.Core.Models;
 
 namespace Symphony.Infrastructure.Workspaces;
 
-public sealed class GitWorktreeWorkspaceManager(
+public sealed partial class GitWorktreeWorkspaceManager(
     IWorkspaceHookRunner workspaceHookRunner,
     ILogger<GitWorktreeWorkspaceManager> logger) : IWorkspaceManager
 {
@@ -167,11 +167,13 @@ public sealed class GitWorktreeWorkspaceManager(
                 sharedClonePath,
                 cancellationToken);
 
-            if (!string.IsNullOrWhiteSpace(request.BeforeRemoveHook))
+            if (request.InspectOnly || !string.IsNullOrWhiteSpace(request.BeforeRemoveHook))
             {
-                var inspection = await InspectRemovalAsync(sharedClonePath, worktreePath, cancellationToken);
+                var inspection = await InspectRemovalAsync(sharedClonePath, worktreePath, cancellationToken, request);
                 if (inspection.PreservedReason is { } reason)
-                    return Preserve(worktreePath, reason);
+                    return Preserve(worktreePath, reason) with { Review = inspection.Review };
+                if (request.InspectOnly)
+                    return new WorkspaceCleanupResult(worktreePath, Existed: true, RemovedNow: false);
                 if (inspection.GitOnly)
                     return Preserve(worktreePath, "The before_remove hook would run in a checkout containing symbolic links.");
                 try
@@ -179,7 +181,7 @@ public sealed class GitWorktreeWorkspaceManager(
                     await workspaceHookRunner.RunHookAsync(
                         new WorkspaceHookRequest(
                             HookName: "before_remove",
-                            Script: request.BeforeRemoveHook,
+                            Script: request.BeforeRemoveHook!,
                             WorkspacePath: worktreePath,
                             TimeoutMs: request.HookTimeoutMs,
                             IssueIdentifier: request.IssueIdentifier),
@@ -198,7 +200,7 @@ public sealed class GitWorktreeWorkspaceManager(
                 }
             }
 
-            result = await RemoveWorktreePathAsync(sharedClonePath, worktreePath, cancellationToken);
+            result = await RemoveWorktreePathAsync(sharedClonePath, worktreePath, cancellationToken, request);
         }
         finally
         {
@@ -348,16 +350,16 @@ public sealed class GitWorktreeWorkspaceManager(
     private static WorkspaceCleanupResult Preserve(string path, string reason) =>
         new(path, Existed: true, RemovedNow: false) { PreservedReason = reason };
 
-    private sealed record RemovalInspection(string? PreservedReason = null, bool GitOnly = false);
+    private sealed record RemovalInspection(string? PreservedReason = null, bool GitOnly = false, WorkspaceCleanupReview? Review = null);
 
     private async Task<WorkspaceCleanupResult> RemoveWorktreePathAsync(
         string sharedClonePath,
         string worktreePath,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken, WorkspaceCleanupRequest? request = null)
     {
-        var inspection = await InspectRemovalAsync(sharedClonePath, worktreePath, cancellationToken);
+        var inspection = await InspectRemovalAsync(sharedClonePath, worktreePath, cancellationToken, request);
         if (inspection.PreservedReason is { } reason)
-            return Preserve(worktreePath, reason);
+            return Preserve(worktreePath, reason) with { Review = inspection.Review };
         var marker = worktreePath + ".symphony-cleanup";
         if (inspection.GitOnly)
         {
@@ -397,7 +399,8 @@ public sealed class GitWorktreeWorkspaceManager(
         return new WorkspaceCleanupResult(worktreePath, Existed: true, RemovedNow: false);
     }
 
-    private async Task<RemovalInspection> InspectRemovalAsync(string sharedClonePath, string worktreePath, CancellationToken cancellationToken)
+    private async Task<RemovalInspection> InspectRemovalAsync(string sharedClonePath, string worktreePath, CancellationToken cancellationToken,
+        WorkspaceCleanupRequest? request = null)
     {
         WorkspacePathSafety.EnsureNoReparsePoints(worktreePath);
         var marker = worktreePath + ".symphony-cleanup";
@@ -428,16 +431,17 @@ public sealed class GitWorktreeWorkspaceManager(
             }
             if (status.ExitCode != 0)
                 return new RemovalInspection("Git could not verify the checkout status.");
+            var links = EnumerateRemovalLinks(worktreePath, cancellationToken).ToArray();
+            if (links.Length > 0 && (OperatingSystem.IsWindows() || !await AreUnchangedGitLinksAsync(worktreePath, links, cancellationToken)))
+                return new RemovalInspection("The checkout contains an unverified symbolic link or junction.");
+            if (links.Length > 0 && !string.IsNullOrWhiteSpace(request?.BeforeRemoveHook))
+                return new RemovalInspection("The before_remove hook would run in a checkout containing symbolic links.");
+            if (request?.BaseBranch is { } baseBranch)
+                return await InspectReviewableChangesAsync(worktreePath, branch.Stdout.Trim(), baseBranch, status.Stdout,
+                    links.Length > 0, request, cancellationToken);
             if (!string.IsNullOrWhiteSpace(status.Stdout))
                 return new RemovalInspection("The checkout contains uncommitted files.");
-
-            var links = EnumerateRemovalLinks(worktreePath, cancellationToken).ToArray();
-            if (links.Length > 0)
-            {
-                if (!OperatingSystem.IsWindows() && await AreUnchangedGitLinksAsync(worktreePath, links, cancellationToken))
-                    return new RemovalInspection(GitOnly: true);
-                return new RemovalInspection("The checkout contains an unverified symbolic link or junction.");
-            }
+            return new RemovalInspection(GitOnly: links.Length > 0);
         }
         else
         {
