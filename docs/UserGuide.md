@@ -130,6 +130,8 @@ If you see `missing_tracker_api_key`, the workflow value usually looks correct a
 
 ## Runtime API
 
+Use **Pause** in the Control Room header to hold new issues and queued retries. Active runs can finish, and the dashboard shows how many are still running. The pause survives a host restart. Select **Resume** (the play icon) to enable dispatch and check for work immediately. Both buttons are available on every dashboard page.
+
 Symphony exposes these HTTP endpoints:
 
 - `GET /`: dashboard for host health, workload, tokens, activity, leases, and issue drill-down
