@@ -53,6 +53,7 @@ public sealed partial class OrchestrationTickServiceTests
             services.AddSingleton<ITrackerClient>(tracker);
             services.AddSingleton<IGitHubTrackerClient>(tracker);
             services.AddSingleton<IWorkflowDefinitionProvider>(new FakeWorkflowDefinitionProvider(workflow));
+            services.AddSingleton<IWorkflowPromptRenderer, WorkflowPromptRenderer>();
             services.AddSingleton<IWorkspaceManager>(workspace);
             services.AddSingleton<IIssueExecutionCoordinator>(new FakeIssueExecutionCoordinator(FakeDispatchOutcome.LeaveRunning));
             services.AddSingleton<IAgentRunner>(runner);
@@ -103,6 +104,7 @@ public sealed partial class OrchestrationTickServiceTests
             Assert.Equal("never", request.ApprovalPolicy);
             Assert.Equal("review-a", request.CleanupReview?.Fingerprint);
             Assert.Contains("fixture Git evidence", request.Prompt);
+            Assert.Contains("Prompt body", request.Prompt);
             var text = JsonSerializer.Serialize(new { outcome, reason = "work assessed against current base",
                 pullRequest = outcome == "merged" ? 42 : (int?)null });
             await onUpdate!(new AgentRunUpdate("item/completed", DateTimeOffset.UtcNow, DataJson: JsonSerializer.Serialize(
