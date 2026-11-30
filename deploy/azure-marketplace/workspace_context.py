@@ -298,7 +298,7 @@ def list_actions_runs(get, refs, belongs, page):
         for run in data["workflow_runs"]:
             if belongs(run):
                 runs[run["id"]] = {"runId": run["id"], "workflow": run["name"], "attempt": run["run_attempt"],
-                                   "testedSha": run["head_sha"], "event": run["event"], "status": run["status"],
+                                   "runHeadSha": run["head_sha"], "event": run["event"], "status": run["status"],
                                    "conclusion": run.get("conclusion"), "url": run["html_url"]}
     return {"runs": list(runs.values()), "nextPage": page + 1 if more else None}
 
@@ -335,7 +335,7 @@ def github_check_logs(get, window, token, args):
             return False
         return run["event"] != "pull_request" or not links or any(link["number"] == number for link in links)
 
-    result = {"number": number, "headSha": head}
+    result = {"number": number, "headSha": head, "testMergeSha": refs[1] if len(refs) > 1 else None}
     if run_id is None and job_id is None:
         result.update(list_actions_runs(get, refs, belongs, page))
     else:
@@ -348,7 +348,7 @@ def github_check_logs(get, window, token, args):
         if run["id"] != run_id or not belongs(run):
             raise ValueError("This workflow run does not belong to the selected PR revision.")
         attempt = run["run_attempt"]
-        result.update(runId=run_id, workflow=run["name"], attempt=attempt, testedSha=run["head_sha"], event=run["event"])
+        result.update(runId=run_id, workflow=run["name"], attempt=attempt, runHeadSha=run["head_sha"], event=run["event"])
         if job_id is None:
             jobs = get(f"/actions/runs/{run_id}/attempts/{attempt}/jobs?per_page={LIST_SIZE}&page={page}")
             result.update(jobs=[actions_job(job) for job in jobs["jobs"]],
@@ -362,7 +362,7 @@ def github_check_logs(get, window, token, args):
             raise ValueError("GitHub started a new workflow attempt. List the current jobs.")
     latest = current_pr()
     if len(refs) > 1 and latest.get("merge_commit_sha") != merge and (
-            result.get("testedSha") == merge or any(row["testedSha"] == merge for row in result.get("runs", []))):
+            result.get("runHeadSha") == merge or any(row["runHeadSha"] == merge for row in result.get("runs", []))):
         raise ValueError("GitHub updated the PR test merge revision. List its current workflow runs.")
     return result
 

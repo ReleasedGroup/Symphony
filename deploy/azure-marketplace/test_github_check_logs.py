@@ -55,7 +55,7 @@ class CheckLogsTests(unittest.TestCase):
         self.routes[f"/actions/runs?head_sha={MERGE}&per_page=10&page=2"] = {"total_count": 11, "workflow_runs": [
             synthetic, {**synthetic, "id": RUN + 4, "event": "push"}]}
         result = self.read(page=2)
-        self.assertEqual([(r["runId"], r["testedSha"]) for r in result["runs"]], [(RUN, HEAD), (RUN + 1, MERGE)])
+        self.assertEqual([(r["runId"], r["runHeadSha"]) for r in result["runs"]], [(RUN, HEAD), (RUN + 1, MERGE)])
         self.assertEqual(result["nextPage"], 3)
         self.window.assert_not_called()
 
@@ -66,7 +66,7 @@ class CheckLogsTests(unittest.TestCase):
         job = listed["jobs"][0]
         self.assertEqual(job["failedSteps"], [{"number": 5, "name": "Restore dependencies", "conclusion": "failure"}])
         result = self.read(runId=RUN, jobId=job["jobId"])
-        self.assertEqual((result["headSha"], result["testedSha"], result["attempt"]), (HEAD, HEAD, 2))
+        self.assertEqual((result["headSha"], result["runHeadSha"], result["attempt"]), (HEAD, HEAD, 2))
         self.assertIn("dotnet restore app.sln", result["log"])
         self.assertIn(FAILURE, result["log"])
         self.assertIn("Api -> Data", result["log"])
