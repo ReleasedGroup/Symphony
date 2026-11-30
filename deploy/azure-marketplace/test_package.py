@@ -94,6 +94,10 @@ secret() { test "$1" = .githubWriteSecret; printf '%s' override-fixture; }
         fields = {field['name']: field for field in step['elements']}
         params = self.template['parameters']
         self.assertTrue(fields['workflowInstructions']['multiLine'])
+        validation = fields['workflowInstructions']['constraints']
+        self.assertRegex('First line.\n\n- Second line.', validation['regex'])
+        self.assertNotRegex('\t \n', validation['regex'])
+        self.assertTrue(validation['validationMessage'])
         self.assertEqual(fields['workflowInstructions']['defaultValue'], package.DEFAULT_INSTRUCTIONS)
         self.assertEqual(params['workflowInstructions']['defaultValue'], package.DEFAULT_INSTRUCTIONS)
         for name, default in [('pollSeconds', 600), ('maxAgents', 5), ('maxTurns', 20), ('turnSeconds', 3600)]:
@@ -125,14 +129,20 @@ secret() { test "$1" = .githubWriteSecret; printf '%s' override-fixture; }
         return subprocess.run(['bash', self.bootstrap, '--validate-only'], env=env,
                               text=True, capture_output=True, check=False)
 
-    def test_outputs_and_wizard_inputs_have_exact_parity(self):
-        self.assertEqual(set(self.template['parameters']), set(self.ui['parameters']['outputs']))
+    def test_wizard_binds_every_parameter_except_the_legacy_direct_arm_signing_key(self):
+        self.assertEqual(set(self.template['parameters']) - {'leaseSigningKey'}, set(self.ui['parameters']['outputs']))
+        self.assertEqual(self.template['parameters']['leaseSigningKey']['defaultValue'], '')
         for key in package.INTEGERS:
             self.assertIn('int(',self.ui['parameters']['outputs'][key])
         self.assertEqual(set(self.template['outputs']), {'portalUrl', 'apiBaseUrl',
                          'healthUrl', 'entraRedirectUri', 'vmName', 'generatedLeaseSecretUri'})
         self.assertIn('/api/v1',self.template['outputs']['apiBaseUrl']['value'])
         self.assertIn('/oauth2/callback',self.template['outputs']['entraRedirectUri']['value'])
+        dns = f"reference(resourceId('Microsoft.Network/publicIPAddresses', variables('ip')), '{package.NETWORK}').dnsSettings.fqdn"
+        for name in ('portalUrl', 'apiBaseUrl', 'healthUrl', 'entraRedirectUri'):
+            self.assertTrue(self.template['outputs'][name]['value'].startswith('[uri('))
+            self.assertIn(dns, self.template['outputs'][name]['value'])
+        self.assertIn(dns, self.template['resources'][-1]['properties']['source']['script'])
 
     def test_rendered_size_selector_drives_vm(self):
         with tempfile.TemporaryDirectory() as output:
@@ -237,7 +247,12 @@ secret() { test "$1" = .githubWriteSecret; printf '%s' override-fixture; }
         self.assertNotIn('privateKey', json.dumps(wizard['outputs']))
         vm = next(r for r in self.template['resources'] if r['type'] == 'Microsoft.Compute/virtualMachines')
         keys = vm['properties']['osProfile']['linuxConfiguration']['ssh']['publicKeys']
-        self.assertEqual(keys[0]['path'], '/home/symphonyops/.ssh/authorized_keys')
+        username = next(c for c in hosting['elements'] if c['name'] == 'recoveryAdminUsername')
+        self.assertEqual(username['type'], 'Microsoft.Compute.UserNameTextBox')
+        self.assertNotIn('defaultValue', username)
+        self.assertEqual(self.template['parameters']['recoveryAdminUsername']['defaultValue'], 'symphonyops')
+        self.assertEqual(vm['properties']['osProfile']['adminUsername'], "[parameters('recoveryAdminUsername')]")
+        self.assertEqual(keys[0]['path'], "[format('/home/{0}/.ssh/authorized_keys', parameters('recoveryAdminUsername'))]")
         expression = keys[0]['keyData']
         self.assertIn("empty(trim(parameters('sshPublicKey')))", expression)
         self.assertIn("reference(parameters('recoverySshKeyResourceId'), '2024-03-01').publicKey", expression)
@@ -247,9 +262,10 @@ secret() { test "$1" = .githubWriteSecret; printf '%s' override-fixture; }
         self.assertNotIn('generateKeyPair', json.dumps(self.template))
 
     def test_no_secrets_in_ui_and_zip_is_reproducible(self):
-        for key in ['githubSecret','codexSecret','oidcSecret','leaseSecret']:
+        for key in [*package.SECRET_INPUTS, 'publisherSecret', 'githubWriteSecret']:
             field = self.template['parameters'][key]
             self.assertEqual(field.get('defaultValue'),'')
+            self.assertEqual(field['type'], 'secureString')
             self.assertIn('URL',field['metadata']['description'].replace('URI','URL'))
         with tempfile.TemporaryDirectory() as d:
             a,b = [Path(d)/x for x in ['a','b']]
@@ -259,16 +275,14 @@ secret() { test "$1" = .githubWriteSecret; printf '%s' override-fixture; }
             with zipfile.ZipFile(a/'symphony-marketplace.zip') as archive:
                 self.assertEqual(set(archive.namelist()), {'mainTemplate.json','createUiDefinition.json'})
 
-    def test_literal_tracking_resource_is_empty_and_separate_from_seed(self):
+    def test_literal_tracking_resource_is_an_empty_attribution_deployment(self):
         template = json.loads(package.files(tracking_id=TEST_TRACKING_ID)['mainTemplate.json'])
         deployments = {r['name']: r for r in template['resources'] if r['type'] == 'Microsoft.Resources/deployments'}
-        self.assertEqual(set(deployments), {'symphony-lease-slot', TEST_TRACKING_ID})
+        self.assertEqual(set(deployments), {TEST_TRACKING_ID})
         marker = deployments[TEST_TRACKING_ID]
         self.assertNotIn('condition', marker)
         self.assertEqual(marker['properties']['mode'], 'Incremental')
         self.assertEqual(marker['properties']['template']['resources'], [])
-        self.assertEqual(deployments['symphony-lease-slot']['properties']['template']['resources']['slot']['@options'],
-                         {'onlyIfNotExists': []})
         for invalid in ('', ' pid-invalid', "[parameters('trackingId')]", 'pid-' + 'a' * 61):
             with self.assertRaises(ValueError):
                 package.files(tracking_id=invalid)
@@ -314,6 +328,7 @@ secret() { test "$1" = .githubWriteSecret; printf '%s' override-fixture; }
         resources = self.template['resources']
         step = next(s for s in self.ui['parameters']['steps'] if s['name'] == 'identity')
         fields = {c['name']:c for c in step['elements']}
+        self.assertTrue(fields['credentialMode']['toolTip'].strip())
         outputs = self.ui['parameters']['outputs']
         run = resources[-1]
         script = run['properties']['source']['script']
@@ -321,9 +336,11 @@ secret() { test "$1" = .githubWriteSecret; printf '%s' override-fixture; }
             self.assertEqual(self.template['parameters'][value]['type'],'secureString')
             if key == 'leaseSecret':
                 self.assertNotIn(value, fields)
-                self.assertEqual(outputs[value], '')
+                self.assertNotIn(value, outputs)
             else:
                 self.assertEqual(fields[value]['type'],'Microsoft.Common.PasswordBox')
+                self.assertFalse(fields[value].get('options', {}).get('hideConfirmation', False))
+                self.assertTrue(fields[value]['label']['confirmPassword'])
                 self.assertIn("'provision'",fields[value]['visible'])
             self.assertIn("'existing'",fields[key]['visible'])
             if key != 'leaseSecret':
@@ -334,7 +351,7 @@ secret() { test "$1" = .githubWriteSecret; printf '%s' override-fixture; }
             self.assertIn("'provision'",target['condition'])
             self.assertNotIn(f"parameters('{value}')", script)
             self.assertNotIn(value, json.dumps(self.template['outputs']))
-            self.assertIn(f'.vault.azure.net/secrets/{secret}',script)
+            self.assertIn(f".vaultUri, 'secrets/{secret}')", script)
             self.assertIn(f"parameters('{key}')",script)
             self.assertTrue(any(secret in dep for dep in run['dependsOn']))
 
@@ -376,12 +393,10 @@ secret() { test "$1" = .githubWriteSecret; printf '%s' override-fixture; }
         self.assertEqual(len(roles), 1)
         self.assertEqual(roles[0]['scope'], "[concat('Microsoft.KeyVault/vaults/', variables('vault'), '/secrets/generated-lease-signing-key')]")
         self.assertIn(package.LEASE_WRITER_ROLE, roles[0]['properties']['roleDefinitionId'])
-        seed = next(r for r in resources if r['type'] == 'Microsoft.Resources/deployments')
-        self.assertEqual(seed['condition'], condition)
-        slot = seed['properties']['template']['resources']['slot']
-        self.assertEqual(slot['@options'], {'onlyIfNotExists': []})
-        self.assertLess(len(slot['properties']['value']), 32)
-        self.assertIn(seed['name'], str(roles[0]['dependsOn']))
+        self.assertEqual(roles[0]['dependsOn'], [
+            "[resourceId('Microsoft.KeyVault/vaults', variables('vault'))]",
+            "[resourceId('Microsoft.ManagedIdentity/userAssignedIdentities', variables('leaseWriter'))]"])
+        self.assertIn("generated-lease-signing-key", str(generator['dependsOn']))
         self.assertIn(package.SCRIPT_TYPE, json.dumps(resources[-1]['dependsOn']))
         self.assertEqual(self.template['outputs']['generatedLeaseSecretUri']['condition'], condition)
         self.assertIn("variables('vault')", self.template['outputs']['generatedLeaseSecretUri']['value'])
@@ -394,7 +409,10 @@ secret() { test "$1" = .githubWriteSecret; printf '%s' override-fixture; }
             (path / 'az').write_text("""#!/bin/bash
 [[ " $* " == *" --name generated-lease-signing-key "* ]] || exit 9
 if [[ "$3" == show ]]; then
-    [[ -f "$SIMULATED_VAULT" ]] || exit 1
+    if [[ -n "$READ_ERROR" || ! -f "$SIMULATED_VAULT" ]]; then
+        printf 'ERROR: (%s) fixture\n' "${READ_ERROR:-SecretNotFound}" >&2
+        exit 1
+    fi
     key=$(cat "$SIMULATED_VAULT")
     if [[ "$key" == pending ]]; then echo pending
     elif [[ "${#key}" == 64 ]]; then echo ready
@@ -417,7 +435,6 @@ cp -- "$2" "$SIMULATED_VAULT"
                 return subprocess.run(['bash', '-s'], input=script, text=True,
                                       capture_output=True, env=environment, check=False)
 
-            secret.write_text('pending')
             first = run()
             self.assertEqual((first.returncode, first.stdout, first.stderr), (0, '', ''))
             key = secret.read_text()
@@ -425,14 +442,18 @@ cp -- "$2" "$SIMULATED_VAULT"
             second = run()
             self.assertEqual((second.returncode, second.stdout, second.stderr), (0, '', ''))
             self.assertEqual(secret.read_text(), key)
+            secret.write_text('pending')  # Recover an interrupted older Marketplace installation.
+            self.assertEqual(run().returncode, 0)
+            self.assertRegex(secret.read_text(), r'^[a-f0-9]{64}$')
             secret.write_text('invalid')
             self.assertEqual(run().returncode, 4)
             self.assertEqual(secret.read_text(), 'invalid')
             secret.unlink()
-            failure = run({**env, 'FAIL_LIST': '1'})
-            self.assertEqual(failure.returncode, 3)
-            self.assertFalse(secret.exists())
-            self.assertNotIn(key, failure.stdout + failure.stderr)
+            for error in ('Forbidden', 'VaultNotFound', 'TooManyRequests'):
+                failure = run({**env, 'READ_ERROR': error})
+                self.assertEqual(failure.returncode, 3)
+                self.assertFalse(secret.exists())
+                self.assertNotIn(key, failure.stdout + failure.stderr)
 
     def test_new_identity_and_vault_are_opt_in_and_the_grant_is_vault_scoped(self):
         resources = self.template['resources']
@@ -448,7 +469,7 @@ cp -- "$2" "$SIMULATED_VAULT"
         self.assertEqual(role['properties']['principalId'],
             "[if(equals(parameters('credentialMode'), 'provision'), "
             "reference(resourceId('Microsoft.ManagedIdentity/userAssignedIdentities', "
-            "variables('managedIdentity')), '2023-01-31').principalId, null())]")
+            f"variables('managedIdentity')), '{package.IDENTITY}').principalId, null())]")
         for r in [vault, identity, role]:
             self.assertEqual(r['condition'], "[equals(parameters('credentialMode'), 'provision')]")
         self.assertIn('extensionResourceId',json.dumps(resources[-1]['dependsOn']))
@@ -457,7 +478,7 @@ cp -- "$2" "$SIMULATED_VAULT"
                              "variables('managedIdentity')), parameters('identityResourceId'))")
         vm = next(r for r in resources if r['type'] == 'Microsoft.Compute/virtualMachines')
         self.assertIn(expected_identity, vm['identity']['userAssignedIdentities'])
-        self.assertIn(f"reference({expected_identity}, '2023-01-31').clientId",
+        self.assertIn(f"reference({expected_identity}, '{package.IDENTITY}').clientId",
                       resources[-1]['properties']['source']['script'])
 
     def test_validated_normal_config_and_limits(self):

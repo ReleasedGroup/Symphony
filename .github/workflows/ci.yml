@@ -46,10 +46,15 @@ jobs:
         run: python3 -m unittest -v
 
       - name: Build Azure Marketplace package
-        if: runner.os == 'Linux' && vars.MARKETPLACE_TRACKING_ID != ''
+        if: runner.os == 'Linux'
         env:
           MARKETPLACE_TRACKING_ID: ${{ vars.MARKETPLACE_TRACKING_ID }}
-        run: python3 deploy/azure-marketplace/package.py --tracking-id "$MARKETPLACE_TRACKING_ID" --out artifacts/marketplace
+        run: python3 deploy/azure-marketplace/package.py --tracking-id "${MARKETPLACE_TRACKING_ID:-pid-offline-fixture-partnercenter}" --out artifacts/marketplace
+
+      - name: Validate Marketplace ZIP with Microsoft ARM TTK
+        if: runner.os == 'Linux'
+        shell: pwsh
+        run: ./deploy/azure-marketplace/test-marketplace-package.ps1 -PackagePath artifacts/marketplace/symphony-marketplace.zip
 
       - name: Upload Azure Marketplace ZIP
         if: runner.os == 'Linux' && vars.MARKETPLACE_TRACKING_ID != ''
