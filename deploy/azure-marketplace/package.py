@@ -125,6 +125,7 @@ def resources():
     vault = rid(VAULT_TYPE, 'vault')
     generate = provision_lease_key('generate')
     supplied_lease = provision_lease_key('supplied')
+    api_key = f"equals({p('codexAuthentication')}, 'apiKey')"
     resolved_identity = f"if({new}, {identity}, {p('identityResourceId')})"
     yield res(IDENTITY_TYPE, IDENTITY, v('managedIdentity'), {}, condition=expr(new))
     vault_properties = dict(
@@ -142,7 +143,8 @@ def resources():
     vault_ready = [f"extensionResourceId({vault}, 'Microsoft.Authorization/roleAssignments', {role})"]
     for key, (value, name, _) in SECRET_INPUTS.items():
         typ = f'{VAULT_TYPE}/secrets'
-        yield dict(type=typ, apiVersion=VAULT, condition=expr(supplied_lease if key == 'leaseSecret' else new),
+        condition = supplied_lease if key == 'leaseSecret' else f'and({new}, {api_key})' if key == 'codexSecret' else new
+        yield dict(type=typ, apiVersion=VAULT, condition=expr(condition),
             name=expr(f"concat({v('vault')}, '/{name}')"), dependsOn=[expr(vault)],
             properties=dict(value=expr(p(value))))
         vault_ready.append(f"resourceId('{typ}', {v('vault')}, '{name}')")
@@ -203,13 +205,14 @@ def resources():
         (nic, identity), identity={'type': 'UserAssigned', 'userAssignedIdentities': expr(f"createObject({resolved_identity}, createObject())")})
     config = {
         'fqdn': public_ip_fqdn(), 'tenantId': 'subscription().tenantId', 'dispatchMode': p('dispatchMode'),
-        'githubPublicationMode': p('githubPublicationMode'),
+        'githubPublicationMode': p('githubPublicationMode'), 'codexAuthentication': p('codexAuthentication'),
         'identityClientId': f"reference({resolved_identity}, '{IDENTITY}').clientId",
         'labels': f"if(empty({p('executionLabels')}), json('[]'), split({p('executionLabels')}, ','))",
         **{x: p(x) for x in SPECS if x not in {'dnsLabel', 'sshPublicKey', 'identityResourceId', 'executionLabels', *SECRET_INPUTS}},
         **{key: f"if({new}, {vault_secret_uri(name)}, {p(key)})"
            for key, (_, name, _) in SECRET_INPUTS.items()},
     }
+    config['codexSecret'] = f"if({api_key}, {config['codexSecret']}, '')"
     generated_uri = vault_secret_uri('generated-lease-signing-key')
     supplied_uri = vault_secret_uri('lease-signing-key')
     config['leaseSecret'] = (f"if(equals({p('dispatchMode')}, 'standalone'), '', "
@@ -245,6 +248,8 @@ def main_template(symphony_image=None):
     params['recoverySshKeyResourceId'] = dict(type='string', defaultValue='',
         metadata=dict(description='Azure SSH public key resource ID. Used only if no public key text is supplied.'))
     params['credentialMode'] = dict(type='string', defaultValue='existing', allowedValues=['provision', 'existing'])
+    params['codexAuthentication'] = dict(type='string', defaultValue='apiKey', allowedValues=['apiKey', 'chatgpt'],
+        metadata=dict(description='Use an OpenAI API key or connect a ChatGPT subscription in Symphony after deployment.'))
     params['dispatchMode'] = dict(type='string', defaultValue='standalone', allowedValues=['standalone', 'managed'],
         metadata=dict(description='Standalone polls GitHub on startup. Managed requires signed renewals from your controller.'))
     params['githubPublicationMode'] = dict(type='string', defaultValue='vm', allowedValues=['vm', 'external'],
@@ -313,6 +318,13 @@ def ui(symphony_image=None):
             dict(label='Create dedicated identity and vault', value='provision'),
             dict(label='Use existing identity and vault references', value='existing')])))
     outputs['credentialMode'] = expr(mode)
+    codex_auth = "steps('identity').codexAuthentication"
+    api_key = f"equals({codex_auth}, 'apiKey')"
+    id_step.append(dict(name='codexAuthentication', type='Microsoft.Common.DropDown', label='Codex authentication',
+        defaultValue='OpenAI API key', toolTip='ChatGPT sign-in is completed in the Symphony dashboard after deployment.',
+        constraints=dict(required=True, allowedValues=[dict(label='OpenAI API key', value='apiKey'),
+            dict(label='ChatGPT subscription', value='chatgpt')])))
+    outputs['codexAuthentication'] = expr(codex_auth)
     dispatch = "steps('identity').dispatchMode"
     managed = f"equals({dispatch}, 'managed')"
     provision_managed = f"and({managed}, {new})"
@@ -387,12 +399,15 @@ def ui(symphony_image=None):
         built[step]['elements'].append(text)
         call = f"steps('{step}').{key}"
         outputs[key] = expr(f'int({call})' if key in INTEGERS else call)
+        if key == 'publisherSecret':
+            text['visible'] = expr(api_key)
+            outputs[key] = expr(f"if({api_key}, {call}, '')")
         if key == 'githubWriteSecret':
             on_vm = f"equals({publication}, 'vm')"
             text['visible'] = expr(on_vm)
             outputs[key] = expr(f"if({on_vm}, {call}, '')")
         if key == 'identityResourceId' or key in SECRET_INPUTS:
-            show = use_lease if key == 'leaseSecret' else existing
+            show = use_lease if key == 'leaseSecret' else f'and({existing}, {api_key})' if key == 'codexSecret' else existing
             text['visible'] = expr(show)
             text['constraints']['required'] = expr(show)
             outputs[key] = expr(f"if({show}, {call}, '')")
@@ -400,13 +415,14 @@ def ui(symphony_image=None):
         if key == 'leaseSecret':
             # The legacy supplied key is an optional ARM-only input. The portal generates or references one.
             continue
+        show = f'and({new}, {api_key})' if key == 'codexSecret' else new
         id_step.append(dict(name=value, type='Microsoft.Common.PasswordBox',
             label=dict(password=label, confirmPassword=f'Confirm {label}'),
             toolTip='Enter a credential issued for this deployment. Azure stores it in the dedicated vault.',
-            constraints=dict(required=expr(new), regex=r'^[A-Za-z0-9._~+/=:-]{12,}$',
+            constraints=dict(required=expr(show), regex=r'^[A-Za-z0-9._~+/=:-]{12,}$',
                              validationMessage=f'Enter the issued {label.lower()} with at least 12 characters.'),
-            visible=expr(new)))
-        outputs[value] = expr(f"if({new}, steps('identity').{value}, '')")
+            visible=expr(show)))
+        outputs[value] = expr(f"if({show}, steps('identity').{value}, '')")
     return {'$schema':'https://schema.management.azure.com/schemas/0.1.2-preview/CreateUIDefinition.MultiVm.json#',
             'handler':'Microsoft.Azure.CreateUIDef','version':'0.1.2-preview',
             'parameters':dict(config=dict(isWizard=True,basics=dict(description='Deploy a single-tenant Symphony instance for one GitHub repository.')),

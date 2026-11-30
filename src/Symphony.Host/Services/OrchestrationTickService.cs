@@ -4,6 +4,7 @@ using Symphony.Core.Abstractions;
 using Symphony.Core.Configuration;
 using Symphony.Core.Models;
 using Symphony.Infrastructure.Persistence.Sqlite;
+using Symphony.Infrastructure.Agent.Codex;
 using Symphony.Infrastructure.Tracker.GitHub;
 using Symphony.Infrastructure.Workflows;
 using Symphony.Infrastructure.Workflows.Models;
@@ -21,6 +22,7 @@ public sealed partial class OrchestrationTickService
     private readonly ManagedControlService managedControlService;
     private readonly OrchestrationOptions orchestrationOptions;
     private readonly TimeProvider timeProvider;
+    private readonly bool marketplace;
     private readonly ILogger<OrchestrationTickService> logger;
 
     public OrchestrationTickService(
@@ -33,7 +35,8 @@ public sealed partial class OrchestrationTickService
         ManagedControlService managedControlService,
         IOptions<OrchestrationOptions> orchestrationOptions,
         TimeProvider timeProvider,
-        ILogger<OrchestrationTickService> logger)
+        ILogger<OrchestrationTickService> logger,
+        IConfiguration? configuration = null)
     {
         this.workflowDefinitionProvider = workflowDefinitionProvider;
         this.trackerClient = trackerClient;
@@ -45,6 +48,7 @@ public sealed partial class OrchestrationTickService
         this.orchestrationOptions = orchestrationOptions.Value;
         this.timeProvider = timeProvider;
         this.logger = logger;
+        marketplace = configuration?["MarketplaceReporting:InstalledCodexPath"] is not null;
     }
 
     public async Task<bool> RunStartupCleanupAsync(CancellationToken cancellationToken)
@@ -171,6 +175,15 @@ public sealed partial class OrchestrationTickService
             if (await managedControlService.IsPausedAsync(cancellationToken))
             {
                 logger.LogInformation("Managed dispatch is paused; skipping new issues and retries.");
+                return workflowDefinition.Runtime.Polling.IntervalMs;
+            }
+
+            var profile = CodexAccountProfile.ForService();
+            var account = profile.Selected();
+            if (account is not null ? !profile.HasCredential(account.Id) :
+                marketplace && string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("OPENAI_API_KEY")))
+            {
+                logger.LogInformation("Waiting for a Codex account. Connect ChatGPT in the Codex settings to dispatch issues.");
                 return workflowDefinition.Runtime.Polling.IntervalMs;
             }
 

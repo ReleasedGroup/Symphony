@@ -194,6 +194,7 @@ internal static class SymphonyHostApplication
         services.AddScoped<ManagedControlService>();
         services.AddScoped<RuntimeStateService>();
         services.AddSingleton<InstanceConfigFiles>();
+        services.AddSingleton<CodexAccountService>();
         services.AddSingleton<HostLogWriter>();
         services.AddSingleton<ILoggerProvider>(sp => sp.GetRequiredService<HostLogWriter>());
         services.AddHostedService(sp => sp.GetRequiredService<HostLogWriter>());
@@ -422,6 +423,7 @@ internal static class SymphonyHostApplication
         LogRoutes.Map(app);
         var configs = app.MapGroup("/api/v1/config").AddEndpointFilter(OperatorAccess.Filter)
             .WithMetadata(new Microsoft.AspNetCore.Mvc.RequestSizeLimitAttribute(2 * 1024 * 1024));
+        CodexAccountService.Map(configs);
         configs.MapGet("", (InstanceConfigFiles files) => Results.Ok(files.Available));
         configs.MapPost("/codex/model-options", (InstanceConfigFiles.ModelEdit edit, InstanceConfigFiles files, CancellationToken ct) =>
             files.ModelOptions(edit, ct));

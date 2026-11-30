@@ -29,6 +29,10 @@ def verify():
         config = call(2, "config/read", {"includeLayers": False})["config"]
         if config["mcp_servers"]["symphony_workspace"].get("default_tools_approval_mode") != "approve":
             raise RuntimeError("The installed workspace MCP must allow unattended tool calls.")
+        if os.environ.get("SYMPHONY_CODEX_CHATGPT") == "1":
+            account = call(12, "account/read", {"refreshToken": False})
+            if (account.get("account") or {}).get("type") != "chatgpt":
+                raise RuntimeError("Codex did not load the selected ChatGPT account.")
         thread = call(3, "thread/start", {"cwd": os.getcwd(), "ephemeral": True,
                                           "sandbox": "workspace-write", "approvalPolicy": "never"})
         def workspace(identifier, tool, args):

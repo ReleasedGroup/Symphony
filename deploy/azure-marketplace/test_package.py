@@ -52,6 +52,17 @@ class MarketplacePackageTest(unittest.TestCase):
         self.assertIn('MarketplaceReporting__ProofHash=$options_hash', script)
         self.assertNotIn('MarketplaceReporting__Proof=$options_proof', script)
 
+    def test_chatgpt_install_omits_the_model_secret_and_validates_legacy_api_key_installs(self):
+        fields = {e['name']: e for step in self.ui['parameters']['steps'] for e in step['elements']}
+        self.assertEqual(self.template['parameters']['codexAuthentication']['defaultValue'], 'apiKey')
+        for name in ('codexApiKey', 'codexSecret', 'publisherSecret'):
+            self.assertIn("equals(steps('identity').codexAuthentication, 'apiKey')", fields[name]['visible'])
+        secret = next(r for r in self.template['resources'] if r['type'].endswith('vaults/secrets') and 'codex-api-key' in r['name'])
+        self.assertIn("equals(parameters('codexAuthentication'), 'apiKey')", secret['condition'])
+        self.assertEqual(self.validate(dict(codexAuthentication='chatgpt', codexSecret='', publisherSecret='')).returncode, 0)
+        self.assertNotEqual(self.validate(dict(codexSecret='')).returncode, 0)
+        self.assertNotEqual(self.validate(dict(codexAuthentication='unknown')).returncode, 0)
+
     def test_writer_may_share_the_setup_pat_or_use_a_dedicated_reference(self):
         tracker = self.config()["githubSecret"]
         self.assertEqual(self.validate({"githubWriteSecret": tracker + "/" + "a" * 32}).returncode, 0)

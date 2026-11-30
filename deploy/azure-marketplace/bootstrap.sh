@@ -30,7 +30,10 @@ jq -e '
   ((has("maxTurns")|not) or (.maxTurns|interval(1;2147483647))) and
   ((has("workflowInstructions")|not) or (.workflowInstructions|type == "string" and test("\\S"))) and
   ([.symphonyImage,.caddyImage,.oauthImage]|all(.[];image)) and
-  ([.githubSecret,.codexSecret,.oidcSecret]|all(.[];secret)) and
+  ([.githubSecret,.oidcSecret]|all(.[];secret)) and
+  (if (.codexAuthentication // "apiKey") == "apiKey" then (.codexSecret|secret)
+   elif .codexAuthentication == "chatgpt" then ((.codexSecret // "") == "" and (.publisherSecret // "") == "")
+   else false end) and
   (if (.dispatchMode == "standalone") then (.leaseSecret == null or .leaseSecret == "")
    elif (has("dispatchMode")|not) or .dispatchMode == "managed" then (.leaseSecret|secret)
    else false end) and
@@ -249,7 +252,8 @@ case "$1" in
 esac
 EOF
 chmod 0755 "$state/git-askpass"
-codex=$(secret .codexSecret)
+codex=
+if [[ $(p '.codexAuthentication // "apiKey"') == apiKey ]]; then codex=$(secret .codexSecret); fi
 install -d -m 0700 /run/symphony-publication
 publication_mode=$(p 'if has("githubPublicationMode") then .githubPublicationMode
                       elif (.githubWriteSecret // "") == "" then "external" else "vm" end')

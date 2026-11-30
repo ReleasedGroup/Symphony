@@ -228,7 +228,10 @@ if __name__ == "__main__":
     instance = Path(os.environ["CODEX_HOME"]) / "config.toml"
     if instance.is_symlink():
         sys.exit("Invalid instance config.toml.")
-    settings = validate_instance(instance.read_text(), tomllib.loads(BASELINE.read_text()), catalog)
+    baseline = tomllib.loads(BASELINE.read_text())
+    if os.environ.pop("SYMPHONY_CODEX_CHATGPT", None) == "1":
+        baseline.update(model_provider="openai", forced_login_method="chatgpt", cli_auth_credentials_store="file")
+    settings = validate_instance(instance.read_text(), baseline, catalog)
     try:
         args = overrides(tool_config(key)["text"], catalog, settings.get("web_search", "live"), settings["mcp_servers"])
     except ValueError:

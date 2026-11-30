@@ -110,6 +110,16 @@ Important settings:
 - `hooks.*`: lifecycle hooks and timeout
 - `server.port`: optional HTTP bind override
 
+### Connect a ChatGPT subscription
+
+Open **Codex settings → Connect ChatGPT → Get sign-in code**. Choose **Open OpenAI sign-in**, sign in to your ChatGPT account, and enter the one-time code shown in Symphony. If OpenAI asks you to enable device code authorization, enable it in ChatGPT’s security settings. The code expires in 15 minutes. You can reopen the dialog in the same tab or cancel and request a new code. [OpenAI’s Codex authentication guide](https://developers.openai.com/codex/auth/)
+
+Symphony displays the account and plan after Codex verifies sign-in. New issue sessions and model discovery use that account and its subscription limits. One account serves the whole instance. Sign-in changes take effect independently of unsaved TOML edits. The Codex CLI stores its credentials in the service account’s private Codex volume. Device codes and tokens are excluded from Symphony’s activity and log export.
+
+Use **Manage account → Disconnect account** to sign out. On Azure, an instance with a configured OpenAI API key returns to that key. A subscription-only installation waits for another sign-in before dispatching issues. On a self-managed host, new sessions use the previous Codex configuration.
+
+### Choose a model and reasoning level
+
 Open **Codex settings → Model and reasoning**. The **OpenAI model** list comes from the installed CLI. **Reasoning level** shows the levels that model supports. Select **Codex default** to inherit the model or **Model default** to inherit its reasoning level. **Apply to draft** updates the top-level `model` and `model_reasoning_effort` settings. Review the draft and choose **Save changes** to use it for new sessions. A model missing from the current catalog stays visible as the configured value until you choose a replacement.
 
 Symphony validates Codex CLI 0.172.0. Its built-in catalog includes `gpt-6.2-sol` and `gpt-6.2-astra`, with Low, Medium, High, Extra high, Max and Ultra reasoning. On self-managed hosts, upgrade the CLI on the Symphony service account’s executable path with `npm install -g @openai/codex@0.172.0`. Containers get the CLI from the Symphony image. Reopen the picker after upgrading to load the installed CLI’s catalog.

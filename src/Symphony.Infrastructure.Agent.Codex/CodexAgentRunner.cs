@@ -1645,7 +1645,7 @@ public sealed partial class CodexAgentRunner(
         return current.ValueKind == JsonValueKind.String ? current.GetString() : null;
     }
 
-    private static ProcessStartInfo BuildProcessStartInfo(string command, string workspacePath)
+    private static ProcessStartInfo BuildProcessStartInfo(string command, string workspacePath, bool configureWorker = true)
     {
         var startInfo = new ProcessStartInfo
         {
@@ -1656,6 +1656,8 @@ public sealed partial class CodexAgentRunner(
             CreateNoWindow = true,
             WorkingDirectory = workspacePath
         };
+
+        if (configureWorker && IsLikelyAppServerCommand(command)) CodexAccountProfile.ForService().ConfigureWorker(startInfo);
 
         if (RuntimeInformation.IsOSPlatform(OSPlatform.Windows))
         {
