@@ -7,6 +7,7 @@ from pathlib import Path
 import signal
 import subprocess
 import sys
+import tomllib
 
 
 @contextmanager
@@ -32,12 +33,16 @@ def session():
         proc.stdin.write('{"method":"initialized","params":{}}\n')
         proc.stdin.flush()
         if "--check-instance" in sys.argv:
+            saved = tomllib.loads(Path(os.environ["CODEX_HOME"], "config.toml").read_text())
             effective = rpc("config/read", {"includeLayers": False})["config"]
-            assert effective["model_reasoning_effort"] == "low"
+            assert effective["model"] == saved["model"]
+            assert effective["model_reasoning_effort"] == saved["model_reasoning_effort"]
             assert effective["mcp_servers"]["symphony_workspace"]["tool_timeout_sec"] == 980
             assert effective["mcp_servers"]["fixture_docs"]["enabled"] is False
             assert effective["projects"][os.getcwd()]["trust_level"] == "untrusted"
         thread = rpc("thread/start", {"cwd":os.getcwd(), "ephemeral":True, "sandbox":"workspace-write", "approvalPolicy":"never"})
+        if "--check-instance" in sys.argv:
+            assert thread["model"] == saved["model"] and thread["reasoningEffort"] == saved["model_reasoning_effort"]
         def tool(name, args, *, server="symphony_workspace", reject=False):
             result = rpc("mcpServer/tool/call", {"threadId":thread["thread"]["id"], "server":server, "tool":name, "arguments":args})
             if bool(result.get("isError")) != reject:

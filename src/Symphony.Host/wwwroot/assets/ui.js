@@ -49,6 +49,6 @@ export async function request(url, options = {}) {
   if (!response.ok) throw new Error(data?.error?.message || `Request failed (HTTP ${response.status}).`);
   return { data, headers: response.headers };
 }
-export async function send(url, method, body) {
-  return (await request(url, { method, headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) })).data;
+export async function send(url, method, body, signal) {
+  return (await request(url, { method, headers: { "Content-Type": "application/json" }, body: JSON.stringify(body), signal })).data;
 }

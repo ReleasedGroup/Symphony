@@ -106,7 +106,7 @@ The small label beneath the Symphony wordmark shows the running host’s release
 
 **Overview** shows agent capacity, the work queue and recent activity. **Issues** opens the tracker record, worktree, retries and session history. **Instance** shows coordination leases and storage. Open **Instance → Rates & limits** for recent input and output tokens per minute, lifetime throughput per agent minute and the latest provider quotas. Each reported quota window shows its utilization and reset time when available.
 
-**Codex settings** opens `$CODEX_HOME/config.toml` directly. Edit the full TOML or choose **Add MCP server** to add an HTTPS server and its tools to the draft. **Save changes** applies the file to new Codex sessions. Codex defaults to the service account’s `.codex` directory.
+**Codex settings → Model and reasoning** lists the OpenAI models reported by the installed Codex CLI. Choose a model and one of its supported reasoning levels, then select **Apply to draft** and **Save changes**. The selections apply to new Codex sessions. The page also opens `$CODEX_HOME/config.toml` for direct editing and offers **Add MCP server** for HTTPS tools. Codex defaults to the service account’s `.codex` directory.
 
 **Configuration** also opens the active `WORKFLOW.md` (YAML and worker instructions), the host’s `appsettings.json`, and the Marketplace tool catalog. Each editor supports validation, atomic saves and revision conflicts. Switching files preserves unsaved drafts. Leave masked credentials in place to keep their existing values. Workflow changes apply on the next access. Restart Symphony to apply host settings consumed at startup. Environment and command-line overrides keep their normal precedence.
 

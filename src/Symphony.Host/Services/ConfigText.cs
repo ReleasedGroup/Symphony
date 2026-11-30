@@ -2,6 +2,7 @@ using System.Text.Json;
 using System.Text.Json.Nodes;
 using Tomlyn;
 using Tomlyn.Model;
+using Tomlyn.Syntax;
 
 namespace Symphony.Host.Services;
 
@@ -21,9 +22,7 @@ internal sealed class ConfigText
         this.source = source;
         if (toml)
         {
-            var syntax = Toml.Parse(source);
-            if (syntax.HasErrors) throw new InvalidDataException($"Invalid TOML on line {syntax.Diagnostics[0].Span.Start.Line + 1}.");
-            var table = syntax.ToModel();
+            var table = ParseToml(source).ToModel();
             WalkToml(table, "", false);
             serialize = () => Toml.FromModel(table);
         }
@@ -39,6 +38,13 @@ internal sealed class ConfigText
             catch (ArgumentException) { throw new InvalidDataException("JSON keys must be unique."); }
             serialize = () => Object.ToJsonString(new JsonSerializerOptions { WriteIndented = true }) + "\n";
         }
+    }
+
+    internal static DocumentSyntax ParseToml(string text)
+    {
+        var syntax = Toml.Parse(text);
+        if (syntax.HasErrors) throw new InvalidDataException($"Invalid TOML on line {syntax.Diagnostics[0].Span.Start.Line + 1}.");
+        return syntax;
     }
 
     private static bool SecretField(string name, string value)

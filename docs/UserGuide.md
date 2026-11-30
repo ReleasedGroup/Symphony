@@ -110,9 +110,11 @@ Important settings:
 - `hooks.*`: lifecycle hooks and timeout
 - `server.port`: optional HTTP bind override
 
-Open **Codex settings** in the main navigation to edit the service account’s `config.toml`. Change a model, web search mode or existing MCP directly in **TOML source**. To connect an HTTPS MCP, choose **Add MCP server**. On Marketplace, select a server and its tools from the saved catalog. On a self-managed instance, enter its name, URL and optional tool list. **Add to draft** validates the proposed TOML. **Save changes** writes the file for new Codex sessions.
+Open **Codex settings → Model and reasoning**. The **OpenAI model** list comes from the installed CLI. **Reasoning level** shows the levels that model supports. Select **Codex default** to inherit the model or **Model default** to inherit its reasoning level. **Apply to draft** updates the top-level `model` and `model_reasoning_effort` settings. Review the draft and choose **Save changes** to use it for new sessions. A model missing from the current catalog stays visible as the configured value until you choose a replacement.
 
-![Codex settings with the OpenAI documentation MCP enabled in a sample instance](images/codex-settings.png)
+Use **TOML source** to edit the service account’s `config.toml` directly, including web search and existing MCPs. To connect an HTTPS MCP, choose **Add MCP server**. On Marketplace, select a server and its tools from the saved catalog. On a self-managed instance, enter its name, URL and optional tool list. **Add to draft** validates the proposed TOML.
+
+![Choosing an OpenAI model and a supported reasoning level in Codex settings](images/codex-settings.png)
 
 Open **Configuration** for workflow YAML and instructions, the host’s `appsettings.json`, and the Marketplace tool catalog. Switching files keeps unsaved drafts. Leave masked credentials at their original keys to preserve their values. If another operator saves first, copy your draft and reload the current file before reapplying it.
 
