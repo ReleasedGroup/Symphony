@@ -11,7 +11,7 @@ import zipfile
 ROOT = Path(__file__).resolve().parent
 HOST_COMPONENTS = ("bootstrap.sh", "docs_draft_broker.py", "docs_intake.py", "docs_isolation.py",
                    "docs_service.py", "github_publication.py", "markdown_drafts.py", "tool-catalog.json",
-                   "workspace_broker.py", "workspace_context.py")
+                   "workspace_broker.py", "workspace_context.py", "workspace-checks.sh")
 DEFAULT_INSTRUCTIONS = (ROOT.parent / 'package' / 'default-instructions.md').read_text(encoding='utf-8').strip()
 NETWORK = '2024-05-01'
 COMPUTE = '2024-11-01'
@@ -37,7 +37,7 @@ SECRET_INPUTS = {
 SPECS = {
     'dnsLabel': ('DNS label', 'Choose a unique label for the public Azure DNS name; this is used in the Entra callback.', None, r'^[a-z][a-z0-9-]{1,61}[a-z0-9]$', 'hosting'),
     'sshPublicKey': ('Recovery SSH public key', 'Generate a key in Azure or supply an existing public key. This plan opens no SSH port.', None, None, 'hosting'),
-    'identityResourceId': ('User-assigned identity resource ID', 'Existing identity with access to the four Key Vault secrets. Do not grant subscription-wide roles.', None, r'^/subscriptions/[0-9a-fA-F-]{36}/resourceGroups/[^/]+/providers/Microsoft.ManagedIdentity/userAssignedIdentities/[^/]+$', 'identity'),
+    'identityResourceId': ('User-assigned identity resource ID', 'Existing identity with read access to the selected Key Vault secrets.', None, r'^/subscriptions/[0-9a-fA-F-]{36}/resourceGroups/[^/]+/providers/Microsoft.ManagedIdentity/userAssignedIdentities/[^/]+$', 'identity'),
     'entraClientId': ('Entra application client ID', 'Single-tenant app with assignment required and the Web callback registered. See setup guide.', None, r'^[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}$', 'identity'),
     'entraOperatorGroupId': ('Entra operator group object ID', 'Only principals with this immutable group ID in their signed Entra token can use the portal or API.', None, r'^[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}$', 'identity'),
     'githubSecret': ('GitHub token secret URL', 'HTTPS Key Vault secret URI. Enter the reference, not the token.', None, None, 'identity'),
@@ -45,11 +45,11 @@ SPECS = {
     'oidcSecret': ('Entra client secret URL', 'HTTPS Key Vault secret URI. Enter the reference, not the secret.', None, None, 'identity'),
     'leaseSecret': ('Managed lease signing secret URL', 'Existing controller signing key, minimum 32 characters. Enter its Key Vault URI only.', None, None, 'identity'),
     'publisherSecret': ('Optional draft publisher PAT secret URL', 'Existing Key Vault reference for a separate, single-repository draft publisher PAT. Leave blank to disable the profile.', '', None, 'identity'),
-    'githubWriteSecret': ('Reviewed GitHub actions token URL (optional)', 'Key Vault reference for a token restricted to this repository with Issues, Contents and Pull requests write access. Leave blank to publish from an approved operator environment.', '', None, 'identity'),
+    'githubWriteSecret': ('Override the GitHub publication token (optional)', 'Leave blank to use the GitHub token supplied during setup. To use another repository-scoped token, enter its Key Vault secret URI.', '', None, 'identity'),
     'githubOwner': ('GitHub owner', 'GitHub organisation or account name.', None, r'^[A-Za-z0-9][A-Za-z0-9-]{0,38}$', 'workflow'),
     'githubRepo': ('GitHub repository', 'Repository name, without owner or URL. Deploy a separate instance per repository.', None, r'^[A-Za-z0-9_][A-Za-z0-9_.-]{0,99}$', 'workflow'),
     'baseBranch': ('Base branch', 'The existing branch from which Symphony creates worktrees.', 'main', r'^[A-Za-z0-9][A-Za-z0-9/_.-]{0,127}$', 'workflow'),
-    'executionLabels': ('Execution labels', 'Comma-separated, no spaces around commas. Include symphony-approved; every label must be present.', 'symphony-approved', r'^[A-Za-z0-9][A-Za-z0-9_.: -]{0,49}(,[A-Za-z0-9][A-Za-z0-9_.: -]{0,49}){0,9}$', 'workflow'),
+    'executionLabels': ('Execution labels', 'Enter the queue labels that eligible issues must carry, separated by commas. Leave blank to poll all issues matching the workflow filters.', 'symphony', r'^$|^[A-Za-z0-9][A-Za-z0-9_.: -]{0,49}(,[A-Za-z0-9][A-Za-z0-9_.: -]{0,49}){0,9}$', 'workflow'),
     'pollSeconds': ('Polling interval in seconds', '30 to 3600 seconds.', '600', r'^[1-9][0-9]{1,3}$', 'workflow'),
     'turnSeconds': ('Agent turn timeout in seconds', '60 to 7200 seconds.', '3600', r'^[1-9][0-9]{1,3}$', 'workflow'),
     'stallSeconds': ('Stall timeout in seconds', '30 to 3600 seconds and no greater than the turn timeout.', '300', r'^[1-9][0-9]{1,3}$', 'workflow'),
@@ -86,6 +86,11 @@ def arm_string(text):
     return "'" + text.replace("'", "''") + "'"
 
 
+def provision_lease_key(mode):
+    return (f"and(equals({p('dispatchMode')}, 'managed'), equals({p('credentialMode')}, 'provision'), "
+            f"equals({p('leaseKeyMode')}, '{mode}'))")
+
+
 def resources():
     loc = expr(p('location'))
     nsg_type, ip_type, vnet_type, nic_type = [
@@ -110,8 +115,8 @@ def resources():
     new = f"equals({p('credentialMode')}, 'provision')"
     identity = rid(IDENTITY_TYPE, 'managedIdentity')
     vault = rid(VAULT_TYPE, 'vault')
-    generate = f"and({new}, equals({p('leaseKeyMode')}, 'generate'))"
-    supplied_lease = f"and({new}, equals({p('leaseKeyMode')}, 'supplied'))"
+    generate = provision_lease_key('generate')
+    supplied_lease = provision_lease_key('supplied')
     resolved_identity = f"if({new}, {identity}, {p('identityResourceId')})"
     yield res(IDENTITY_TYPE, IDENTITY, v('managedIdentity'), {}, condition=expr(new))
     vault_properties = dict(
@@ -201,16 +206,18 @@ def resources():
         securityProfile=dict(securityType='TrustedLaunch', uefiSettings=dict(secureBootEnabled=True, vTpmEnabled=True))),
         (nic, identity), identity={'type': 'UserAssigned', 'userAssignedIdentities': expr(f"createObject({resolved_identity}, createObject())")})
     config = {
-        'fqdn': v('fqdn'), 'tenantId': 'subscription().tenantId',
+        'fqdn': v('fqdn'), 'tenantId': 'subscription().tenantId', 'dispatchMode': p('dispatchMode'),
+        'githubPublicationMode': p('githubPublicationMode'),
         'identityClientId': f"reference({resolved_identity}, '{IDENTITY}').clientId",
-        'labels': f"split({p('executionLabels')}, ',')",
+        'labels': f"if(empty({p('executionLabels')}), json('[]'), split({p('executionLabels')}, ','))",
         **{x: p(x) for x in SPECS if x not in {'dnsLabel', 'sshPublicKey', 'identityResourceId', 'executionLabels', *SECRET_INPUTS}},
         **{key: f"if({new}, concat('https://', {v('vault')}, '.vault.azure.net/secrets/{name}'), {p(key)})"
            for key, (_, name, _) in SECRET_INPUTS.items()},
     }
     generated_uri = f"concat('https://', {v('vault')}, '.vault.azure.net/secrets/generated-lease-signing-key')"
-    config['leaseSecret'] = (f"if({generate}, {generated_uri}, "
-                             f"if({supplied_lease}, {config['leaseSecret']}, {p('leaseSecret')}))")
+    supplied_uri = f"concat('https://', {v('vault')}, '.vault.azure.net/secrets/lease-signing-key')"
+    config['leaseSecret'] = (f"if(equals({p('dispatchMode')}, 'standalone'), '', "
+                             f"if({generate}, {generated_uri}, if({supplied_lease}, {supplied_uri}, {p('leaseSecret')})))")
     kv = ', '.join(f"'{key}', {value}" for key,value in config.items())
     prefix = base64.b64encode(b"#!/bin/bash\nexport SYMPHONY_HOST_MANIFEST_B64='").decode()
     config_prefix = base64.b64encode(b"'\nexport SYMPHONY_CONFIG_B64='").decode()
@@ -240,6 +247,10 @@ def main_template(symphony_image=None):
     params['recoverySshKeyResourceId'] = dict(type='string', defaultValue='',
         metadata=dict(description='Azure SSH public key resource ID. Used only if no public key text is supplied.'))
     params['credentialMode'] = dict(type='string', defaultValue='existing', allowedValues=['provision', 'existing'])
+    params['dispatchMode'] = dict(type='string', defaultValue='standalone', allowedValues=['standalone', 'managed'],
+        metadata=dict(description='Standalone polls GitHub on startup. Managed requires signed renewals from your controller.'))
+    params['githubPublicationMode'] = dict(type='string', defaultValue='vm', allowedValues=['vm', 'external'],
+        metadata=dict(description='The VM publishes GitHub actions from Worker instructions automatically. External publication uses an operator environment.'))
     params['leaseKeyMode'] = dict(type='string', defaultValue='supplied',
         allowedValues=['generate', 'existing', 'supplied'],
         metadata=dict(description='Generate in the application vault, use an existing secret URI, or supply the legacy secure parameter.'))
@@ -262,8 +273,7 @@ def main_template(symphony_image=None):
                        ('entraRedirectUri','/oauth2/callback')]:
         outputs[name] = dict(type='string', value=expr(f"{base}, '{path}')"))
     outputs['vmName'] = dict(type='string', value=expr(v('vm')))
-    outputs['generatedLeaseSecretUri'] = dict(type='string', condition=expr(
-        f"and(equals({p('credentialMode')}, 'provision'), equals({p('leaseKeyMode')}, 'generate'))"),
+    outputs['generatedLeaseSecretUri'] = dict(type='string', condition=expr(provision_lease_key('generate')),
         value=expr(f"concat('https://', {v('vault')}, '.vault.azure.net/secrets/generated-lease-signing-key')"))
     return {'$schema': 'https://schema.management.azure.com/schemas/2019-04-01/deploymentTemplate.json#',
             'contentVersion':'1.0.0.0','parameters':params,'variables':variables,
@@ -274,7 +284,7 @@ def ui(symphony_image=None):
     steps = {
         'hosting': ('Hosting', 'One Ubuntu VM with a durable managed OS disk and HTTPS ingress.'),
         'identity': ('Entra and Key Vault', 'Choose a new dedicated managed identity and vault, or reuse existing references.'),
-        'workflow': ('GitHub and runtime', 'Choose a repository, branch, labels and execution limits. Jobs require a current signed lease.'),
+        'workflow': ('GitHub and runtime', 'Choose a repository, branch, labels and execution limits.'),
         'images': ('Pinned images', 'Specify trusted, digest-pinned containers. No mutable latest tags.'),
     }
     built = {step: dict(name=step,label=label,subLabel=dict(preValidation=label,postValidation=label),
@@ -299,18 +309,35 @@ def ui(symphony_image=None):
             dict(label='Create dedicated identity and vault', value='provision'),
             dict(label='Use existing identity and vault references', value='existing')])))
     outputs['credentialMode'] = expr(mode)
+    dispatch = "steps('identity').dispatchMode"
+    managed = f"equals({dispatch}, 'managed')"
+    provision_managed = f"and({managed}, {new})"
+    id_step.append(dict(name='dispatchMode', type='Microsoft.Common.DropDown',
+        label='Issue dispatch', defaultValue='Standalone',
+        toolTip='Standalone starts eligible issues on the first poll. Choose managed dispatch when a controller owns this repository.',
+        constraints=dict(required=True, allowedValues=[
+            dict(label='Standalone', value='standalone'),
+            dict(label='Managed by a signing controller', value='managed')])))
+    outputs['dispatchMode'] = expr(dispatch)
+    publication = "steps('identity').githubPublicationMode"
+    id_step.append(dict(name='githubPublicationMode', type='Microsoft.Common.DropDown',
+        label='Publish GitHub changes', defaultValue='From this VM',
+        toolTip='The VM follows Worker instructions without prompting. Grant the setup token Issues, Contents and Pull requests read and write access in the selected repository.',
+        constraints=dict(required=True, allowedValues=[
+            dict(label='From this VM', value='vm'), dict(label='From an operator environment', value='external')])))
+    outputs['githubPublicationMode'] = expr(publication)
     lease_mode = "steps('identity').leaseKeyMode"
-    use_lease = f"or({existing}, equals({lease_mode}, 'existing'))"
+    use_lease = f"and({managed}, or({existing}, equals({lease_mode}, 'existing')))"
     id_step.append(dict(name='leaseKeyMode', type='Microsoft.Common.DropDown',
         label='Managed lease signing key', defaultValue='Generate a new key',
         toolTip='Generate once for a new controller, or reuse a secret that this deployment identity can read.',
-        visible=expr(new), constraints=dict(required=expr(new), allowedValues=[
+        visible=expr(provision_managed), constraints=dict(required=expr(provision_managed), allowedValues=[
             dict(label='Generate a new key', value='generate'),
             dict(label='Use existing Key Vault secret', value='existing')])))
     id_step.append(dict(name='leaseKeyHelp', type='Microsoft.Common.InfoBox', options=dict(icon='Info',
         text='Azure stores a generated key in Key Vault and exposes only its URI. Separately configure your signing controller to read that secret before dispatching work.'),
-        visible=expr(f"and({new}, equals({lease_mode}, 'generate'))")))
-    outputs['leaseKeyMode'] = expr(f"if({existing}, 'existing', {lease_mode})")
+        visible=expr(f"and({provision_managed}, equals({lease_mode}, 'generate'))")))
+    outputs['leaseKeyMode'] = expr(f"if({provision_managed}, {lease_mode}, 'existing')")
     for key, (label, tip, value, pattern, step) in SPECS.items():
         if key == 'sshPublicKey':
             name = 'recoverySsh'
@@ -331,6 +358,8 @@ def ui(symphony_image=None):
                     constraints=dict(required=True,regex=pattern,validationMessage=f'Enter a valid {label.lower()}.'))
         if key == 'workflowInstructions':
             text.update(multiLine=True, constraints=dict(required=True))
+        if key == 'executionLabels':
+            text['constraints']['required'] = False
         if key in {'publisherSecret', 'githubWriteSecret'}:
             text['constraints']['required'] = False
             text['constraints']['regex'] = '^$|' + SECRET
@@ -353,6 +382,10 @@ def ui(symphony_image=None):
         built[step]['elements'].append(text)
         call = f"steps('{step}').{key}"
         outputs[key] = expr(f'int({call})' if key in INTEGERS else call)
+        if key == 'githubWriteSecret':
+            on_vm = f"equals({publication}, 'vm')"
+            text['visible'] = expr(on_vm)
+            outputs[key] = expr(f"if({on_vm}, {call}, '')")
         if key == 'identityResourceId' or key in SECRET_INPUTS:
             show = use_lease if key == 'leaseSecret' else existing
             text['visible'] = expr(show)

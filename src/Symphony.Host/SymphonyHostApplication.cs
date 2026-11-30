@@ -313,6 +313,7 @@ internal static class SymphonyHostApplication
             IOptions<SymphonyRuntimeOptions> runtimeOptions,
             IOptions<SqliteStorageOptions> storageOptions,
             IOptions<OrchestrationOptions> orchestrationOptions,
+            IOptions<ManagedLeaseOptions> managedLeaseOptions,
             IWorkflowDefinitionProvider workflowProvider,
             CancellationToken cancellationToken) =>
         {
@@ -402,6 +403,7 @@ internal static class SymphonyHostApplication
                 },
                 orchestration = new
                 {
+                    managedLeaseOptions.Value.DispatchMode,
                     orchestrationOptions.Value.InstanceId,
                     orchestrationOptions.Value.LeaseName,
                     orchestrationOptions.Value.LeaseTtlSeconds

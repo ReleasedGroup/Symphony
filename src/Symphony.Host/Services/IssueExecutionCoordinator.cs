@@ -19,6 +19,11 @@ public sealed class IssueExecutionCoordinator(
 {
     private readonly ConcurrentDictionary<string, CancellationTokenSource> _activeRuns = new(StringComparer.OrdinalIgnoreCase);
 
+    private readonly ConcurrentDictionary<string, MarketplaceWorkspaceChecks> _workspaceChecks = new();
+
+    public bool HasPendingWorkspaceCheck(string runId, DateTimeOffset nowUtc) =>
+        _workspaceChecks.TryGetValue(runId, out var checks) && checks.IsPending(nowUtc);
+
     public Task<bool> TryStartAsync(IssueExecutionRequest request, CancellationToken cancellationToken = default)
     {
         if (applicationLifetime.ApplicationStopping.IsCancellationRequested ||
@@ -166,6 +171,7 @@ public sealed class IssueExecutionCoordinator(
                 request.WorkflowDefinition,
                 WorkflowDispatchPreflightValidator.ValidateAndResolveApiKey(request.WorkflowDefinition));
 
+            var checks = reporting is null ? null : _workspaceChecks.GetOrAdd(request.RunId, _ => new());
             var result = await agentRunner.RunIssueAsync(
                 new AgentRunRequest(
                     request.Issue.Id,
@@ -180,8 +186,14 @@ public sealed class IssueExecutionCoordinator(
                     request.WorkflowDefinition.Runtime.Codex.ThreadSandbox,
                     request.WorkflowDefinition.Runtime.Codex.TurnSandboxPolicy,
                     request.WorkflowDefinition.Runtime.Codex.ReadTimeoutMs,
-                    trackerQuery),
-                (update, token) => PersistAgentUpdateAsync(request, update, token),
+                    trackerQuery,
+                    AllowGitHubGraphQlTool: reporting is null,
+                    YieldForMarketplaceMerge: reporting is not null),
+                (update, token) =>
+                {
+                    checks?.Observe(update);
+                    return PersistAgentUpdateAsync(request, update, token);
+                },
                 cancellationToken);
 
             if (result.Success)
@@ -218,7 +230,8 @@ public sealed class IssueExecutionCoordinator(
                 {
                     retryPlan = new RetryPlan(
                         Attempt: 1,
-                        DueAtUtc: timeProvider.GetUtcNow().AddMilliseconds(1_000),
+                        DueAtUtc: timeProvider.GetUtcNow().AddMilliseconds(result.WaitingForPullRequestChecks
+                            ? request.WorkflowDefinition.Runtime.Polling.IntervalMs : 1_000),
                         DelayType: RetryDelayTypes.Continuation,
                         Error: null);
                 }
@@ -348,6 +361,7 @@ public sealed class IssueExecutionCoordinator(
                 logger.LogWarning(ex, "worker_lease_release_failed for {IssueId} {RunId}.", request.Issue.Id, request.RunId);
             }
 
+            _workspaceChecks.TryRemove(request.RunId, out _);
             _activeRuns.TryRemove(request.Issue.Id, out _);
             cancellationSource.Dispose();
         }

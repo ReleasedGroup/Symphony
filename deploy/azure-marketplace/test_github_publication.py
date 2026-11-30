@@ -33,6 +33,65 @@ class GithubPublicationTests(unittest.TestCase):
         publication.transition(self.db, *record, "approved", "requested", workspace="11")
         return publication.transition(self.db, *record, "requested", "applying")
 
+    def test_worker_submission_executes_once_and_pins_the_repository(self):
+        config = {**CONFIG, "githubPublicationMode": "vm"}
+        args = {"requestKey": "auto-create", "operation": "create_issue",
+                "details": {"title": "Fixture", "body": "Details"}}
+        identity = {"node_id": REPO_ID, "full_name": REPO}
+        writes = []
+
+        def submit():
+            return publication.submit(self.db, "11", args, config, "generation", "setup-token", lambda _: api)
+
+        def api(method, path, body=None):
+            if path == "/repos/" + REPO:
+                return identity
+            if method == "GET":
+                return {"state": "open", "number": 11}
+            writes.append(body)
+            self.assertEqual(submit()["state"], "applying")
+            return {"number": 12, "html_url": "https://github.com/example/fixture/issues/12"}
+
+        result = submit()
+        self.assertEqual(result["state"], "applied")
+        self.assertEqual(result["receipt"]["number"], 12)
+        self.assertEqual(submit(), result)
+        args["requestKey"] = "auto-next"
+        identity["node_id"] = "R_replaced"
+        with self.assertRaisesRegex(ValueError, "identity changed"):
+            submit()
+        self.assertEqual(len(writes), 1)
+        identity["node_id"] = REPO_ID
+        self.assertEqual(submit()["state"], "applied")
+        self.assertEqual(len(writes), 2)
+
+    def test_external_submission_and_unknown_write_outcome_do_not_replay(self):
+        args = {"requestKey": "comment-issue", "operation": "comment_issue", "details": {"body": "Fixture"}}
+        external = {**CONFIG, "githubPublicationMode": "external"}
+        factory = Mock()
+        status = publication.submit(self.db, "11", args, external, "manual", "", factory)
+        self.assertEqual(status["state"], "pending")
+        factory.assert_not_called()
+        args["requestKey"] = "auto-comment"
+        auto = {**CONFIG, "githubPublicationMode": "vm"}
+        writes = []
+
+        def api(method, path, body=None):
+            if path == "/repos/" + REPO:
+                return {"node_id": REPO_ID, "full_name": REPO}
+            if method == "GET":
+                return {"state": "open", "number": 11}
+            writes.append(body)
+            raise TimeoutError("Connection lost after sending the comment.")
+
+        def submit():
+            return publication.submit(self.db, "11", args, auto, "automatic", "setup-token", lambda _: api)
+
+        with self.assertRaises(TimeoutError):
+            submit()
+        self.assertEqual(submit()["state"], "applying")
+        self.assertEqual(len(writes), 1)
+
     def test_operator_approval_is_exact_atomic_and_issue_scoped(self):
         info = {"title": "Test issue", "body": "Evidence"}
         request = self.propose("create_issue", info)
@@ -177,6 +236,91 @@ class GithubPublicationTests(unittest.TestCase):
         self.last_api.assert_called_with(
             "PUT", "/repos/example/fixture/pulls/9/merge", {"sha": HEAD, "merge_method": "squash"}
         )
+
+    def test_new_worker_resumes_only_its_deferred_merge_at_the_submitted_revisions(self):
+        config = {**CONFIG, "githubPublicationMode": "vm"}
+        root = "/repos/" + REPO
+        pr = {"state": "open", "draft": False, "mergeable": True, "mergeable_state": "unstable",
+              "base": {"ref": "main", "repo": {"node_id": REPO_ID}},
+              "head": {"ref": BRANCH, "sha": HEAD, "repo": {"node_id": REPO_ID}}, "html_url": "https://example.test/9"}
+        writes = []
+
+        def api(method, path, body=None):
+            if method == "PUT":
+                writes.append((path, body))
+                return {"merged": True, "sha": MERGE}
+            if path == "/graphql":
+                self.assertEqual(body["query"], publication.MERGE_CHECKS)
+                self.assertEqual(body["variables"], {"repository": REPO_ID, "number": 9})
+                return {"data": {"node": {"pullRequest": {"headRefOid": pr["head"]["sha"], "baseRefOid": BASE,
+                        "mergeStateStatus": "CLEAN", "reviewDecision": None, "commits": {"nodes": [{"commit": {
+                            "oid": pr["head"]["sha"], "statusCheckRollup": {"state": check_state}}}]}}}}}
+            return {root: {"node_id": REPO_ID, "full_name": REPO, "allow_squash_merge": True},
+                    root + "/issues/11": {"number": 11, "state": "open"}, root + "/pulls/9": pr,
+                    root + "/git/ref/heads/main": {"object": {"sha": BASE}}}[path]
+
+        def resume(workspace="11", generation="generation-one", policy=config):
+            return publication.resume_work(self.db, workspace, policy, generation, "writer", lambda _: api)
+
+        request = {"requestKey": "merge-first", "operation": "merge_pull_request",
+                   "details": {"number": 9, "headSha": HEAD, "baseSha": BASE}}
+        result = publication.submit(self.db, "11", request, config, "generation-one", "writer", lambda _: api)
+        self.assertEqual(result["state"], "waiting_for_checks")
+        self.assertEqual(resume()["merge"]["state"], "waiting_for_checks")
+        self.assertNotIn("merge", resume("12"))
+        self.assertNotIn("merge", resume(generation="different"))
+        self.assertNotIn("merge", resume(policy={**config, "githubPublicationMode": "external"}))
+        self.assertEqual(writes, [])
+        pr["head"]["sha"] = "d" * 40
+        self.assertEqual(resume()["merge"]["state"], "stale")
+        self.assertEqual(writes, [])
+        request["requestKey"] = "merge-new-head"
+        request["details"]["headSha"] = pr["head"]["sha"]
+        publication.submit(self.db, "11", request, config, "generation-one", "writer", lambda _: api)
+        pr["mergeable_state"] = "clean"
+        check_state = "FAILURE"
+        self.assertEqual(resume()["merge"]["state"], "waiting_for_checks")
+        self.assertEqual(writes, [])
+        check_state = "SUCCESS"
+        self.assertEqual(resume()["merge"]["receipt"]["mergeSha"], MERGE)
+        self.assertNotIn("merge", resume())
+        self.assertEqual(writes, [(root + "/pulls/9/merge", {"sha": "d" * 40, "merge_method": "squash"})])
+
+    def test_competing_publish_keys_cannot_create_another_open_issue_pr(self):
+        changes = {"title": "Work", "body": "Closes #11", "message": "Work", "baseSha": BASE,
+                   "files": [{"path": "src/work.txt", "text": "result"}]}
+        claimed = self.approved("publish_pull_request", changes)
+        request = self.propose("publish_pull_request", changes, "another-attempt")
+        args = self.db, request["id"], request["digest"], "11", {**CONFIG, "githubPublicationMode": "vm"}, "writer"
+        api = Mock(return_value={"node_id": REPO_ID, "full_name": REPO})
+        with self.assertRaisesRegex(ValueError, "in progress"):
+            publication.execute_approved(*args, api_factory=lambda _: api, automatic=True)
+        receipt = {"id": claimed["id"], "digest": claimed["digest"], "repository": REPO,
+                   "action": "publish_pull_request", "number": 24}
+        publication.complete(self.db, claimed["id"], claimed["digest"], receipt)
+        api.side_effect = [{"number": 11, "state": "open"}, {"number": 24, "state": "open",
+                           "base": {"repo": {"node_id": REPO_ID}}, "head": {"repo": {"node_id": REPO_ID},
+                           "ref": "symphony/issue-11-" + claimed["id"]}}]
+        result = publication.execute_approved(*args, api_factory=lambda _: api, automatic=True)
+        self.assertEqual(result["state"], "existing_pull_request")
+        self.assertEqual(result["existingPullRequest"], 24)
+        self.assertEqual(publication.execute_approved(*args, api_factory=lambda _: api, automatic=True), result)
+        self.assertTrue(all(call.args[0] == "GET" for call in api.call_args_list))
+        self.assertEqual(publication.resume_work(self.db, "11", CONFIG, "generation-one", "")["publishedPullRequests"], [24])
+
+    def test_recovery_does_not_replay_expired_manual_uncertain_or_competing_targets(self):
+        policy = {**CONFIG, "githubPublicationMode": "vm"}
+        factory = Mock(side_effect=AssertionError("Unexpected GitHub request"))
+        def resume():
+            return publication.resume_work(self.db, "11", policy, "generation-one", "writer", factory)
+        for number, state in [(1,"pending"), (2,"approved"), (3,"applying"), (4,"waiting_for_checks"), (5,"waiting_for_checks")]:
+            request = self.propose("merge_pull_request", {"number": number, "headSha": HEAD, "baseSha": BASE}, f"request-{number}")
+            with self.db:
+                self.db.execute("UPDATE proposals SET state=? WHERE id=?", (state, request["id"]))
+        self.assertEqual(resume()["merge"], {"state": "different_targets", "numbers": [4, 5]})
+        with patch.object(publication.time, "time", return_value=2**40):
+            self.assertNotIn("merge", resume())
+        factory.assert_not_called()
 
     def test_followup_commit_preserves_executable_mode_and_only_fast_forwards(self):
         changes = [

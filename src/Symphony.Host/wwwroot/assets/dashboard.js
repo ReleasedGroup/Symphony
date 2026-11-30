@@ -192,7 +192,8 @@ function instance() {
   const leases = snapshot.coordination.leases;
   renderPanel("instance-status", head("Host and coordination", link("View logs", "logs")) + facts([
     ["Instance ID", runtime.orchestration.instanceId || "Automatic"], ["Version", runtime.application.releaseTag || runtime.application.version],
-    ["Storage", runtime.persistence.isConfigured ? "SQLite" : "Unconfigured"], ["Lease", runtime.orchestration.leaseName],
+    ["Issue dispatch", { standalone: "Standalone", managed: "Managed by a signing controller" }[runtime.orchestration.dispatchMode] ?? "Unknown"],
+    ["Storage", runtime.persistence.isConfigured ? "SQLite" : "Unconfigured"], ["Coordination lease", runtime.orchestration.leaseName],
     ["Lease TTL", duration(runtime.orchestration.leaseTtlSeconds)], ["HTTP port", runtime.workflow?.server.port ?? "Deployment default"],
     ["Workflow", runtime.workflow?.sourcePath]
   ]) + `<div class="subhead">Coordination leases</div>` + (leases.length ? facts(leases.map(l => [l.lease_name,

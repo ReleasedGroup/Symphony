@@ -6,4 +6,5 @@ public sealed record AgentRunResult(
     string Stdout,
     string Stderr,
     TimeSpan Duration,
-    string? ErrorCode = null);
+    string? ErrorCode = null,
+    bool WaitingForPullRequestChecks = false);

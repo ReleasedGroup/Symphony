@@ -16,23 +16,32 @@ jq -e '
   def id: type == "string" and test("^[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}$");
   def image: type == "string" and test("^[a-z0-9]+([.:-][a-z0-9]+)+(/[a-z0-9]+([._-][a-z0-9]+)*)+@sha256:[a-f0-9]{64}$");
   def secret: type == "string" and test("^https://[a-z0-9-]{3,24}\\.vault\\.azure\\.net/secrets/[A-Za-z0-9-]{1,127}(/[0-9a-fA-F]{32})?$");
+  def secretname: ascii_downcase | split("/")[0:5] | join("/");
   def interval($a;$b): type == "number" and . == floor and . >= $a and . <= $b;
   (.tenantId|id) and (.entraClientId|id) and (.entraOperatorGroupId|id) and (.identityClientId|id) and
   (.fqdn|test("^[a-z0-9]([a-z0-9-]{1,61}[a-z0-9])?\\.[a-z0-9]+\\.cloudapp\\.azure\\.com$")) and
   (.githubOwner|test("^[A-Za-z0-9][A-Za-z0-9-]{0,38}$")) and
   (.githubRepo|test("^[A-Za-z0-9_][A-Za-z0-9_.-]{0,99}$")) and
   (.baseBranch|test("^[A-Za-z0-9][A-Za-z0-9/_.-]{0,127}$")) and
-  (.labels|length >= 1 and length <= 10 and unique == sort and all(.[];test("^[A-Za-z0-9][_A-Za-z0-9 .:-]{0,49}$")) and any(.[]; . == "symphony-approved")) and
+  (.labels|type == "array" and length <= 10 and unique == sort and all(.[];test("^[A-Za-z0-9][_A-Za-z0-9 .:-]{0,49}$"))) and
   (.pollSeconds|interval(30;3600)) and (.turnSeconds|interval(60;7200)) and
   (.stallSeconds|interval(30;3600)) and (.stallSeconds <= .turnSeconds) and
   (.maxAgents|interval(1;5)) and
   ((has("maxTurns")|not) or (.maxTurns|interval(1;2147483647))) and
   ((has("workflowInstructions")|not) or (.workflowInstructions|type == "string" and test("\\S"))) and
   ([.symphonyImage,.caddyImage,.oauthImage]|all(.[];image)) and
-  ([.githubSecret,.codexSecret,.oidcSecret,.leaseSecret]|all(.[];secret)) and
-  ([.githubSecret,.codexSecret,.oidcSecret,.leaseSecret,.publisherSecret,.githubWriteSecret]
+  ([.githubSecret,.codexSecret,.oidcSecret]|all(.[];secret)) and
+  (if (.dispatchMode == "standalone") then (.leaseSecret == null or .leaseSecret == "")
+   elif (has("dispatchMode")|not) or .dispatchMode == "managed" then (.leaseSecret|secret)
+   else false end) and
+  ((has("githubPublicationMode")|not) or .githubPublicationMode == "vm" or
+    (.githubPublicationMode == "external" and (.githubWriteSecret == null or .githubWriteSecret == ""))) and
+  ([.githubSecret,.codexSecret,.oidcSecret,.leaseSecret,.publisherSecret]
    | map(select(. != null and . != "")) | all(.[];secret) and
-     (map(ascii_downcase | split("/")[0:5] | join("/")) | length == (unique|length)))
+     (map(secretname) | length == (unique|length))) and
+  (.githubWriteSecret == null or .githubWriteSecret == "" or
+    ((.githubWriteSecret | secret) and ((.githubWriteSecret | secretname) as $writer |
+     all(.codexSecret,.oidcSecret,.leaseSecret,.publisherSecret; . == null or . == "" or secretname != $writer))))
 ' <<<"$config" >/dev/null 2>/dev/null
 # GitHub branch checks beyond the UI regex. Reject ambiguous revisions and traversal.
 branch=$(jq -r '.baseBranch' <<<"$config")
@@ -43,7 +52,7 @@ stage='prepare service files'
 install -d -m 0700 /etc/symphony-marketplace /var/lib/symphony-marketplace
 cd /etc/symphony-marketplace
 printf '%s\n' "$config" > config.new
-# This is install-only; do not overwrite a live instance or rotate its lease generation on replays.
+# A replay cannot switch an existing instance's dispatch authority.
 if [[ -e config.json ]]; then
   cmp -s config.json config.new || { echo 'Existing instance: use the documented maintenance sequence for changes.' >&2; exit 4; }
 else
@@ -52,7 +61,7 @@ fi
 rm -f config.new
 stage='install host helpers from the pinned Symphony image'
 install -d -m 0755 /usr/local/lib/symphony-docs
-for component in docs_intake.py docs_draft_broker.py docs_service.py docs_isolation.py workspace_broker.py workspace_context.py github_publication.py markdown_drafts.py tool-catalog.json; do
+for component in docs_intake.py docs_draft_broker.py docs_service.py docs_isolation.py workspace_context.py github_publication.py markdown_drafts.py tool-catalog.json; do
   install -m 0644 "$release_bundle/$component" "/usr/local/lib/symphony-docs/$component.new"
   mv "/usr/local/lib/symphony-docs/$component.new" "/usr/local/lib/symphony-docs/$component"
 done
@@ -117,9 +126,27 @@ install -d -m 0700 /run/symphony-markdown
 printf '%s' "$gh" > /run/symphony-markdown/github.new
 mv /run/symphony-markdown/github.new /run/symphony-markdown/github
 oidc=$(secret .oidcSecret)
-lease=$(secret .leaseSecret)
-(( ${#lease} >= 32 )) || { echo 'Lease signing secret must be at least 32 characters.' >&2; exit 5; }
-generation=$(cat generation)
+# Install records written before dispatchMode existed always used managed dispatch.
+dispatch_mode=$(p 'if has("dispatchMode") then .dispatchMode else "managed" end')
+case "$dispatch_mode" in
+  standalone)
+    printf '%s\n' 'ManagedLease__Enabled=false' > "$tmp/dispatch.env"
+    ;;
+  managed)
+    lease=$(secret .leaseSecret)
+    (( ${#lease} >= 32 )) || { echo 'Lease signing secret must be at least 32 characters.' >&2; exit 5; }
+    cat > "$tmp/dispatch.env" <<EOF
+ManagedLease__Enabled=true
+ManagedLease__InstanceId=$fqdn
+ManagedLease__GenerationId=$(cat generation)
+ManagedLease__SigningKeyReference=\$MARKETPLACE_LEASE_KEY
+MARKETPLACE_LEASE_KEY=$lease
+EOF
+    unset lease
+    ;;
+  *) echo 'Unknown Marketplace dispatch mode.' >&2; exit 5 ;;
+esac
+printf 'Symphony issue dispatch mode: %s\n' "$dispatch_mode"
 symphony=$(p .symphonyImage)
 oauth=$(p .oauthImage)
 caddy=$(p .caddyImage)
@@ -135,7 +162,7 @@ approval_policy = "never"
 sandbox_mode = "workspace-write"
 check_for_update_on_startup = false
 web_search = "live"
-developer_instructions = "Use symphony_workspace for issue files, offline checks, GitHub issues and pull requests, approved web pages, and the issue config.toml. Use github_publication_actions and github_propose for exact changes. Give the operator the ID and digest, then call github_execute_approved after review and check github_publication_status for the GitHub receipt. Use web search for other public sources. Report any checks that need unavailable dependencies."
+developer_instructions = "Follow the Worker instructions for the assigned issue. Use symphony_workspace for files, checks, GitHub issues and pull requests, web pages and issue config.toml. Use github_publication_actions for the available fields. Submit each exact change with github_propose and use its GitHub receipt to continue. Reuse its requestKey on retry. External publication returns pending. Use web search for other public sources and report unavailable checks."
 
 [features]
 shell_tool = false
@@ -224,11 +251,19 @@ EOF
 chmod 0755 "$state/git-askpass"
 codex=$(secret .codexSecret)
 install -d -m 0700 /run/symphony-publication
-if [[ -n $(jq -r '.githubWriteSecret // empty' config.json) ]]; then
-  secret .githubWriteSecret > /run/symphony-publication/writer.new
-else
-  : > /run/symphony-publication/writer.new
-fi
+publication_mode=$(p 'if has("githubPublicationMode") then .githubPublicationMode
+                      elif (.githubWriteSecret // "") == "" then "external" else "vm" end')
+case "$publication_mode" in
+  vm)
+    if [[ -n $(jq -r '.githubWriteSecret // empty' config.json) ]]; then
+      secret .githubWriteSecret > /run/symphony-publication/writer.new
+    else
+      printf '%s' "$gh" > /run/symphony-publication/writer.new
+    fi
+    ;;
+  external) : > /run/symphony-publication/writer.new ;;
+  *) echo 'Unknown GitHub publication mode.' >&2; exit 5 ;;
+esac
 mv /run/symphony-publication/writer.new /run/symphony-publication/writer
 if [[ -n $(jq -r '.publisherSecret // empty' config.json) ]]; then
   install -d -m 0700 /run/symphony-docs-publisher /run/symphony-docs-model
@@ -246,7 +281,6 @@ cat > "$tmp/engine.env" <<EOF
 GITHUB_TOKEN=$gh
 OPENAI_API_KEY=$codex
 CODEX_HOME=$codex_home
-MARKETPLACE_LEASE_KEY=$lease
 MarketplaceReporting__ProofHash=$options_hash
 MarketplaceReporting__Origin=https://$fqdn
 MarketplaceReporting__InstalledWorkflowPath=/config/installed-WORKFLOW.md
@@ -254,10 +288,6 @@ MarketplaceReporting__InstalledCodexPath=/config/installed-codex.toml
 MarketplaceReporting__ToolCatalogPath=/config/tools/tool-catalog.json
 SYMPHONY_HOST_SETTINGS=/var/lib/symphony/config/appsettings.json
 SYMPHONY_WORKFLOW_PATH=/var/lib/symphony/config/WORKFLOW.md
-ManagedLease__Enabled=true
-ManagedLease__InstanceId=$fqdn
-ManagedLease__GenerationId=$generation
-ManagedLease__SigningKeyReference=\$MARKETPLACE_LEASE_KEY
 Orchestration__InstanceId=$fqdn
 SYMPHONY_GITHUB_REPO=$(p .githubOwner)/$(p .githubRepo)
 GIT_ASKPASS=/opt/git-askpass
@@ -272,7 +302,7 @@ cat > "$tmp/oauth.env" <<EOF
 OAUTH2_PROXY_CLIENT_SECRET=$oidc
 OAUTH2_PROXY_COOKIE_SECRET=$(cat oauth-cookie)
 EOF
-unset gh codex oidc lease
+unset gh codex oidc
 # No other workload shares these networks. No host port is published for Symphony or OAuth.
 docker network inspect symphony-edge >/dev/null 2>&1 || docker network create --subnet 172.29.111.0/28 symphony-edge >/dev/null
 docker network inspect symphony-engine >/dev/null 2>&1 || docker network create symphony-engine >/dev/null
@@ -280,7 +310,7 @@ for name in symphony-mp-edge symphony-mp-auth symphony-mp-engine; do
   if docker container inspect "$name" >/dev/null 2>&1; then docker rm -f "$name" >/dev/null; fi
 done
 docker run -d --name symphony-mp-engine --network symphony-engine --cap-drop ALL \
-  --security-opt no-new-privileges --pids-limit 512 --env-file "$tmp/engine.env" \
+  --security-opt no-new-privileges --pids-limit 512 --env-file "$tmp/engine.env" --env-file "$tmp/dispatch.env" \
   --mount "$data_mount" --mount "$codex_state" --mount "$codex_mount" --mount "$policy_mount" --mount "$worker_mount" --mount "$catalog_mount" \
   -v "$state/git-askpass":/opt/git-askpass:ro "$symphony" >/dev/null
 docker create --name symphony-mp-auth --network symphony-edge --ip 172.29.111.3 \
@@ -579,7 +609,7 @@ OnUnitInactiveSec=5min
 WantedBy=timers.target
 PROFILE
 stage='register service'
-systemctl daemon-reload
+bash "$release_bundle/workspace-checks.sh" install
 stage='start service'
 systemctl enable --now symphony-marketplace.service >/dev/null || exit 1
 systemctl is-active --quiet symphony-marketplace.service || exit 1

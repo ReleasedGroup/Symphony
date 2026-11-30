@@ -94,7 +94,9 @@ cleanup claim, fresh tracker eligibility, path containment, verified Git ownersh
 and clean tracked/non-ignored untracked files. Local branches and shared-clone
 objects remain, preserving unpublished branch commits. Detached HEAD worktrees
 are preserved because their commits might lack a surviving branch. Ignored build output is
-disposable. Unknown directories and symbolic links are refused. Existing failed
+disposable. Unknown directories, linked workspace roots and unverified links are
+retained. On Unix, Git can remove unchanged repository symlinks from a clean
+registered checkout with no `before_remove` hook. Existing failed
 cleanup remains retryable. Policy changes are reread before removal; already-running
 filesystem operations cannot be retroactively undone. See [workspace cleanup](workspace-cleanup.md).
 

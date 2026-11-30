@@ -26,6 +26,21 @@ config = load("worker_config", "workspace_config.py")
 
 
 class WorkspaceWorkerTests(unittest.TestCase):
+    def test_upgrade_only_replaces_the_previous_stock_codex_instructions(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            instance, baseline = Path(tmp) / 'config.toml', Path(tmp) / 'installed.toml'
+            previous = ('developer_instructions = ' + json.dumps(config.PREVIOUS_INSTRUCTIONS)).encode()
+            current = b'developer_instructions = "Follow the installed Worker instructions."'
+            baseline.write_bytes(current)
+            rest = b'# custom settings\r\nmodel = "fixture"\r\n'
+            instance.write_bytes(rest + previous + b'\r\n')
+            config.upgrade_default_instructions(instance, baseline)
+            self.assertEqual(instance.read_bytes(), rest + current + b'\r\n')
+            custom = rest + b'developer_instructions = "My workflow"\n'
+            instance.write_bytes(custom)
+            config.upgrade_default_instructions(instance, baseline)
+            self.assertEqual(instance.read_bytes(), custom)
+
     def test_instance_config_inherits_web_search_and_requires_approved_mcp(self):
         module = load("instance_config_test", "workspace_config.py")
         baseline = {"model_provider": "marketplace_openai", "mcp_servers": {"symphony_workspace": {"required": True}}}
@@ -105,13 +120,63 @@ class WorkspaceWorkerTests(unittest.TestCase):
                 self.assertNotIn("/var/run/docker.sock", str(command))
                 self.assertNotIn("GITHUB_TOKEN", str(command))
                 run.return_value = (2, b"offline check failed", False)
-                check = {"workspace":"issue-106", "action":"run_check", "arguments":{"check":"dotnet_test"}}
+                check = {"workspace":"issue-106", "action":"run_check", "arguments":{"check":"node_test"}}
                 self.assertEqual(broker.execute(check, None, 1655, "fixture")["exitCode"], 2)
                 command = run.call_args.args[0]
                 self.assertIn(",readonly", command[command.index("--mount") + 1])
-                self.assertIn(broker.SDK_IMAGE, command)
+                self.assertNotIn(broker.NUGET_SOCKET, str(command))
+                self.assertIn("fixture", command)
                 with self.assertRaises(ValueError):
                     broker.execute(dict(check, arguments={"check":"shell"}), None, 1655, "fixture")
+
+    def test_dotnet_restores_then_tests_offline_on_the_same_private_volume(self):
+        with tempfile.TemporaryDirectory() as directory:
+            (Path(directory) / "workspaces/worktrees/42").mkdir(parents=True)
+            request = {"workspace": "42", "action": "run_check",
+                       "arguments": {"check": "dotnet_test", "target": "Tests/Unit.csproj"}}
+            with patch.object(broker.subprocess, "check_output", return_value=directory), patch.object(
+                    broker.subprocess, "run") as docker, patch.object(broker, "run_container") as run:
+                run.side_effect = [(0, b"restored", False), (0, b"passed", False)]
+                reply = broker.execute(request, None, 1000, "installed-image")
+                self.assertEqual(reply, {"exitCode": 0, "phase": "test", "output": "passed", "truncated": False})
+                restore, test = [invocation.args for invocation in run.call_args_list]
+                self.assertTrue(0 < test[4] <= restore[4] <= broker.DOTNET_CHECK_SECONDS)
+                scratch = docker.call_args_list[0].args[0][-1]
+                self.assertEqual(docker.call_args_list[-1].args[0], ["docker", "volume", "rm", scratch])
+                for command in (restore[0], test[0]):
+                    self.assertIn(f"type=volume,source={scratch},target=/opt/symphony-check", command)
+                    self.assertEqual(command[command.index("--network") + 1], "none")
+                    self.assertEqual(command[command.index("--pull") + 1], "never")
+                    self.assertEqual(command[command.index("--cap-drop") + 1], "ALL")
+                    self.assertIn("installed-image", command)
+                    self.assertEqual(command[-1], "Tests/Unit.csproj")
+                    self.assertNotIn("GITHUB_TOKEN", str(command))
+                self.assertIn(",readonly", restore[0][restore[0].index("--mount", restore[0].index("--mount") + 1) + 1])
+                self.assertIn(broker.NUGET_SOCKET, str(restore[0]))
+                self.assertNotIn(broker.NUGET_SOCKET, str(test[0]))
+                self.assertNotIn(broker.DATA_VOLUME, str(test[0]))
+
+                for failure in ((1, b"error NU1301", False), TimeoutError(), ConnectionError()):
+                    with self.subTest(failure=failure):
+                        run.reset_mock()
+                        run.side_effect = [failure]
+                        if isinstance(failure, ConnectionError):
+                            with self.assertRaises(ConnectionError):
+                                broker.execute(request, None, 1000, "installed-image")
+                        else:
+                            reply = broker.execute(request, None, 1000, "installed-image")
+                            self.assertEqual(reply["phase"], "restore")
+                            self.assertEqual(reply["exitCode"], 124 if isinstance(failure, TimeoutError) else 1)
+                        self.assertEqual(run.call_count, 1)
+                        self.assertEqual(docker.call_args.args[0][:3], ["docker", "volume", "rm"])
+
+    def test_check_target_is_limited_to_relative_dotnet_projects_and_solutions(self):
+        for check, target in (("node_test", "Test.csproj"), ("dotnet_test", "../sibling/Test.csproj"),
+                              ("dotnet_build", "/Test.csproj"), ("dotnet_test", "folder//Test.csproj"),
+                              ("dotnet_test", "test.sh"), ("dotnet_test", None), ("dotnet_test", "-test\n.csproj")):
+            with self.subTest(check=check, target=target), self.assertRaises(ValueError):
+                broker.execute({"workspace": "42", "action": "run_check", "arguments": {"check": check, "target": target}},
+                               None, 1000, "fixture")
 
     def test_config_toml_survives_restart_and_only_enables_reviewed_mcp_tools(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -136,17 +201,24 @@ class WorkspaceWorkerTests(unittest.TestCase):
 
     def test_github_only_reads_the_configured_repository_and_public_web_gets_no_credentials(self):
         calls = []
-        def github(url, hosts, headers):
+        def github(url, hosts, headers, payload=None):
             calls.append((url, hosts, headers))
+            if payload is not None:
+                self.assertEqual(url, 'https://api.github.com/graphql')
+                data = {'data': {'repository': {'id':'R_local', 'issue': {'closedByPullRequestsReferences':
+                        {'nodes': [], 'pageInfo': {'hasNextPage': False}}}}}}
+                return url, 'application/json', json.dumps(data).encode()
             data = [] if "comments?" in url else {"number":106,"title":"Marketplace","labels":[]}
             return url, "application/json", json.dumps(data).encode()
         with patch.object(context, "fetch", side_effect=github):
             result = context.github_context("github_issue", 106, {"githubOwner":"ReleasedGroup","githubRepo":"Symphony"}, "fixture")
             self.assertEqual(result["title"], "Marketplace")
             self.assertIsNone(result["nextPage"])
+            self.assertEqual(result["linkedPullRequests"], [])
             context.github_context("github_issue", 106, {"githubOwner":"ReleasedGroup","githubRepo":"Symphony"}, "fixture", page=2)
-            self.assertTrue(calls[-1][0].endswith("page=2"))
-            self.assertTrue(all(url.startswith("https://api.github.com/repos/ReleasedGroup/Symphony/issues/106") and
+            self.assertTrue(calls[-2][0].endswith("page=2"))
+            self.assertTrue(all((url.startswith("https://api.github.com/repos/ReleasedGroup/Symphony/issues/106") or
+                                 url == "https://api.github.com/graphql") and
                                 hosts == {"api.github.com"} and headers["Authorization"] == "Bearer fixture" for url,hosts,headers in calls))
         with patch.object(context, "fetch", return_value=("https://docs.github.com/", "text/html", b"<p>public</p><script>ignored</script>")) as fetch:
             result = context.read_web("https://docs.github.com/", {"docs.github.com"})
@@ -158,6 +230,42 @@ class WorkspaceWorkerTests(unittest.TestCase):
         with patch.object(context.socket, "getaddrinfo", return_value=[(2,1,6,"",("127.0.0.1",443))]):
             with self.assertRaises(ValueError):
                 context.fetch("https://docs.github.com/", {"docs.github.com"})
+
+    def test_linked_prs_and_current_head_checks_survive_worker_restarts(self):
+        head = 'a' * 40
+        pr = {'number': 24, 'url': 'https://github.com/example/repo/pull/24', 'state': 'OPEN', 'isDraft': False,
+              'baseRefName': 'main', 'headRefName': 'topic', 'headRefOid': head, 'mergeStateStatus': 'CLEAN',
+              'reviewDecision': None, 'repository': {'id': 'R_local'},
+              'commits': {'nodes': [{'commit': {'oid': head, 'statusCheckRollup': {'state': 'SUCCESS'}}}]},
+              'reviewThreads': {'nodes': [{'isResolved': False, 'isOutdated': True}], 'pageInfo': {'hasNextPage': False}}}
+        config = {'githubOwner': 'example', 'githubRepo': 'repo'}
+        def fetch(url, hosts, headers, payload=None):
+            if payload:
+                request = json.loads(payload)
+                self.assertEqual(request['variables'], {'owner': 'example', 'repo': 'repo', 'number': 24})
+                self.assertEqual(url, 'https://api.github.com/graphql')
+                self.assertIn(request['query'], (context.ISSUE_PROGRESS, context.PULL_PROGRESS))
+                links = {'nodes': [pr, {**pr, 'repository': {'id': 'R_other'}, 'number': 42}], 'pageInfo': {'hasNextPage': False}}
+                data = {'data': {'repository': {'id': 'R_local', 'pullRequest': pr, 'issue': {'closedByPullRequestsReferences': links}}}}
+            elif '?' in url:
+                data = []
+            else:
+                data = {'number': 24, 'labels': [], 'head': {'sha': head}, 'base': {'sha': 'b'*40}, 'merged': False}
+            return url, 'application/json', json.dumps(data).encode()
+
+        with patch.object(context, 'fetch', side_effect=fetch):
+            linked = context.github_context('github_issue', 24, config, 'fixture')['linkedPullRequests']
+            self.assertEqual([item['number'] for item in linked], [24])
+            current = context.github_context('github_pull_request', 24, config, 'fixture')
+            self.assertEqual(current['progress']['checksState'], 'SUCCESS')
+            self.assertEqual(current['reviewThreads']['unresolvedOnCurrentDiff'], 0)
+            self.assertEqual(current['reviewThreads']['unresolved'], 1)
+            pr['commits']['nodes'][0]['commit']['oid'] = 'c'*40
+            self.assertIsNone(context.github_context('github_pull_request', 24, config, 'fixture')['progress']['checksState'])
+            pr['headRefOid'] = 'c'*40
+            changed = context.github_context('github_pull_request', 24, config, 'fixture')
+            self.assertTrue(changed['progressUnavailable'])
+            self.assertNotIn('progress', changed)
 
 
 if __name__ == "__main__":

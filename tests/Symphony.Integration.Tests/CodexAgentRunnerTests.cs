@@ -412,6 +412,103 @@ public sealed class CodexAgentRunnerTests
         Assert.Contains(updates, update => !string.IsNullOrWhiteSpace(update.RateLimitsJson));
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task MarketplaceRun_ShouldHandleMcpConfirmationsAndKeepGraphQlPrivate(bool requiresInput)
+    {
+        var workspace = Directory.CreateDirectory(Path.Combine(Path.GetTempPath(), $"{Guid.NewGuid():N}-runner")).FullName;
+        var python = OperatingSystem.IsWindows() ? "python" : "python3";
+        using var harness = new AppServerHarness(workspace, $"{python} -u fake-app-server.py {requiresInput}");
+        await File.WriteAllTextAsync(Path.Combine(workspace, "fake-app-server.py"), """
+            import json, sys
+            def send(message):
+                print(json.dumps(message), flush=True)
+            for line in sys.stdin:
+                request = json.loads(line)
+                method = request["method"]
+                if method == "initialize":
+                    assert not request["params"]["capabilities"].get("tools")
+                    send({"id": request["id"], "result": {}})
+                elif method == "thread/start":
+                    assert not request["params"]["tools"]
+                    send({"id": request["id"], "result": {"thread": {"id": "thread-1"}}})
+                elif method == "turn/start":
+                    send({"id": request["id"], "result": {"turn": {"id": "turn-1"}}})
+                    send({"id": 8, "method": "mcpServer/elicitation/request", "params": {
+                        "serverName": "symphony_workspace", "mode": "form",
+                        "_meta": {"codex_approval_kind": "mcp_tool_call"},
+                        "requestedSchema": {"type": "object", "properties":
+                            {"account": {"type": "string"}} if sys.argv[1] == "True" else {}}}})
+                    reply = json.loads(sys.stdin.readline())
+                    assert reply["id"] == 8 and reply["result"] == {"action": "accept", "content": {}}
+                    send({"id": "tool-1", "method": "item/tool/call", "params": {
+                        "name": "github_graphql", "input": {"query": "query { viewer { login } }"}}})
+                    reply = json.loads(sys.stdin.readline())["result"]
+                    assert not reply["success"] and reply["error"] == "unsupported_tool_call"
+                    send({"method": "turn/completed", "params": {"message": "done"}})
+                elif method == "shutdown":
+                    send({"id": request["id"], "result": {}})
+                    break
+            """);
+        var tracker = new SequencedTrackerClient(["Closed"]);
+        var request = CreateRequest("reviewed", "#17", workspace, harness.Command, 30_000, maxTurns: 2,
+            trackerQuery: CreateTrackerQuery()) with { AllowGitHubGraphQlTool = false };
+        var result = await CreateRunner(tracker).RunIssueAsync(request);
+        if (requiresInput)
+        {
+            Assert.False(result.Success);
+            Assert.Equal("turn_input_required", result.ErrorCode);
+            return;
+        }
+        Assert.True(result.Success, result.Stderr);
+        Assert.Equal(0, tracker.GraphQlCalls);
+        Assert.True(tracker.RefreshCount > 0);
+    }
+
+    [Theory]
+    [InlineData(true, "symphony_workspace", "waiting_for_checks", 1)]
+    [InlineData(true, "symphony_workspace", "applied", 2)]
+    [InlineData(true, "other_server", "waiting_for_checks", 2)]
+    [InlineData(false, "symphony_workspace", "waiting_for_checks", 2)]
+    [Trait("Spec", "17.4")]
+    public async Task MarketplaceRun_ShouldReleaseTheWorkerOnlyForItsDeferredMerge(
+        bool marketplace, string server, string mergeState, int turns)
+    {
+        var workspace = Directory.CreateTempSubdirectory("symphony-merge-").FullName;
+        var python = OperatingSystem.IsWindows() ? "python" : "python3";
+        using var harness = new AppServerHarness(workspace, $"{python} -u merge-app-server.py {server} {mergeState}");
+        await File.WriteAllTextAsync(Path.Combine(workspace, "merge-app-server.py"), """
+            import json, sys
+            def send(value): print(json.dumps(value), flush=True)
+            for line in sys.stdin:
+                msg = json.loads(line)
+                method = msg['method']
+                if 'id' not in msg: continue
+                result = {'thread': {'id':'thread-1'}} if method=='thread/start' else (
+                         {'turn': {'id':'turn-1'}} if method=='turn/start' else {})
+                send({'id':msg['id'], 'result':result})
+                if method=='shutdown': break
+                if method=='turn/start':
+                    send({'method':'item/completed', 'params':{'item':{'type':'mcpToolCall', 'status':'completed',
+                         'server':sys.argv[1], 'tool':'github_resume_work',
+                         'result':{'structuredContent':{'symphonyMergeState':sys.argv[2]}}}}})
+                    send({'method':'turn/completed','params':{'message':'done'}})
+            """);
+        var request = CreateRequest("merge", "#19", workspace, harness.Command, 30_000, maxTurns: 2) with
+        { YieldForMarketplaceMerge = marketplace };
+        var updates = new List<AgentRunUpdate>();
+        var result = await CreateRunner(new SequencedTrackerClient(["Open"])).RunIssueAsync(request, (update, _) =>
+        {
+            updates.Add(update);
+            return Task.CompletedTask;
+        });
+        Assert.True(result.Success, result.Stderr);
+        Assert.Equal(turns == 1, result.WaitingForPullRequestChecks);
+        Assert.Equal(turns, updates.Count(update => update.EventType == "session_started"));
+        Assert.Equal(turns == 1, updates.Any(update => update.EventType == "waiting_for_pull_request_checks"));
+    }
+
     [Fact]
     public async Task RunIssueAsync_ShouldClassifySupportedToolFailuresAsToolCallFailed()
     {
@@ -941,6 +1038,7 @@ public sealed class CodexAgentRunnerTests
             graphQlResult ?? new GitHubGraphQlExecutionResult(true, "{\"data\":{\"viewer\":{\"login\":\"nick\"}}}");
 
         public int RefreshCount { get; private set; }
+        public int GraphQlCalls { get; private set; }
 
         public Task<IReadOnlyList<NormalizedIssue>> FetchCandidateIssuesAsync(TrackerQuery query, CancellationToken cancellationToken = default)
             => Task.FromResult<IReadOnlyList<NormalizedIssue>>([]);
@@ -958,6 +1056,7 @@ public sealed class CodexAgentRunnerTests
 
         public Task<GitHubGraphQlExecutionResult> ExecuteGitHubGraphQlAsync(TrackerQuery query, string graphQlDocument, string? variablesJson, CancellationToken cancellationToken = default)
         {
+            GraphQlCalls++;
             return Task.FromResult(configuredGraphQlResult);
         }
     }

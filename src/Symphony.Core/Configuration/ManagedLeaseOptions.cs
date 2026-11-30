@@ -7,6 +7,7 @@ public sealed class ManagedLeaseOptions
     public const string SectionName = "ManagedLease";
 
     public bool Enabled { get; init; }
+    public string DispatchMode => Enabled ? "managed" : "standalone";
     public string InstanceId { get; init; } = string.Empty;
     public string GenerationId { get; init; } = string.Empty;
     public string SigningKeyReference { get; init; } = string.Empty;

@@ -50,10 +50,18 @@ Persistent failures remain reserved and are retried on subsequent polls. Structu
 failure/deferred logs explain recovery decisions.
 
 Containment is platform-aware. Parent identifiers, overlapping clone/worktree roots,
-and symbolic links/junctions in the path or removal tree are refused. A worktree must
-reference the configured shared clone. Uncommitted tracked changes and non-ignored
-untracked files are preserved for manual recovery. Ignored build output remains
-disposable. A sibling `.symphony-cleanup` marker records a verified clean worktree
+and symbolic links or junctions in the workspace path or Git registration are refused.
+A worktree must reference the configured shared clone. On Unix, a clean checkout may
+contain committed symbolic links, including links to directories and missing targets.
+Symphony verifies each link's literal text against its Git index entry and lets
+`git worktree remove` unlink it. This path requires a named branch and uses neither
+a removal hook nor a recursive filesystem fallback. Windows reparse points, ignored
+or changed links, and checkouts with links and a configured removal hook are retained.
+
+Uncommitted tracked changes and non-ignored untracked files are preserved for
+recovery. The log records `workspace_cleanup_preserved` and the reason at Information
+level. A later poll reevaluates the checkout. Ignored build output in a link-free
+checkout remains disposable. A sibling `.symphony-cleanup` marker records a verified clean worktree
 before deletion, including file hashes. Later retries after `.git` is partially removed preserve any new or modified files rather than relying solely on the old path marker. Ownership and cleanliness are verified under the shared-clone lock before hooks, and again before removal; copied Git references must match the registration backpointer. Local
 branches are retained. Unknown or dirty directories need operator review; they are
 not forcibly erased. Workspace roots must remain writable only by trusted workers

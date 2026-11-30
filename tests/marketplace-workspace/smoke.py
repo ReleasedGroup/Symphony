@@ -10,6 +10,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "deploy/azure-marketplace"))
@@ -51,6 +52,18 @@ def run(image):
         socket_dir.mkdir(mode=0o711)
         socket_dir.chmod(0o711)
         socket_path = socket_dir / "broker.sock"
+        feed_socket = root / "feed.sock"
+        relay = subprocess.Popen(["systemd-socket-activate", "--listen=" + str(feed_socket),
+                                  "/lib/systemd/systemd-socket-proxyd", "api.nuget.org:443"])
+        stack.callback(relay.wait, timeout=10)
+        stack.callback(relay.terminate)
+        for _ in range(100):
+            if feed_socket.is_socket():
+                break
+            if relay.poll() is not None:
+                raise RuntimeError("NuGet.org fixture socket exited before startup.")
+            time.sleep(0.05)
+        feed_socket.chmod(0o666)
 
         class Request(socketserver.StreamRequestHandler):
             def handle(self):
@@ -60,7 +73,7 @@ def run(image):
                     if peer_uid != uid:
                         raise PermissionError("Unexpected fixture client.")
                     frame = self.rfile.readline(workspace_broker.MAX_FRAME + 1)
-                    result = workspace_broker.execute(json.loads(frame), self.request, peer_uid, image, volume)
+                    result = workspace_broker.execute(json.loads(frame), self.request, peer_uid, image, volume, feed_socket)
                     reply = {"result": result}
                 except Exception as exc:
                     reply = {"error": str(exc)}
@@ -104,7 +117,7 @@ mkdir worktrees/sibling
 echo sibling > worktrees/sibling/proof.txt
 /opt/symphony/check-codex-worktree.sh /var/lib/symphony/workspaces/worktrees
 cd worktrees/issue-106
-python3 -I -B /opt/fixture-verify.py --check-instance
+python3 -I -B /opt/fixture-verify.py --check-instance --check-nuget
 test "$(cat ../sibling/proof.txt)" = sibling
 test "$revision" = "$(sha256sum "$CODEX_HOME/config.toml")"
 """)

@@ -147,6 +147,10 @@ Symphony exposes these HTTP endpoints:
 
 Pause, drain, resume, and status are idempotent. A paused host still reconciles existing work and retains pending retries without dispatching them. The pause survives process restart. The management API is intended for a device-local supervisor over loopback; do not expose the unauthenticated host port directly to a network.
 
+### Standalone and managed dispatch
+
+The Azure Marketplace installer defaults to standalone dispatch. Symphony polls the configured repository on startup, claims eligible issues in SQLite and maintains worker heartbeats on the VM. The pause state survives a restart. To confirm the selected mode, open **Instance** in the dashboard or read the `dispatchMode` field from `GET /api/v1/management/status`. The Marketplace guide includes the procedure for converting a managed preview. [Azure Marketplace setup](../deploy/azure-marketplace/README.md#switch-a-running-preview-to-standalone)
+
 ### Managed dispatch lease
 
 For backplane-managed instances, set `ManagedLease:Enabled=true` in host configuration and
@@ -207,7 +211,7 @@ The current v1 trust posture is permissive:
 - user-input requests fail the run immediately
 - unsupported dynamic tool calls return a structured failure result and the session continues
 - supported tool execution failures return a structured failure result and are recorded as `tool_call_failed`
-- `github_graphql` is advertised and uses Symphony's configured GitHub endpoint and PAT
+- Self-managed sessions advertise `github_graphql` using Symphony’s configured GitHub endpoint and PAT. Azure Marketplace sessions use the workspace MCP for GitHub reads and reviewed writes. One repository-scoped setup PAT can serve both.
 
 `github_graphql` accepts either:
 

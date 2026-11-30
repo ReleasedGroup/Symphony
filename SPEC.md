@@ -645,6 +645,9 @@ Important nuance:
 - Once the worker exits normally, the orchestrator still schedules a short continuation retry
   (about 1 second) so it can re-check whether the issue remains active and needs another worker
   session.
+- A Marketplace worker that submits a merge and receives `waiting_for_checks` finishes its current
+  turn and releases its slot. If the issue remains eligible, schedule its continuation at the configured
+  polling interval. The next worker resumes the submitted head and base through the publication tool.
 
 ### 7.2 Run Attempt Lifecycle
 
@@ -841,7 +844,12 @@ The cleanup/purge requirements below apply only when the policy permits removal.
 
 The same deferred cleanup lifecycle applies to retained issues that no longer match
 current active states, labels or milestone specifications. Recheck current eligibility
-before removal and preserve unknown, linked or dirty workspaces. See
+before removal and preserve unknown or dirty workspaces, linked workspace roots and
+unverified links. On Unix, Git may remove a clean registered worktree containing
+only unchanged, Git-tracked symbolic links when no removal hook is configured.
+Verify each link's literal text against its stage-zero Git blob. Use non-forced Git
+removal, keep the branch, and never traverse a link, hash a target or recursively
+delete such a checkout. Report intentional preservation with its reason. See
 `docs/workspace-cleanup.md` for bounded Windows retries and process ownership rules.
 
 Once the tracker confirms a configured terminal state (`Closed` by default), cleanup must remove
@@ -981,6 +989,12 @@ Invariant 3: Workspace key is sanitized.
 
 - Only `[A-Za-z0-9._-]` allowed in workspace directory names.
 - Replace all other characters with `_`.
+
+### 9.6 Azure Marketplace repository checks
+
+The Marketplace image includes the full .NET 10 SDK. For a .NET build or test, the assigned worktree is mounted read-only and copied into a private disposable volume. Codex may select a relative project or solution. The restore worker can fetch public NuGet packages through a VM-local TLS relay to `api.nuget.org:443`. The build or test worker uses the restored files offline. Both workers run without deployment credentials. The broker removes the copy and package cache when the check finishes or the client disconnects.
+
+Restore and execution share a 15-minute deadline. A restore error ends the check and is returned with its diagnostics. While the installed Codex reports a .NET check in flight, stall reconciliation allows it to run up to that deadline. Turn timeout, cancellation and dispatch authority continue to apply.
 
 ## 10. Agent Runner Protocol (Coding Agent Integration)
 

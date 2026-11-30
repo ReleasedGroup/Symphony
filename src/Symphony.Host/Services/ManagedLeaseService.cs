@@ -27,6 +27,7 @@ public sealed class ManagedLeaseService(
     TimeProvider timeProvider)
 {
     public bool IsEnabled => managedOptions.Value.Enabled;
+    public string DispatchMode => managedOptions.Value.DispatchMode;
 
     public async Task<ManagedLeaseDecision> GetDispatchDecisionAsync(CancellationToken cancellationToken)
     {

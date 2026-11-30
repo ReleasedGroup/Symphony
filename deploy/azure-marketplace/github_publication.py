@@ -1,4 +1,4 @@
-"""Publish one independently reviewed, repository-bound GitHub action."""
+"""Publish a repository-bound GitHub action and keep its receipt across retries."""
 
 import argparse
 import hashlib
@@ -35,6 +35,50 @@ FIELDS = {
     "update_pull_request": {"number", "message", "headSha", "files"},
     "merge_pull_request": {"number", "headSha", "baseSha"},
 }
+
+
+class MergeWaiting(ValueError):
+    def __init__(self, state):
+        self.state = state or "unknown"
+        super().__init__(f"GitHub merge state is {self.state}. The reviewed head is not ready to merge.")
+
+
+class TargetChanged(ValueError):
+    pass
+
+
+class ExistingPullRequest(ValueError):
+    def __init__(self, number):
+        self.number = number
+        super().__init__(f"This issue already has open PR #{number}. Continue that pull request.")
+
+
+MERGE_CHECKS = """query($repository: ID!, $number: Int!) {
+  node(id: $repository) { ... on Repository { pullRequest(number: $number) {
+    headRefOid baseRefOid mergeStateStatus reviewDecision
+    commits(last: 1) { nodes { commit { oid statusCheckRollup { state } } } }
+  } } }
+}"""
+
+
+def verify_merge_checks(api, repository_id, details):
+    response = api("POST", "/graphql", {"query": MERGE_CHECKS,
+                   "variables": {"repository": repository_id, "number": details["number"]}})
+    repository = (response.get("data") or {}).get("node") or {}
+    pr = repository.get("pullRequest")
+    if response.get("errors") or not pr:
+        raise MergeWaiting("checks_unavailable")
+    if pr["headRefOid"] != details["headSha"] or pr["baseRefOid"] != details["baseSha"]:
+        raise TargetChanged("The reviewed head or base moved during verification.")
+    if pr.get("mergeStateStatus") != "CLEAN" or pr.get("reviewDecision") in {"CHANGES_REQUESTED", "REVIEW_REQUIRED"}:
+        raise MergeWaiting(pr.get("reviewDecision") or pr.get("mergeStateStatus"))
+    commits = (pr.get("commits") or {}).get("nodes") or []
+    commit = commits[0]["commit"] if commits else {}
+    if commit.get("oid") != details["headSha"] or "statusCheckRollup" not in commit:
+        raise MergeWaiting("checks_unavailable")
+    rollup = commit["statusCheckRollup"]
+    if rollup is not None and rollup.get("state") != "SUCCESS":
+        raise MergeWaiting(rollup.get("state") or "checks_unavailable")
 
 
 def canonical(value):
@@ -98,6 +142,9 @@ def db_open(path=STATE):
         id TEXT PRIMARY KEY, workspace TEXT NOT NULL, request_key TEXT NOT NULL,
         digest TEXT NOT NULL, manifest TEXT NOT NULL, state TEXT NOT NULL, receipt TEXT, repository_id TEXT,
         UNIQUE(workspace, request_key))""")
+    db.execute("""CREATE TABLE IF NOT EXISTS repository_bindings(
+        generation TEXT NOT NULL, repository TEXT NOT NULL, node_id TEXT NOT NULL,
+        PRIMARY KEY(generation, repository))""")
     return db
 
 
@@ -107,7 +154,11 @@ def view(row, full=False):
         result["manifest"] = json.loads(row["manifest"])
         result["repositoryId"] = row["repository_id"]
     if row["receipt"]:
-        result["receipt"] = json.loads(row["receipt"])
+        recorded = json.loads(row["receipt"])
+        if row["state"] == "existing_pull_request":
+            result.update(existingPullRequest=recorded["number"], nextTool="github_pull_request")
+        else:
+            result["receipt"] = recorded
     return result
 
 
@@ -116,6 +167,17 @@ def lookup(db, identifier, workspace=None):
     if row is None or (workspace is not None and row["workspace"] != workspace):
         raise ValueError("Unknown action for this worktree.")
     return row
+
+
+def issue_actions(db, scope, action, states):
+    placeholders = ",".join("?" for _ in states)
+    return db.execute(f"""SELECT id, digest, state, json_extract(receipt,'$.number') AS published_number,
+           json_extract(manifest,'$.details.number') AS target_number, json_extract(manifest,'$.details.headSha') AS head_sha,
+           json_extract(manifest,'$.details.baseSha') AS base_sha, json_extract(manifest,'$.expires') AS expires
+           FROM proposals WHERE workspace=? AND json_extract(manifest,'$.repository')=? COLLATE NOCASE
+           AND json_extract(manifest,'$.generation')=? AND json_extract(manifest,'$.base')=?
+           AND json_extract(manifest,'$.action')=? AND state IN ({placeholders}) ORDER BY rowid DESC""",
+        (str(scope["issue"]), scope["repository"], scope["generation"], scope["base"], action, *states)).fetchall()
 
 
 def propose(db, workspace, key, action, details, config, generation):
@@ -143,7 +205,7 @@ def propose(db, workspace, key, action, details, config, generation):
                 raise ValueError("Request key already describes a different action.")
             return view(old)
         count = db.execute(
-            "SELECT count(*) FROM proposals WHERE workspace=? AND state IN ('pending','approved','requested') AND json_extract(manifest,'$.expires')>?",
+            "SELECT count(*) FROM proposals WHERE workspace=? AND state IN ('pending','approved','requested','waiting_for_checks') AND json_extract(manifest,'$.expires')>?",
             (workspace, now),
         ).fetchone()[0]
         if count >= 32:
@@ -165,6 +227,10 @@ def transition(db, identifier, fingerprint, expected, desired, workspace=None, r
             raise ValueError("Review digest does not match the stored action.")
         if row["state"] != expected or int(time.time()) >= manifest["expires"]:
             raise ValueError("Action is expired or has not reached the required approval state.")
+        if desired in {"applying", "requested"} and manifest["action"] in {"publish_pull_request", "merge_pull_request"}:
+            for active in issue_actions(db, manifest, manifest["action"], ("applying", "requested")):
+                if active["id"] != identifier and active["target_number"] == manifest["details"].get("number"):
+                    raise ValueError("Another publication for this issue and target is in progress. Resume the existing work.")
         db.execute(
             "UPDATE proposals SET state=?,repository_id=coalesce(repository_id,?) WHERE id=?",
             (desired, repository_id, identifier),
@@ -197,7 +263,7 @@ def complete(db, identifier, fingerprint, receipt):
         return view(lookup(db, identifier))
 
 
-def execute(api, manifest, fingerprint, repository, repository_id, base):
+def execute(api, manifest, fingerprint, repository, repository_id, base, check_api=None):
     if (
         digest(manifest) != fingerprint
         or manifest["repository"] != repository
@@ -224,7 +290,7 @@ def execute(api, manifest, fingerprint, repository, repository_id, base):
 
     def verify_base():
         if read_ref(base) != d["baseSha"]:
-            raise ValueError("The reviewed base branch moved.")
+            raise TargetChanged("The reviewed base branch moved.")
 
     def reviewed_pr():
         item = api("GET", root + f"/pulls/{d['number']}")
@@ -236,7 +302,7 @@ def execute(api, manifest, fingerprint, repository, repository_id, base):
             or not re.fullmatch(re.escape(prefix) + r"[0-9a-f]{32}", item["head"]["ref"])
             or item["head"]["sha"] != d["headSha"]
         ):
-            raise ValueError("Pull request scope or reviewed head changed.")
+            raise TargetChanged("Pull request scope or reviewed head changed.")
         return item
 
     def make_commit(parent):
@@ -339,8 +405,12 @@ def execute(api, manifest, fingerprint, repository, repository_id, base):
             return {**receipt, "number": d["number"], "headSha": sha, "url": pr["html_url"]}
         elif action == "merge_pull_request":
             verify_base()
-            if pr["draft"] or pr.get("mergeable") is not True or pr.get("mergeable_state") != "clean":
-                raise ValueError("GitHub has not reported a clean, mergeable reviewed head.")
+            if pr["draft"] or pr.get("mergeable") is False or pr.get("mergeable_state") in {"dirty", "draft"}:
+                raise TargetChanged("The pull request is a draft or has merge conflicts.")
+            if pr.get("mergeable") is not True or pr.get("mergeable_state") != "clean":
+                raise MergeWaiting(pr.get("mergeable_state"))
+            if check_api is not None:
+                verify_merge_checks(check_api, repository_id, d)
             method = next(
                 (
                     name
@@ -375,10 +445,40 @@ def execute(api, manifest, fingerprint, repository, repository_id, base):
     }
 
 
-def execute_approved(db, identifier, fingerprint, workspace, config, writer, api_factory=GitHub):
+def bind_repository(db, api, manifest):
+    scope = manifest["generation"], manifest["repository"]
+    query = "SELECT node_id FROM repository_bindings WHERE generation=? AND repository=?"
+    bound = db.execute(query, scope).fetchone()
+    if bound:
+        return bound["node_id"]
+    repo = api("GET", "/repos/" + manifest["repository"])
+    if (repo["full_name"].casefold() != manifest["repository"].casefold()
+            or not re.fullmatch(r"[A-Za-z0-9_=-]{1,128}", repo["node_id"])):
+        raise ValueError("GitHub returned an unexpected repository identity.")
+    with db:
+        db.execute("INSERT OR IGNORE INTO repository_bindings VALUES(?,?,?)", (*scope, repo["node_id"]))
+    return db.execute(query, scope).fetchone()["node_id"]
+
+
+def execute_approved(db, identifier, fingerprint, workspace, config, writer, api_factory=GitHub, *, automatic=False):
     desired = "applying" if writer else "requested"
+    row = lookup(db, identifier, workspace)
+    if row["digest"] != fingerprint:
+        raise ValueError("Digest does not match the stored action.")
+    if row["state"] in {"requested", "applying", "applied", "existing_pull_request"}:
+        return view(row)
+    manifest = json.loads(row["manifest"])
+    expected = "pending" if automatic else "approved"
+    if automatic and manifest["action"] == "merge_pull_request" and row["state"] == "waiting_for_checks":
+        expected = "waiting_for_checks"
+    if row["state"] != expected:
+        raise ValueError("Action has not reached the required publication state.")
+    if automatic and not writer:
+        raise ValueError("The installed GitHub publication credential is unavailable.")
+    api = api_factory(writer) if writer else None
+    repository_id = bind_repository(db, api, manifest) if automatic else None
     try:
-        claimed = transition(db, identifier, fingerprint, "approved", desired, workspace)
+        claimed = transition(db, identifier, fingerprint, expected, desired, workspace, repository_id)
     except ValueError:
         row = lookup(db, identifier, workspace)
         if row["digest"] == fingerprint and row["state"] in {"requested", "applying", "applied"}:
@@ -386,15 +486,88 @@ def execute_approved(db, identifier, fingerprint, workspace, config, writer, api
         raise
     if not writer:
         return view(lookup(db, identifier))
-    receipt = execute(
-        api_factory(writer),
-        claimed["manifest"],
-        fingerprint,
-        config["githubOwner"] + "/" + config["githubRepo"],
-        claimed["repositoryId"],
-        config["baseBranch"],
-    )
+    attempted_write = False
+
+    def send(method, *args):
+        nonlocal attempted_write
+        if method != "GET":
+            attempted_write = True
+        return api(method, *args)
+
+    try:
+        if automatic and manifest["action"] not in {"read_issue", "read_pull_request"}:
+            issue = api("GET", f"/repos/{manifest['repository']}/issues/{manifest['issue']}")
+            if issue.get("number") != manifest["issue"] or issue.get("state") != "open" or "pull_request" in issue:
+                raise TargetChanged("The assigned GitHub issue is no longer open.")
+        if manifest["action"] == "publish_pull_request":
+            for previous in issue_actions(db, manifest, "publish_pull_request", ("applied",)):
+                number = previous["published_number"]
+                if type(number) is not int or number <= 0:
+                    raise ValueError("The previous publication has no verified pull request number.")
+                pr = api("GET", f"/repos/{manifest['repository']}/pulls/{number}")
+                if pr["state"] == "open":
+                    expected_branch = f"symphony/issue-{manifest['issue']}-{previous['id']}"
+                    if (pr.get("number") != number or pr["base"]["repo"]["node_id"] != claimed["repositoryId"]
+                            or (pr["head"].get("repo") or {}).get("node_id") != claimed["repositoryId"]
+                            or pr["head"]["ref"] != expected_branch):
+                        raise TargetChanged(f"Previously published PR #{number} changed repository or source branch.")
+                    raise ExistingPullRequest(number)
+        # This fixed check query is read-only. Only execute's mutation transport can mark a write as uncertain.
+        receipt = execute(send, manifest, fingerprint, config["githubOwner"] + "/" + config["githubRepo"],
+                          claimed["repositoryId"], config["baseBranch"], check_api=api if automatic else None)
+    except Exception as exc:
+        # A GitHub precondition (including pending checks) can be retried. A lost
+        # response to a mutation must never cause a second publication.
+        if not attempted_write:
+            if isinstance(exc, ExistingPullRequest):
+                with db:
+                    db.execute("UPDATE proposals SET state='existing_pull_request',receipt=? WHERE id=? AND state='applying'",
+                               (canonical({"number": exc.number}), identifier))
+                return view(lookup(db, identifier))
+            state = expected
+            if automatic and isinstance(exc, MergeWaiting):
+                state = "waiting_for_checks"
+            elif expected == "waiting_for_checks" and isinstance(exc, TargetChanged):
+                state = "stale"
+            with db:
+                db.execute("UPDATE proposals SET state=? WHERE id=? AND state='applying'", (state, identifier))
+            if state == "waiting_for_checks" and isinstance(exc, MergeWaiting):
+                return {**view(lookup(db, identifier)), "number": manifest["details"]["number"],
+                        "mergeState": exc.state, "nextTool": "github_resume_work"}
+        raise
     return complete(db, identifier, fingerprint, receipt)
+
+
+def submit(db, workspace, args, config, generation, writer, api_factory=GitHub):
+    proposal = propose(db, workspace, args["requestKey"], args["operation"], args["details"], config, generation)
+    if config.get("githubPublicationMode") != "vm":
+        return proposal
+    return execute_approved(db, proposal["id"], proposal["digest"], workspace, config, writer, api_factory,
+                            automatic=True)
+
+
+def resume_work(db, workspace, config, generation, writer, api_factory=GitHub):
+    if not isinstance(workspace, str) or not re.fullmatch(r"[1-9][0-9]{0,9}", workspace):
+        raise ValueError("Resume work from an assigned numbered GitHub issue worktree.")
+    scope = {"issue": workspace, "repository": config["githubOwner"] + "/" + config["githubRepo"],
+             "generation": generation, "base": config["baseBranch"]}
+    published = issue_actions(db, scope, "publish_pull_request", ("applied",))
+    result = {"publishedPullRequests": [row["published_number"] for row in published if row["published_number"]]}
+    if config.get("githubPublicationMode") != "vm":
+        return result
+    waiting = [r for r in issue_actions(db, scope, "merge_pull_request", ("waiting_for_checks",))
+               if r["expires"] > int(time.time())]
+    if waiting:
+        targets = {(r["target_number"], r["head_sha"], r["base_sha"]) for r in waiting}
+        if len(targets) != 1:
+            return {**result, "merge": {"state": "different_targets", "numbers": sorted({t[0] for t in targets})}}
+        request = waiting[0]
+        try:
+            result["merge"] = execute_approved(db, request["id"], request["digest"], workspace, config, writer,
+                                               api_factory, automatic=True)
+        except TargetChanged as exc:
+            result["merge"] = {"state": "stale", "number": request["target_number"], "reason": str(exc)}
+    return result
 
 
 def serve():
@@ -418,10 +591,10 @@ def serve():
         try:
             if name == "github_publication_actions" and not args:
                 return {name: sorted(keys) for name, keys in FIELDS.items()}
+            if name == "github_resume_work" and not args:
+                return resume_work(db, workspace, config, generation, (creds / "writer").read_text().strip())
             if name == "github_propose" and set(args) == {"requestKey", "operation", "details"}:
-                return propose(
-                    db, workspace, args["requestKey"], args["operation"], args["details"], config, generation
-                )
+                return submit(db, workspace, args, config, generation, (creds / "writer").read_text().strip())
             row = lookup(db, args["id"], workspace)
             manifest = json.loads(row["manifest"])
             if (

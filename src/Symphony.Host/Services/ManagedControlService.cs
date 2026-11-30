@@ -12,6 +12,7 @@ public sealed record ManagementStatus(
     int PendingRetries,
     bool Quiescent,
     DateTimeOffset UpdatedAtUtc,
+    string DispatchMode,
     long? CurrentEpoch,
     DateTimeOffset? LeaseExpiresAtUtc,
     string? DispatchDeniedReason);
@@ -60,6 +61,7 @@ public sealed class ManagedControlService(
             pendingRetries,
             quiescent,
             control.UpdatedAtUtc,
+            managedLeaseService.DispatchMode,
             persistedLease is null
                 ? leaseDecision.Epoch
                 : persistedLease.CurrentEpoch > 0 ? persistedLease.CurrentEpoch : null,

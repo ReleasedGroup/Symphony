@@ -7,6 +7,8 @@ public interface IIssueExecutionCoordinator
 {
     Task<bool> TryStartAsync(IssueExecutionRequest request, CancellationToken cancellationToken = default);
 
+    bool HasPendingWorkspaceCheck(string runId, DateTimeOffset nowUtc);
+
     Task<bool> TryStopAsync(string issueId, CancellationToken cancellationToken = default);
 }
 

@@ -42,6 +42,34 @@ public sealed partial class OrchestrationTickServiceTests
 
     [Fact]
     [Trait("Spec", "17.4")]
+    public async Task StandaloneTick_AfterManagedInstallation_ShouldDispatchWithLocalClaimAndNoRenewal()
+    {
+        var tracker = new FakeTrackerClient([BuildIssue("issue-1", "#1", "Open", null)]);
+        await using var harness = await TestHarness.CreateAsync(BuildWorkflowDefinition(1), tracker,
+            new FakeIssueExecutionCoordinator(FakeDispatchOutcome.LeaveRunning));
+        await harness.DbContext.ManagedLease.ExecuteUpdateAsync(set => set
+            .SetProperty(row => row.CurrentEpoch, 42L)
+            .SetProperty(row => row.ExpiresAtUtc, DateTimeOffset.UtcNow.AddMinutes(-1)));
+
+        var control = CreateManagedControl(harness.DbContext);
+        await control.SetPausedAsync(true, CancellationToken.None);
+        await harness.Service.RunTickAsync(CancellationToken.None);
+        Assert.Empty(harness.Coordinator.StartRequests);
+        var resumed = await control.SetPausedAsync(false, CancellationToken.None);
+        Assert.Equal("standalone", resumed.DispatchMode);
+        Assert.Null(resumed.DispatchDeniedReason);
+        Assert.Null(resumed.CurrentEpoch);
+        Assert.Null(resumed.LeaseExpiresAtUtc);
+
+        Assert.True(await harness.Service.RunStartupCleanupAsync(CancellationToken.None));
+        await harness.Service.RunTickAsync(CancellationToken.None);
+        Assert.True(tracker.FetchCandidateIssuesCalled);
+        Assert.Single(harness.Coordinator.StartRequests);
+        Assert.Equal("active", (await harness.DbContext.DispatchClaims.SingleAsync()).Status);
+    }
+
+    [Fact]
+    [Trait("Spec", "17.4")]
     public async Task ManagedTick_ShouldRequireCurrentLeaseBeforeFetchingCandidates()
     {
         var keyName = $"SYMPHONY_TICK_LEASE_{Guid.NewGuid():N}";
@@ -112,6 +140,33 @@ public sealed partial class OrchestrationTickServiceTests
         Assert.Equal(RunStatusNames.Running, (await harness.DbContext.Runs.SingleAsync()).Status);
         Assert.Equal("previous-instance", (await harness.DbContext.DispatchClaims.SingleAsync()).ClaimedByInstanceId);
         Assert.Empty(harness.DbContext.RetryQueue);
+    }
+
+    [Fact]
+    [Trait("Spec", "17.4")]
+    public async Task RetryDispatch_ShouldPersistRunningAfterAnotherScopeScheduledTheRetry()
+    {
+        var tracker = new FakeTrackerClient([BuildIssue("issue-1", "#1", "Open", null)]);
+        await using var harness = await TestHarness.CreateAsync(BuildWorkflowDefinition(1), tracker,
+            new FakeIssueExecutionCoordinator(FakeDispatchOutcome.LeaveRunning));
+        await harness.InsertRetryingRunAsync("issue-1", "#1", "Open", "instance-1");
+        var trackedRun = await harness.DbContext.Runs.SingleAsync();
+        trackedRun.Status = RunStatusNames.Running;
+        trackedRun.LastEventAtUtc = DateTimeOffset.UtcNow.AddHours(-1);
+        await harness.DbContext.SaveChangesAsync();
+        // The previous attempt finishes in its worker scope after the poll loaded the run.
+        await harness.DbContext.Runs.ExecuteUpdateAsync(update =>
+            update.SetProperty(run => run.Status, RunStatusNames.Retrying));
+
+        var beforeDispatch = DateTimeOffset.UtcNow;
+        await harness.Service.RunTickAsync(CancellationToken.None);
+        Assert.Single(harness.Coordinator.StartRequests);
+        var durable = await harness.DbContext.Runs.AsNoTracking().SingleAsync();
+        Assert.Equal(RunStatusNames.Running, durable.Status);
+        Assert.True(durable.LastEventAtUtc >= beforeDispatch);
+        var drain = await CreateManagedControl(harness.DbContext).DrainAsync(TimeSpan.Zero, CancellationToken.None);
+        Assert.Equal(1, drain.ActiveRuns);
+        Assert.False(drain.Quiescent);
     }
 
     [Fact]
@@ -212,9 +267,11 @@ public sealed partial class OrchestrationTickServiceTests
     [InlineData(true, true, false, "Backlog")]
     // A failed eligibility refresh releases the claim even when the previous snapshot matched.
     [InlineData(true, true, false, "Open", true)]
+    [InlineData(true, true, true, "Open", false, true)]
     [Trait("Spec", "17.4")]
     public async Task Coordinator_ShouldOnlyScheduleSuccessfulContinuationWhileFiltersMatch(
-        bool configureLabels, bool matchesFilters, bool expectRetry, string refreshedState = "Open", bool refreshFails = false)
+        bool configureLabels, bool matchesFilters, bool expectRetry, string refreshedState = "Open", bool refreshFails = false,
+        bool waitingForChecks = false)
     {
         var root = Directory.CreateTempSubdirectory("symphony-continuation-").FullName;
         try
@@ -235,7 +292,7 @@ public sealed partial class OrchestrationTickServiceTests
             builder.Services.AddSingleton<IWorkspaceManager>(new PreparedWorkspaceManager(root));
             builder.Services.AddSingleton<IWorkspaceHookRunner, NoOpHookRunner>();
             builder.Services.AddSingleton<IWorkflowPromptRenderer, WorkflowPromptRenderer>();
-            builder.Services.AddSingleton<IAgentRunner, SuccessfulAgentRunner>();
+            builder.Services.AddSingleton<IAgentRunner>(new SuccessfulAgentRunner(waitingForChecks));
             builder.Services.AddSingleton<IssueExecutionCoordinator>();
             using var host = builder.Build();
             await using var scope = host.Services.CreateAsyncScope();
@@ -255,6 +312,7 @@ public sealed partial class OrchestrationTickServiceTests
             // Await the complete lifecycle, including claim release, without polling the fire-and-forget entry point.
             var execute = typeof(IssueExecutionCoordinator).GetMethod("ExecuteRunAsync", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!;
             using var cancellationSource = new CancellationTokenSource();
+            var started = DateTimeOffset.UtcNow;
             await (Task)execute.Invoke(coordinator, [request, cancellationSource])!;
             db.ChangeTracker.Clear();
 
@@ -262,7 +320,10 @@ public sealed partial class OrchestrationTickServiceTests
             Assert.Null((await db.RunAttempts.SingleAsync()).Error);
             if (expectRetry)
             {
-                Assert.Equal(RetryDelayTypes.Continuation, (await db.RetryQueue.SingleAsync()).DelayType);
+                var retry = await db.RetryQueue.SingleAsync();
+                Assert.Equal(RetryDelayTypes.Continuation, retry.DelayType);
+                var delay = waitingForChecks ? workflow.Runtime.Polling.IntervalMs : 1_000;
+                Assert.InRange(retry.DueAtUtc, started.AddMilliseconds(delay), DateTimeOffset.UtcNow.AddMilliseconds(delay));
             }
             Assert.Equal(RunStatusNames.Succeeded, (await db.RunAttempts.SingleAsync()).Status);
             var run = await db.Runs.SingleAsync();
@@ -293,10 +354,10 @@ public sealed partial class OrchestrationTickServiceTests
         public Task RunHookAsync(WorkspaceHookRequest request, CancellationToken cancellationToken = default) => Task.CompletedTask;
     }
 
-    private sealed class SuccessfulAgentRunner : IAgentRunner
+    private sealed class SuccessfulAgentRunner(bool waitingForChecks) : IAgentRunner
     {
         public Task<AgentRunResult> RunIssueAsync(AgentRunRequest request, Func<AgentRunUpdate, CancellationToken, Task>? onUpdate = null, CancellationToken cancellationToken = default)
-            => Task.FromResult(new AgentRunResult(true, 0, "", "", TimeSpan.Zero));
+            => Task.FromResult(new AgentRunResult(true, 0, "", "", TimeSpan.Zero, WaitingForPullRequestChecks: waitingForChecks));
     }
 
     [Fact]
@@ -572,10 +633,11 @@ public sealed partial class OrchestrationTickServiceTests
     [Fact]
     public async Task RunTickAsync_ShouldDetectStalledRunsFromLastActivity()
     {
+        var coordinator = new FakeIssueExecutionCoordinator(FakeDispatchOutcome.LeaveRunning, stopReturnsFalse: true);
         await using var harness = await TestHarness.CreateAsync(
             BuildWorkflowDefinition(maxConcurrentAgents: 1),
             tracker: new FakeTrackerClient([]),
-            coordinator: new FakeIssueExecutionCoordinator(FakeDispatchOutcome.LeaveRunning, stopReturnsFalse: true));
+            coordinator: coordinator);
 
         await harness.InsertRunningRunAsync(
             "issue-1",
@@ -585,6 +647,11 @@ public sealed partial class OrchestrationTickServiceTests
             startedAtUtc: DateTimeOffset.UtcNow.AddMinutes(-10),
             lastEventAtUtc: DateTimeOffset.UtcNow.AddMinutes(-10));
 
+        coordinator.PendingWorkspaceCheck = true;
+        await harness.Service.RunTickAsync(CancellationToken.None);
+        Assert.Empty(coordinator.StopRequests);
+        Assert.Empty(await harness.DbContext.RetryQueue.ToListAsync());
+        coordinator.PendingWorkspaceCheck = false;
         await harness.Service.RunTickAsync(CancellationToken.None);
 
         var run = await harness.DbContext.Runs.SingleAsync();
@@ -1047,6 +1114,9 @@ public sealed partial class OrchestrationTickServiceTests
     {
         private SymphonyDbContext? dbContext;
         private string? dbPath;
+
+        public bool PendingWorkspaceCheck { get; set; }
+        public bool HasPendingWorkspaceCheck(string runId, DateTimeOffset nowUtc) => PendingWorkspaceCheck;
 
         public List<IssueExecutionRequest> StartRequests { get; } = [];
         public List<string> StopRequests { get; } = [];
