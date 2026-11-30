@@ -281,6 +281,10 @@ jobs:
           cd artifacts/marketplace
           sha256sum symphony-marketplace.zip > symphony-marketplace.zip.sha256
 
+      - name: Validate Marketplace ZIP with Microsoft ARM TTK
+        shell: pwsh
+        run: ./deploy/azure-marketplace/test-marketplace-package.ps1 -PackagePath artifacts/marketplace/symphony-marketplace.zip
+
       - name: Upload Azure Marketplace ZIP
         uses: actions/upload-artifact@v4
         with:

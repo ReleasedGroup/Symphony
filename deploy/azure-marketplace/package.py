@@ -15,8 +15,8 @@ HOST_COMPONENTS = ("bootstrap.sh", "docs_draft_broker.py", "docs_intake.py", "do
 DEFAULT_INSTRUCTIONS = (ROOT.parent / 'package' / 'default-instructions.md').read_text(encoding='utf-8').strip()
 NETWORK = '2024-05-01'
 COMPUTE = '2024-11-01'
-IDENTITY = '2023-01-31'
-VAULT = '2024-11-01'
+IDENTITY = '2024-11-30'
+VAULT = '2025-05-01'
 IDENTITY_TYPE = 'Microsoft.ManagedIdentity/userAssignedIdentities'
 VAULT_TYPE = 'Microsoft.KeyVault/vaults'
 VAULT_ACCESS_ROLE = '4633458b-17de-408a-b874-0445c86b69e6'
@@ -44,7 +44,7 @@ SPECS = {
     'codexSecret': ('Codex API key secret URL', 'HTTPS Key Vault secret URI. Enter the reference, not the key.', None, None, 'identity'),
     'oidcSecret': ('Entra client secret URL', 'HTTPS Key Vault secret URI. Enter the reference, not the secret.', None, None, 'identity'),
     'leaseSecret': ('Managed lease signing secret URL', 'Existing controller signing key, minimum 32 characters. Enter its Key Vault URI only.', None, None, 'identity'),
-    'publisherSecret': ('Optional draft publisher PAT secret URL', 'Existing Key Vault reference for a separate, single-repository draft publisher PAT. Leave blank to disable the profile.', '', None, 'identity'),
+    'publisherSecret': ('Optional draft publisher PAT secret URL', 'Key Vault secret URI for a separate, single-repository draft publisher PAT. Leave blank to disable the profile.', '', None, 'identity'),
     'githubWriteSecret': ('Override the GitHub publication token (optional)', 'Leave blank to use the GitHub token supplied during setup. To use another repository-scoped token, enter its Key Vault secret URI.', '', None, 'identity'),
     'githubOwner': ('GitHub owner', 'GitHub organisation or account name.', None, r'^[A-Za-z0-9][A-Za-z0-9-]{0,38}$', 'workflow'),
     'githubRepo': ('GitHub repository', 'Repository name, without owner or URL. Deploy a separate instance per repository.', None, r'^[A-Za-z0-9_][A-Za-z0-9_.-]{0,99}$', 'workflow'),
@@ -53,7 +53,7 @@ SPECS = {
     'pollSeconds': ('Polling interval in seconds', '30 to 3600 seconds.', '600', r'^[1-9][0-9]{1,3}$', 'workflow'),
     'turnSeconds': ('Agent turn timeout in seconds', '60 to 7200 seconds.', '3600', r'^[1-9][0-9]{1,3}$', 'workflow'),
     'stallSeconds': ('Stall timeout in seconds', '30 to 3600 seconds and no greater than the turn timeout.', '300', r'^[1-9][0-9]{1,3}$', 'workflow'),
-    'maxAgents': ('Maximum concurrent agents', 'One to five on this single-VM plan.', '5', r'^[1-5]$', 'workflow'),
+    'maxAgents': ('Maximum concurrent agents', 'One to five on this single-VM plan.', '5', r'^[1-5]{1}$', 'workflow'),
     'maxTurns': ('Maximum turns per run', 'Positive number of Codex turns per issue run.', '20', r'^[1-9][0-9]{0,9}$', 'workflow'),
     'workflowInstructions': ('Worker instructions', 'Markdown prompt for the configured repository. You can edit it in the Symphony dashboard after deployment.', DEFAULT_INSTRUCTIONS, None, 'workflow'),
     'symphonyImage': ('Symphony container image', 'Trusted, accessible Linux/amd64 registry image with @sha256 digest. Build from the reviewed fork.', None, None, 'images'),
@@ -80,6 +80,14 @@ def v(name):
 
 def rid(typ, name):
     return f"resourceId('{typ}', {v(name)})"
+
+
+def public_ip_fqdn():
+    return f"reference({rid('Microsoft.Network/publicIPAddresses', 'ip')}, '{NETWORK}').dnsSettings.fqdn"
+
+
+def vault_secret_uri(name):
+    return f"uri(reference({rid(VAULT_TYPE, 'vault')}, '{VAULT}').vaultUri, 'secrets/{name}')"
 
 
 def arm_string(text):
@@ -138,21 +146,9 @@ def resources():
             name=expr(f"concat({v('vault')}, '/{name}')"), dependsOn=[expr(vault)],
             properties=dict(value=expr(p(value))))
         vault_ready.append(f"resourceId('{typ}', {v('vault')}, '{name}')")
-    # A create-only child resource gives RBAC an existing secret to target.
-    # ARM languageVersion 2.0 emits @options.onlyIfNotExists as an empty array.
+    # Azure accepts a role assignment at the named secret scope before its first version exists.
     slot_name = 'generated-lease-signing-key'
     slot = f"resourceId('{VAULT_TYPE}/secrets', {v('vault')}, '{slot_name}')"
-    seed_type = 'Microsoft.Resources/deployments'
-    seed_name = 'symphony-lease-slot'
-    seed = f"resourceId('{seed_type}', '{seed_name}')"
-    yield dict(type=seed_type, apiVersion='2022-09-01', name=seed_name, condition=expr(generate),
-        dependsOn=[expr(vault)], properties=dict(mode='Incremental',
-        expressionEvaluationOptions=dict(scope='inner'), parameters=dict(vaultName=dict(value=expr(v('vault')))),
-        template={'$schema': 'https://schema.management.azure.com/schemas/2019-04-01/deploymentTemplate.json#',
-            'languageVersion': '2.0', 'contentVersion': '1.0.0.0', 'parameters': {'vaultName': {'type': 'string'}},
-            'resources': {'slot': {'type': VAULT_TYPE + '/secrets', 'apiVersion': VAULT,
-                'name': expr(f"concat(parameters('vaultName'), '/{slot_name}')"),
-                '@options': {'onlyIfNotExists': []}, 'properties': {'value': 'pending'}}}}))
     writer = rid(IDENTITY_TYPE, 'leaseWriter')
     yield res(IDENTITY_TYPE, IDENTITY, v('leaseWriter'), {}, condition=expr(generate))
     role_name = f"guid({slot}, {writer}, '{LEASE_WRITER_ROLE}')"
@@ -160,7 +156,7 @@ def resources():
     yield dict(type='Microsoft.Authorization/roleAssignments', apiVersion='2022-04-01',
         name=expr(role_name), condition=expr(generate),
         scope=expr(f"concat('{VAULT_TYPE}/', {v('vault')}, '/secrets/{slot_name}')"),
-        dependsOn=[expr(seed), expr(writer)], properties=dict(
+        dependsOn=[expr(vault), expr(writer)], properties=dict(
             roleDefinitionId=expr(f"subscriptionResourceId('Microsoft.Authorization/roleDefinitions', '{LEASE_WRITER_ROLE}')"),
             principalType='ServicePrincipal',
             principalId=expr(f"if({generate}, reference({writer}, '{IDENTITY}').principalId, null())")))
@@ -194,9 +190,9 @@ def resources():
                 id=expr(f"resourceId('{vnet_type}/subnets', {v('vnet')}, 'app')"))))]), (nsg, ip, net))
     yield res(vm_type, COMPUTE, v('vm'), dict(
         hardwareProfile=dict(vmSize=expr(p('vmSize'))),
-        osProfile=dict(computerName=expr(v('vm')), adminUsername='symphonyops',
+        osProfile=dict(computerName=expr(v('vm')), adminUsername=expr(p('recoveryAdminUsername')),
             linuxConfiguration=dict(disablePasswordAuthentication=True,
-                ssh=dict(publicKeys=[dict(path='/home/symphonyops/.ssh/authorized_keys', keyData=key_data)]))),
+                ssh=dict(publicKeys=[dict(path=expr(f"format('/home/{{0}}/.ssh/authorized_keys', {p('recoveryAdminUsername')})"), keyData=key_data)]))),
         storageProfile=dict(
             diskControllerType='NVMe',
             imageReference=dict(publisher='Canonical', offer='ubuntu-24_04-lts', sku='server', version='latest'),
@@ -206,16 +202,16 @@ def resources():
         securityProfile=dict(securityType='TrustedLaunch', uefiSettings=dict(secureBootEnabled=True, vTpmEnabled=True))),
         (nic, identity), identity={'type': 'UserAssigned', 'userAssignedIdentities': expr(f"createObject({resolved_identity}, createObject())")})
     config = {
-        'fqdn': v('fqdn'), 'tenantId': 'subscription().tenantId', 'dispatchMode': p('dispatchMode'),
+        'fqdn': public_ip_fqdn(), 'tenantId': 'subscription().tenantId', 'dispatchMode': p('dispatchMode'),
         'githubPublicationMode': p('githubPublicationMode'),
         'identityClientId': f"reference({resolved_identity}, '{IDENTITY}').clientId",
         'labels': f"if(empty({p('executionLabels')}), json('[]'), split({p('executionLabels')}, ','))",
         **{x: p(x) for x in SPECS if x not in {'dnsLabel', 'sshPublicKey', 'identityResourceId', 'executionLabels', *SECRET_INPUTS}},
-        **{key: f"if({new}, concat('https://', {v('vault')}, '.vault.azure.net/secrets/{name}'), {p(key)})"
+        **{key: f"if({new}, {vault_secret_uri(name)}, {p(key)})"
            for key, (_, name, _) in SECRET_INPUTS.items()},
     }
-    generated_uri = f"concat('https://', {v('vault')}, '.vault.azure.net/secrets/generated-lease-signing-key')"
-    supplied_uri = f"concat('https://', {v('vault')}, '.vault.azure.net/secrets/lease-signing-key')"
+    generated_uri = vault_secret_uri('generated-lease-signing-key')
+    supplied_uri = vault_secret_uri('lease-signing-key')
     config['leaseSecret'] = (f"if(equals({p('dispatchMode')}, 'standalone'), '', "
                              f"if({generate}, {generated_uri}, if({supplied_lease}, {supplied_uri}, {p('leaseSecret')})))")
     kv = ', '.join(f"'{key}', {value}" for key,value in config.items())
@@ -243,6 +239,8 @@ def main_template(symphony_image=None):
         params['symphonyImage']['defaultValue'] = symphony_image
     params['vmSize'] = dict(type='string', defaultValue=RECOMMENDED_SIZES[0], allowedValues=VM_SIZES,
                             metadata=dict(description='Compatible Linux virtual machine size.'))
+    params['recoveryAdminUsername'] = dict(type='string', defaultValue='symphonyops', minLength=1, maxLength=32,
+        metadata=dict(description='Linux administrator account for recovery with the supplied SSH public key.'))
     params['sshPublicKey']['defaultValue'] = ''
     params['recoverySshKeyResourceId'] = dict(type='string', defaultValue='',
         metadata=dict(description='Azure SSH public key resource ID. Used only if no public key text is supplied.'))
@@ -257,24 +255,24 @@ def main_template(symphony_image=None):
     for key, (value, _, label) in SECRET_INPUTS.items():
         params[key]['defaultValue'] = ''
         params[value] = dict(type='secureString', defaultValue='', metadata=dict(description=label))
+    for key in (*SECRET_INPUTS, 'publisherSecret', 'githubWriteSecret'):
+        params[key]['type'] = 'secureString'
     params['identityResourceId']['defaultValue'] = ''
     n = lambda suffix: expr(f"concat('sym-', uniqueString(resourceGroup().id), '-{suffix}')")
     variables = {name: n(name) for name in ['nsg','ip','vnet','nic','vm']}
     variables.update(managedIdentity=n('identity'), vault=expr("concat('sym', uniqueString(resourceGroup().id))"))
     variables.update(leaseWriter=n('lease-writer'), leaseScript=n('lease-key-init'))
-    # Use the deterministic name to register the callback before install.
-    variables['fqdn'] = expr(f"concat({p('dnsLabel')}, '.', {p('location')}, '.cloudapp.azure.com')")
     variables['bootstrap'] = base64.b64encode((ROOT/'install-image.sh').read_bytes()).decode()
     manifest = ''.join(f"{hashlib.sha256((ROOT / name).read_bytes()).hexdigest()}  {name}\n" for name in HOST_COMPONENTS)
     variables['hostManifest'] = base64.b64encode(manifest.encode()).decode()
-    base = f"concat('https://', {v('fqdn')}"
+    origin = f"format('https://{{0}}/', {public_ip_fqdn()})"
     outputs = {}
     for name, path in [('portalUrl','/'),('apiBaseUrl','/api/v1'),('healthUrl','/api/v1/health'),
                        ('entraRedirectUri','/oauth2/callback')]:
-        outputs[name] = dict(type='string', value=expr(f"{base}, '{path}')"))
+        outputs[name] = dict(type='string', value=expr(f"uri({origin}, '{path}')"))
     outputs['vmName'] = dict(type='string', value=expr(v('vm')))
     outputs['generatedLeaseSecretUri'] = dict(type='string', condition=expr(provision_lease_key('generate')),
-        value=expr(f"concat('https://', {v('vault')}, '.vault.azure.net/secrets/generated-lease-signing-key')"))
+        value=expr(vault_secret_uri('generated-lease-signing-key')))
     return {'$schema': 'https://schema.management.azure.com/schemas/2019-04-01/deploymentTemplate.json#',
             'contentVersion':'1.0.0.0','parameters':params,'variables':variables,
             'resources':list(resources()),'outputs':outputs}
@@ -295,7 +293,12 @@ def ui(symphony_image=None):
         osPlatform='Linux', count=1, recommendedSizes=RECOMMENDED_SIZES,
         imageReference=dict(publisher='Canonical', offer='ubuntu-24_04-lts', sku='server'),
         constraints=dict(allowedSizes=VM_SIZES)))
-    outputs = {'location': '[location()]', 'vmSize': "[steps('hosting').vmSize]"}
+    built['hosting']['elements'].append(dict(name='recoveryAdminUsername', type='Microsoft.Compute.UserNameTextBox',
+        label='Recovery administrator username', toolTip='Choose the Linux account that will hold the recovery SSH public key.',
+        osPlatform='Linux', constraints=dict(required=True, regex=r'^.{1,32}$',
+            validationMessage='Use 1 to 32 characters for the Linux recovery username.')))
+    outputs = {'location': '[location()]', 'vmSize': "[steps('hosting').vmSize]",
+               'recoveryAdminUsername': "[steps('hosting').recoveryAdminUsername]"}
     id_step = built['identity']['elements']
     id_step.append(dict(name='entraSetupHelp', type='Microsoft.Common.InfoBox', options=dict(icon='Info',
         text='Use an existing single-tenant app and operator group, or first run the tenant-admin Entra setup helper. The wizard does not grant directory permissions.',
@@ -305,6 +308,7 @@ def ui(symphony_image=None):
     existing = f"equals({mode}, 'existing')"
     id_step.append(dict(name='credentialMode', type='Microsoft.Common.DropDown',
         label='Managed identity and Key Vault', defaultValue='Create dedicated identity and vault',
+        toolTip='Create a vault for the credentials you enter, or supply an existing identity and Key Vault secret URLs.',
         constraints=dict(required=True, allowedValues=[
             dict(label='Create dedicated identity and vault', value='provision'),
             dict(label='Use existing identity and vault references', value='existing')])))
@@ -357,7 +361,8 @@ def ui(symphony_image=None):
         text = dict(name=key,type='Microsoft.Common.TextBox',label=label,toolTip=tip,
                     constraints=dict(required=True,regex=pattern,validationMessage=f'Enter a valid {label.lower()}.'))
         if key == 'workflowInstructions':
-            text.update(multiLine=True, constraints=dict(required=True))
+            text.update(multiLine=True, constraints=dict(required=True, regex=r'^(?=\s*\S)[\s\S]{1,}$',
+                        validationMessage='Enter worker instructions containing at least one non-whitespace character.'))
         if key == 'executionLabels':
             text['constraints']['required'] = False
         if key in {'publisherSecret', 'githubWriteSecret'}:
@@ -393,15 +398,14 @@ def ui(symphony_image=None):
             outputs[key] = expr(f"if({show}, {call}, '')")
     for key, (value, _, label) in SECRET_INPUTS.items():
         if key == 'leaseSecret':
-            outputs[value] = ''
+            # The legacy supplied key is an optional ARM-only input. The portal generates or references one.
             continue
-        length = 1
         id_step.append(dict(name=value, type='Microsoft.Common.PasswordBox',
             label=dict(password=label, confirmPassword=f'Confirm {label}'),
             toolTip='Enter a credential issued for this deployment. Azure stores it in the dedicated vault.',
-            constraints=dict(required=expr(new), regex=r'^[A-Za-z0-9._~+/=:-]{' + str(length) + r',}$',
-                             validationMessage=f'Enter a valid {label.lower()}.'),
-            options=dict(hideConfirmation=True), visible=expr(new)))
+            constraints=dict(required=expr(new), regex=r'^[A-Za-z0-9._~+/=:-]{12,}$',
+                             validationMessage=f'Enter the issued {label.lower()} with at least 12 characters.'),
+            visible=expr(new)))
         outputs[value] = expr(f"if({new}, steps('identity').{value}, '')")
     return {'$schema':'https://schema.management.azure.com/schemas/0.1.2-preview/CreateUIDefinition.MultiVm.json#',
             'handler':'Microsoft.Azure.CreateUIDef','version':'0.1.2-preview',
