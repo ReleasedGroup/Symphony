@@ -8,9 +8,10 @@ const url = text => "data:text/javascript;base64," + Buffer.from(text).toString(
 const ui = url(fs.readFileSync(resolve(assets, "ui.js"), "utf8"));
 const mcp = url(fs.readFileSync(resolve(assets, "codex-mcp.js"), "utf8").replace('"./ui.js"', JSON.stringify(ui)));
 const models = url(fs.readFileSync(resolve(assets, "codex-models.js"), "utf8").replace('"./ui.js"', JSON.stringify(ui)));
+const account = url(fs.readFileSync(resolve(assets, "codex-account.js"), "utf8").replace('"./ui.js"', JSON.stringify(ui)));
 const elements = new Map(), listeners = {};
 const element = id => {
-  if (!elements.has(id)) elements.set(id, { innerHTML: "", value: "", dataset: {}, classList: { toggle() {} }, setSelectionRange() {}, focus() {} });
+  if (!elements.has(id)) elements.set(id, { innerHTML: "", value: "", dataset: {}, classList: { toggle() {} }, setSelectionRange() {}, focus() {}, querySelector() { return null; } });
   return elements.get(id);
 };
 global.document = { getElementById: element, querySelector() { return null; }, addEventListener(name, fn) { listeners[name] = fn; } };
@@ -40,7 +41,7 @@ global.fetch = async (path, options) => {
   assert.equal(appendMcp("# existing\n\n", "docs", "https://example.com", []), '# existing\n\n[mcp_servers."docs"]\nurl = "https://example.com"\n');
   const { openConfig, hasDraft } = await import(url(fs.readFileSync(resolve(assets, "configuration.js"), "utf8")
     .replace('"./ui.js"', JSON.stringify(ui)).replace('"./codex-mcp.js"', JSON.stringify(mcp))
-    .replace('"./codex-models.js"', JSON.stringify(models))));
+    .replace('"./codex-models.js"', JSON.stringify(models)).replace('"./codex-account.js"', JSON.stringify(account))));
   const panel = element("view-config");
   await openConfig("workflow");
   assert.match(panel.innerHTML, /readonly/); assert.doesNotMatch(panel.innerHTML, /data-edit="save"/);

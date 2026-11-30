@@ -1,13 +1,18 @@
 """Exercise operator configuration and logs against the packaged host, on its real volumes."""
 from contextlib import contextmanager
+import base64
+from datetime import datetime, timezone
 import hashlib
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import os
 from pathlib import Path
 import secrets
 import subprocess
+import threading
 import time
 import tomllib
+from uuid import uuid4
 from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 
@@ -93,10 +98,64 @@ def codex_with_fixture(text):
     return draft
 
 
+class OfflineChatGpt(BaseHTTPRequestHandler):
+    def do_GET(self):
+        path = self.path.split("?", 1)[0]
+        if path == "/backend-api/wham/accounts/check":
+            body = {"accounts": [{"id": "offline-fixture", "workspace_backend_origin": "https://chatgpt.com",
+                                   "account_routing_override": "NO_CONSTRAINT"}]}
+        elif path == "/backend-api/wham/config/bundle":
+            body = {}
+        else:
+            self.send_error(404)
+            return
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.end_headers()
+        self.wfile.write(json.dumps(body).encode())
+
+    def log_message(self, *args):
+        pass
+
+
+def verify_subscription_worker():
+    # The container has no network. A synthetic Codex credential exercises the pinned
+    # CLI's account/read, model/list and worktree tools without a personal account.
+    home = Path(os.environ["CODEX_HOME"])
+    root = home / "symphony-chatgpt"
+    identifier = uuid4()
+    profile = root / identifier.hex
+    profile.mkdir(mode=0o700, parents=True)
+    connection = root / "active.json"
+    claims = {"sub": "offline-fixture", "email": "fixture@example.invalid", "exp": int(time.time()) + 3600,
+              "https://api.openai.com/auth": {"chatgpt_plan_type": "plus", "chatgpt_account_id": "offline-fixture"}}
+    payload = base64.urlsafe_b64encode(json.dumps(claims).encode()).decode().rstrip("=")
+    jwt = f"e30.{payload}.AA"
+    credential = {"auth_mode": "chatgpt", "tokens": {"id_token": jwt, "access_token": jwt, "refresh_token": "offline",
+                  "account_id": "offline-fixture"}, "last_refresh": datetime.now(timezone.utc).isoformat()}
+    (profile / "auth.json").write_text(json.dumps(credential))
+    connection.write_text(json.dumps({"Id": str(identifier), "Email": claims["email"], "Plan": "plus"}))
+    try:
+        assert get("config/codex/account")["source"] == "chatgpt"
+        with http("config/codex/model-options", "POST", {"text": get("config/codex")["text"]}) as response:
+            assert json.load(response)["models"]
+        effective = tomllib.loads((profile / "config.toml").read_text())
+        assert effective["model_provider"] == "openai" and effective["forced_login_method"] == "chatgpt"
+        assert effective["mcp_servers"]["symphony_workspace"]["required"]
+        env = {**os.environ, "CODEX_HOME": str(profile), "SYMPHONY_CODEX_CHATGPT": "1"}
+        env.pop("OPENAI_API_KEY", None)
+        subprocess.run(["/opt/symphony/check-codex-worktree.sh", "/var/lib/symphony/workspaces/worktrees"],
+                       env=env, timeout=60, check=True)
+    finally:
+        connection.unlink()
+
+
 def verify():
     with engine():
         for route, method, payload in (("config/codex", "GET", None), ("logs/export", "GET", None),
-                                       ("config/codex/model-options", "POST", {"text": ""})):
+                                       ("config/codex/model-options", "POST", {"text": ""}),
+                                       ("config/codex/account", "GET", None),
+                                       ("config/codex/account/login", "POST", {"id": "12345678-1234-4234-8234-123456789abc"})):
             try:
                 http(route, method, payload, headers={}).close()
                 raise AssertionError("Operator proof required")
@@ -131,6 +190,14 @@ def verify():
         assert get("config/codex")["revision"] == codex["revision"]
         assert get("config/host")["revision"] == host["revision"]
         assert get("runtime")["orchestration"]["leaseTtlSeconds"] == 345
+        with ThreadingHTTPServer(("127.0.0.1", 18771), OfflineChatGpt) as backend:
+            thread = threading.Thread(target=backend.serve_forever, daemon=True)
+            thread.start()
+            try:
+                verify_subscription_worker()
+            finally:
+                backend.shutdown()
+                thread.join()
     print("Operator gateway, catalog and Codex saves, worker policy, host restart, live SSE and NDJSON export passed.")
 
 

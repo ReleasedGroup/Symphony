@@ -1,5 +1,6 @@
 import { el, html, icon, request, send } from "./ui.js";
 import { addMcpServer } from "./codex-mcp.js";
+import { mountCodexAccount } from "./codex-account.js";
 import { chooseCodexModel } from "./codex-models.js";
 
 const files = {
@@ -74,6 +75,7 @@ function draw() {
     <section class="panel editor" id="workflow-editor"><div class="editor-head"><span class="file-icon">${icon(glyph)}</span>
       <div><h2>${name}</h2><small>${type}</small></div><span class="editor-state" id="edit-state"></span></div>
     <p class="editor-guidance">${html(guidance(active, entry))}</p>
+    ${active === "codex" && entry?.original && !entry.readOnly ? '<section class="codex-account" aria-label="Codex account"><h3>Codex account</h3><span>Reading account…</span></section>' : ""}
     ${active === "workflow" && entry?.original ? `<div class="segment" aria-label="Workflow sections">
       <button data-part="frontMatterText" aria-pressed="${field === "frontMatterText"}">Workflow YAML</button>
       <button data-part="promptTemplate" aria-pressed="${field === "promptTemplate"}">Worker instructions</button></div>` : ""}
@@ -92,6 +94,8 @@ ${html(entry.draft[field])}</textarea>
     <span class="spacer"></span>
     ${entry?.original && !entry?.readOnly ? '<button class="button" data-edit="validate">Validate</button><button class="button primary" data-edit="save">Save changes</button>' : ""}
     </div></section></div>`;
+  const account = panel.querySelector(".codex-account");
+  if (account) void mountCodexAccount(account);
   chrome();
   const source = el("config-source");
   if (sameFile && oldSource && source) {

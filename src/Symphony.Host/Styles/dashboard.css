@@ -367,3 +367,17 @@ dialog input { margin-top: 4px; }
 .i-copy::before { content: "\ea7a"; }
 .i-check::before { content: "\ea5e"; }
 .i-filter::before { content: "\eaa5"; }
+
+.codex-account { display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:12px; padding:14px 16px; margin:0 0 18px; border:1px solid var(--line); border-radius:12px; background:var(--surface); }
+.account-summary { min-width:0; }
+.account-summary > div { display:flex; align-items:center; flex-wrap:wrap; gap:9px; }
+.codex-account h3 { margin:0; font-size:14px; }
+.account-summary p, .account-dialog [data-body] > p { font-size:13px; color:var(--muted); overflow-wrap:anywhere; }
+.account-summary p { margin:5px 0 0; }
+.account-dialog [data-body] { display:grid; gap:12px; margin:12px 0 16px; }
+.account-dialog [data-body] > p { margin:0; line-height:1.5; }
+.account-dialog [data-body] > a { justify-self:start; }
+.account-dialog [data-actions] { display:contents; }
+.device-code { display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:12px; border:1px solid var(--line); border-radius:10px; padding:12px 16px; }
+.device-code small { display:block; color:var(--muted); }
+.device-code strong { font:600 1.4rem var(--mono, monospace); letter-spacing:.08em; overflow-wrap:anywhere; user-select:all; }

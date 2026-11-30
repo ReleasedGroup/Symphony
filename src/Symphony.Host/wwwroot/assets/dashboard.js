@@ -52,7 +52,7 @@ function route() {
     if (anchor.dataset.instanceView === next) anchor.setAttribute("aria-current", "page");
     else anchor.removeAttribute("aria-current");
   });
-  const [title, subtitle] = nav === "codex" ? ["Codex settings", "Model, reasoning, web search and MCP servers for new sessions."] : pages[view];
+  const [title, subtitle] = nav === "codex" ? ["Codex settings", "Account, model, reasoning and tools for new Codex sessions."] : pages[view];
   el("page-title").textContent = title;
   el("page-subtitle").textContent = subtitle;
   document.title = title + " · Symphony Control Room";

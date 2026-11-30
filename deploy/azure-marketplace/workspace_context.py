@@ -19,6 +19,10 @@ from docs_draft_broker import GitHub
 
 MAX_BODY = 512 * 1024
 SOCKET = "/run/symphony-workspace/context.sock"
+LOG_PAGE = 16 * 1024
+LOG_SAMPLE = 128 * 1024
+LIST_SIZE = 10
+FAILED = {"failure", "error", "timed_out", "action_required", "cancelled", "startup_failure", "stale"}
 
 PR_FIELDS = """fragment Progress on PullRequest {
   number url state isDraft baseRefName baseRef { target { oid } } headRefName headRefOid mergeStateStatus reviewDecision repository { id }
@@ -46,6 +50,12 @@ PULL_PROGRESS = """query($owner: String!, $repo: String!, $number: Int!) {
     reviewThreads(first: 100) { nodes { isResolved isOutdated } pageInfo { hasNextPage } }
   } }
 }""" + PR_FIELDS
+
+
+class RemoteStatus(ValueError):
+    def __init__(self, status):
+        self.status = status
+        super().__init__(f"Remote service returned HTTP {status}.")
 
 
 class PublicHTTPS(http.client.HTTPSConnection):
@@ -107,7 +117,7 @@ def fetch(url, hosts, headers=None, payload=None):
                 url = urljoin(url, location)
                 continue
             if response.status != 200:
-                raise ValueError(f"Remote service returned HTTP {response.status}.")
+                raise RemoteStatus(response.status)
             data = response.read(MAX_BODY + 1)
             if len(data) > MAX_BODY:
                 raise ValueError("Response exceeds 512 KiB.")
@@ -133,7 +143,236 @@ def read_web(url, hosts):
     return {"url": source, "text": text[:65536], "truncated": len(text) > 65536}
 
 
-def github_context(action, number, config, token, page=1):
+def read_log_range(response, offset, size):
+    """Return original bytes, total length when available, and whether another page exists."""
+    if response.status == 206:
+        match = re.fullmatch(r"bytes (\d+)-(\d+)/(\d+)", response.getheader("Content-Range") or "")
+        if not match:
+            raise ValueError("GitHub returned an invalid job log range.")
+        first, last, total = map(int, match.groups())
+        if first != offset or not first <= last < min(first + size, total):
+            raise ValueError("GitHub returned a different job log range.")
+        data = response.read(last - first + 2)
+        if len(data) != last - first + 1:
+            raise ValueError("GitHub returned an incomplete job log page.")
+        return data, total, last + 1 < total
+    if response.status == 416:
+        match = re.fullmatch(r"bytes \*/(\d+)", response.getheader("Content-Range") or "")
+        if match and offset == int(match[1]):
+            return b"", offset, False
+        raise ValueError("Offset is outside this job log.")
+    if response.status != 200:
+        raise RemoteStatus(response.status)
+    # Some downloads return the complete stream. Keep both the skip and the returned page bounded.
+    if offset > 8 * 1024 * 1024:
+        raise ValueError("The log server did not support this byte range.")
+    remaining = offset
+    while remaining:
+        discarded = response.read(min(65536, remaining))
+        if not discarded:
+            raise ValueError("Offset is outside this job log.")
+        remaining -= len(discarded)
+    data = response.read(size + 1)
+    length = response.getheader("Content-Length") or ""
+    total = int(length) if length.isdigit() else None
+    if total is not None and len(data) != min(size + 1, total - offset):
+        raise ValueError("GitHub returned an incomplete job log page.")
+    more = len(data) > size
+    return data[:size], total if more else offset + len(data), more
+
+
+def job_log_window(base, headers, job_id, offset, size):
+    # Only the repository-scoped GitHub API receives the credential. GitHub chooses the download URL.
+    url = f"{base}/actions/jobs/{job_id}/logs"
+    for hop in range(4):
+        parsed = urlsplit(url)
+        host = parsed.hostname or ""
+        allowed = host == "api.github.com" or hop > 0 and host.endswith((".actions.githubusercontent.com", ".blob.core.windows.net"))
+        if (not allowed or parsed.scheme != "https" or parsed.port not in (None, 443) or
+                parsed.username is not None or parsed.password is not None or len(url) > 16384 or
+                any(ord(ch) < 32 for ch in url)):
+            raise ValueError("GitHub returned an unsupported job log download location.")
+        conn = PublicHTTPS(host, timeout=8, context=ssl.create_default_context())
+        try:
+            target = urlunsplit(("", "", parsed.path or "/", parsed.query, ""))
+            request_headers = {"User-Agent": "Symphony-Marketplace", "Range": f"bytes={offset}-{offset + size - 1}",
+                               "Accept-Encoding": "identity"}
+            if hop == 0:
+                request_headers.update(headers)
+            conn.request("GET", target, headers=request_headers)
+            response = conn.getresponse()
+            if response.status in (301, 302, 303, 307, 308):
+                location = response.getheader("Location")
+                if not location:
+                    raise ValueError("GitHub returned an empty job log download location.")
+                url = urljoin(url, location)
+                continue
+            return read_log_range(response, offset, size)
+        finally:
+            conn.close()
+    raise ValueError("Too many GitHub job log redirects.")
+
+
+def mask_log(data, token):
+    # Preserve byte positions so a credential spanning two requested pages is masked on both.
+    if token:
+        value = token.encode()
+        data = data.replace(value, b"*" * len(value))
+    pattern = rb"(?i)(?:\b(?:github_pat_\w+|gh[opusr]_[A-Za-z0-9]+)\b|(\bauthorization[ \t]*[:=][ \t]*(?:bearer|basic)[ \t]+|[?&](?:sig|x-amz-signature|access_token)=)[^&\s\"'<>]+)"
+    def mask(match):
+        prefix = match[1] or b""
+        return prefix + b"*" * (len(match[0]) - len(prefix))
+    return re.sub(pattern, mask, data)
+
+
+def log_text(data):
+    text = data.decode("utf-8-sig", errors="replace").replace("\r\n", "\n")
+    return re.sub(r"\x1b\[[0-?]*[ -/]*[@-~]|[\x00-\x08\x0b-\x1f\x7f]", "", text)
+
+
+def failure_excerpt(windows, steps):
+    intervals = [(step["started_at"][:19], step["completed_at"][:19]) for step in steps
+                 if step.get("started_at") and step.get("completed_at")]
+    selected = []
+    for sample in windows:
+        in_step = False
+        for line in sample.splitlines():
+            if re.match(r"^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d", line):
+                in_step = any(start <= line[:19] <= end for start, end in intervals)
+            if in_step:
+                selected.append(line)
+    lines = selected or "\n".join(windows).splitlines()
+    text = "\n".join(lines)
+    if len(text) <= LOG_PAGE:
+        return text
+    # Long builds can bury the compiler or test diagnostic well before an exit-code annotation.
+    diagnostic = re.compile(r"##\[error\]|\berror\b|\bfatal\b|\bexception\b|\bfailed\b|Traceback", re.I)
+    indices = {i for i, line in enumerate(lines) if diagnostic.search(line)}
+    context = "\n".join(line for i, line in enumerate(lines) if {i - 1, i, i + 1} & indices)
+    text = context or text
+    if len(text) > LOG_PAGE:
+        return text[:LOG_PAGE // 2] + "\n…\n" + text[-LOG_PAGE // 2:]
+    return text
+
+
+def actions_job(job):
+    failed = [step for step in job.get("steps", []) if step.get("conclusion") in FAILED]
+    return {"jobId": job["id"], "name": job["name"], "status": job["status"], "conclusion": job.get("conclusion"),
+            "url": job["html_url"], "failedSteps": [{"number": step["number"], "name": step["name"],
+                                                      "conclusion": step["conclusion"]} for step in failed]}
+
+
+def job_output(job, window, token, offset):
+    if job["status"] != "completed":
+        raise ValueError("GitHub makes the job log available after the job completes.")
+    if offset is not None:
+        overlap = max(512, len(token.encode()))
+        start = max(0, offset - overlap)
+        index = offset - start
+        raw, total, more = window(job["id"], start, index + LOG_PAGE + overlap)
+        if index > len(raw):
+            raise ValueError("Offset is outside this job log.")
+        end = min(index + LOG_PAGE, len(raw))
+        # Keep a UTF-8 character on one page when following nextOffset.
+        for _ in range(3):
+            if end == len(raw) or raw[end] & 0xc0 != 0x80:
+                break
+            end -= 1
+        return {"view": "page", "log": log_text(mask_log(raw, token)[index:end]), "totalBytes": total,
+                "offset": offset, "nextOffset": start + end if more or end < len(raw) else None}
+    raw, total, more = window(job["id"], 0, LOG_SAMPLE)
+    samples = [log_text(mask_log(raw, token))]
+    if more and total is not None:
+        tail, _, _ = window(job["id"], max(len(raw), total - LOG_SAMPLE), LOG_SAMPLE)
+        samples.append(log_text(mask_log(tail, token)))
+    steps = [step for step in job.get("steps", []) if step.get("conclusion") in FAILED]
+    return {"view": "excerpt", "log": failure_excerpt(samples, steps), "firstOffset": 0, "totalBytes": total}
+
+
+def list_actions_runs(get, refs, belongs, page):
+    runs = {}
+    more = False
+    for sha in refs:
+        data = get(f"/actions/runs?head_sha={sha}&per_page={LIST_SIZE}&page={page}")
+        more |= page * LIST_SIZE < data["total_count"]
+        for run in data["workflow_runs"]:
+            if belongs(run):
+                runs[run["id"]] = {"runId": run["id"], "workflow": run["name"], "attempt": run["run_attempt"],
+                                   "runHeadSha": run["head_sha"], "event": run["event"], "status": run["status"],
+                                   "conclusion": run.get("conclusion"), "url": run["html_url"]}
+    return {"runs": list(runs.values()), "nextPage": page + 1 if more else None}
+
+
+def github_check_logs(get, window, token, args):
+    number, head = args.get("number"), args.get("headSha")
+    run_id, job_id, offset = (args.get(key) for key in ("runId", "jobId", "offset"))
+    page = args.get("page", 1)
+    if (type(number) is not int or not 1 <= number <= 2_147_483_647 or
+            not isinstance(head, str) or not re.fullmatch(r"[0-9a-f]{40}", head) or
+            any(key in args and (type(args[key]) is not int or not 1 <= args[key] <= 2**63 - 1)
+                for key in ("runId", "jobId", "page")) or
+            "offset" in args and (job_id is None or type(offset) is not int or not 0 <= offset < 2**63 - LOG_PAGE) or
+            job_id is not None and "page" in args):
+        raise ValueError("Supply a PR number and its headSha. Use page for lists and offset for a job log.")
+
+    def current_pr():
+        pr = get(f"/pulls/{number}")
+        if pr["number"] != number or pr["head"]["sha"] != head:
+            raise ValueError("The PR head changed. Read github_pull_request for its current headSha.")
+        return pr
+
+    def test_merge(pr):
+        sha = pr.get("merge_commit_sha")
+        if pr.get("state") == "open" and isinstance(sha, str) and sha != head and re.fullmatch(r"[0-9a-f]{40}", sha):
+            return sha
+        return None
+
+    pr = current_pr()
+    merge = test_merge(pr)
+    refs = [head, merge] if merge else [head]
+
+    def belongs(run):
+        if run["repository"]["id"] != pr["base"]["repo"]["id"] or run["head_sha"] not in refs:
+            return False
+        links = run.get("pull_requests") or []
+        if run["head_sha"] != head and run["event"] != "pull_request":
+            return False
+        return run["event"] != "pull_request" or not links or any(link["number"] == number for link in links)
+
+    result = {"number": number, "headSha": head}
+    if run_id is None and job_id is None:
+        result.update(list_actions_runs(get, refs, belongs, page))
+    else:
+        if job_id is not None:
+            job = get(f"/actions/jobs/{job_id}")
+            if job["id"] != job_id or run_id is not None and job["run_id"] != run_id:
+                raise ValueError("The job does not belong to the selected workflow run.")
+            run_id = job["run_id"]
+        run = get(f"/actions/runs/{run_id}")
+        if run["id"] != run_id or not belongs(run):
+            raise ValueError("This workflow run does not belong to the selected PR revision.")
+        attempt = run["run_attempt"]
+        result.update(runId=run_id, workflow=run["name"], attempt=attempt, runHeadSha=run["head_sha"], event=run["event"])
+        if job_id is None:
+            jobs = get(f"/actions/runs/{run_id}/attempts/{attempt}/jobs?per_page={LIST_SIZE}&page={page}")
+            result.update(jobs=[actions_job(job) for job in jobs["jobs"]],
+                          nextPage=page + 1 if page * LIST_SIZE < jobs["total_count"] else None)
+        else:
+            if job["head_sha"] != run["head_sha"] or job["run_attempt"] != attempt:
+                raise ValueError("This job is from a different commit or workflow attempt. List the current jobs.")
+            result.update(actions_job(job))
+            result.update(job_output(job, window, token, offset))
+        if get(f"/actions/runs/{run_id}")["run_attempt"] != attempt:
+            raise ValueError("GitHub started a new workflow attempt. List the current jobs.")
+    latest_merge = test_merge(current_pr())
+    if merge and latest_merge != merge and (
+            result.get("runHeadSha") == merge or any(row["runHeadSha"] == merge for row in result.get("runs", []))):
+        raise ValueError("GitHub updated the PR test merge revision. List its current workflow runs.")
+    result["testMergeSha"] = latest_merge
+    return result
+
+
+def github_context(action, number, config, token, page=1, check_args=None):
     base = "https://api.github.com/repos/" + "/".join(quote(config[k], safe="") for k in ("githubOwner", "githubRepo"))
     headers = {"Accept": "application/vnd.github+json", "X-GitHub-Api-Version": "2022-11-28"}
     if token:
@@ -147,6 +386,16 @@ def github_context(action, number, config, token, page=1):
         response = fetch("https://api.github.com/graphql", {"api.github.com"}, {**headers, "Content-Type": "application/json"}, payload)
         return json.loads(response[2])
 
+    if action == "github_check_logs":
+        def window(job_id, offset, size):
+            return job_log_window(base, headers, job_id, offset, size)
+        try:
+            return github_check_logs(get, window, token, check_args)
+        except RemoteStatus as exc:
+            note = {401: "Check the configured GitHub token.", 403: "Check Actions read access and GitHub rate limits.",
+                    404: "Check Actions read access and whether the run or log is still retained.",
+                    410: "GitHub no longer retains this job log."}.get(exc.status, "Retry the GitHub Actions read.")
+            raise ValueError(f"GitHub Actions returned HTTP {exc.status}. {note}") from None
     if action == "github_base_branch":
         branch = config["baseBranch"]
         return {"repositoryId": get("")["node_id"], "base": branch,
@@ -182,6 +431,7 @@ def github_context(action, number, config, token, page=1):
     except (KeyError, TypeError, ValueError, OSError, http.client.HTTPException):
         result["progressUnavailable"] = True
     if (result.get("progress") or {}).get("checksState") in {"FAILURE", "ERROR"}:
+        result["checkLogs"] = {"tool": "github_check_logs", "number": number, "headSha": result["headSha"]}
         try:
             head = result["headSha"]
             document = graphql(CHECK_DIAGNOSTICS, {"owner": config["githubOwner"], "repo": config["githubRepo"], "head": head})
@@ -189,9 +439,8 @@ def github_context(action, number, config, token, page=1):
             if commit["oid"] != head:
                 raise ValueError("Check diagnostics belong to a different commit.")
             checks = commit["statusCheckRollup"]["contexts"]
-            result["failedChecks"] = [failed_check(item) for item in checks["nodes"] if item and
-                                      (item.get("conclusion") or item.get("state")) in
-                                      {"FAILURE", "ERROR", "TIMED_OUT", "ACTION_REQUIRED", "CANCELLED", "STARTUP_FAILURE", "STALE"}]
+            result["failedChecks"] = [failed_check(item, config) for item in checks["nodes"] if item and
+                                      (item.get("conclusion") or item.get("state") or "").lower() in FAILED]
             result["moreChecks"] = checks["pageInfo"]["hasNextPage"]
             if document.get("errors"):
                 result["checkDiagnosticsUnavailable"] = True
@@ -200,14 +449,19 @@ def github_context(action, number, config, token, page=1):
     return result
 
 
-def failed_check(item):
+def failed_check(item, config):
     if "context" in item:
         return {"name": item["context"], "state": item["state"], "url": item["targetUrl"], "description": item["description"]}
     annotations = item.get("annotations") or {}
-    return {"name": item["name"], "state": item["conclusion"], "url": item["detailsUrl"],
-            "annotations": [{"level": row["annotationLevel"], "path": row["path"], "message": row["message"][:1500]}
-                            for row in annotations.get("nodes", []) if row],
-            "moreAnnotations": (annotations.get("pageInfo") or {}).get("hasNextPage")}
+    result = {"name": item["name"], "state": item["conclusion"], "url": item["detailsUrl"],
+              "annotations": [{"level": row["annotationLevel"], "path": row["path"], "message": row["message"][:1500]}
+                              for row in annotations.get("nodes", []) if row],
+              "moreAnnotations": (annotations.get("pageInfo") or {}).get("hasNextPage")}
+    repo = re.escape(f"{config['githubOwner']}/{config['githubRepo']}")
+    job = re.fullmatch(rf"https://github\.com/{repo}/actions/runs/([0-9]{{1,19}})/job/([0-9]{{1,19}})", item.get("detailsUrl") or "", re.I)
+    if job:
+        result.update(runId=int(job[1]), jobId=int(job[2]))
+    return result
 
 
 def pr_progress(pr):
@@ -273,9 +527,10 @@ def main():
             token = (creds / "github").read_text().strip()
             result = git_reconciliation.preview(GitHub(token), token, json.loads((creds / "config").read_text()), request["workspace"], args)
         elif (action == "github_base_branch" and not args or
-              action in {"github_issue", "github_pull_request"} and {"number"} <= set(args) <= {"number", "page"}):
+              action in {"github_issue", "github_pull_request"} and {"number"} <= set(args) <= {"number", "page"} or
+              action == "github_check_logs" and {"number", "headSha"} <= set(args) <= {"number", "headSha", "runId", "jobId", "page", "offset"}):
             result = github_context(action, args.get("number"), json.loads((creds / "config").read_text()),
-                                    (creds / "github").read_text().strip(), args.get("page", 1))
+                                    (creds / "github").read_text().strip(), args.get("page", 1), check_args=args)
         else:
             raise ValueError("Unsupported context request.")
         print(json.dumps({"result": result}), flush=True)

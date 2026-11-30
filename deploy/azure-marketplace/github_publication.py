@@ -57,7 +57,7 @@ class MergeBlocked(ValueError):
             "conflicts": "Resolve the conflicting files on this PR branch before merging.",
             "behind": "Bring the current base into this PR branch before merging.",
             "draft": "This PR is a draft. Wait for it to be marked ready for review.",
-            "checks_failed": "GitHub reports failed checks on this PR head. Read github_pull_request for the failing checks and annotations.",
+            "checks_failed": "GitHub reports failed checks on this PR head. Read github_check_logs for the failing GitHub Actions job, step and runner output. Other check providers supply links and annotations through github_pull_request.",
         }[state])
 
 
@@ -449,7 +449,7 @@ def execute(api, manifest, fingerprint, repository, repository_id, base, check_a
         elif action == "merge_pull_request":
             verify_base()
             check_merge_blocker(pr["draft"], pr.get("mergeable_state"), pr.get("mergeable") is False)
-            if check_api is not None and pr.get("mergeable") is True:
+            if check_api is not None:
                 verify_merge_checks(check_api, repository_id, d)
             if pr.get("mergeable") is not True or pr.get("mergeable_state") != "clean":
                 raise MergeWaiting(pr.get("mergeable_state"))
@@ -622,7 +622,7 @@ def execute_approved(db, identifier, fingerprint, workspace, config, writer, api
                 state = exc.state if isinstance(exc, MergeBlocked) else "waiting_for_checks"
                 details = manifest["details"]
                 next_tool = {"waiting_for_checks": "github_resume_work", "conflicts": "github_merge_conflicts",
-                             "behind": "github_merge_conflicts", "draft": "github_pull_request", "checks_failed": "github_pull_request"}
+                             "behind": "github_merge_conflicts", "draft": "github_pull_request", "checks_failed": "github_check_logs"}
                 guidance = {**details, "mergeState": exc.state, "reason": str(exc), "nextTool": next_tool[state]}
                 if isinstance(exc, MergeBlocked):
                     scope = [manifest[k] for k in ("repository", "generation", "base", "issue")]
