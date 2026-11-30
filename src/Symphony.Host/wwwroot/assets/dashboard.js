@@ -2,6 +2,7 @@ import { el, html, icon, number, eventAge, timeUntil, dateTime, duration, clock,
 import { openConfig, hasDraft } from "./configuration.js";
 import { showLogs } from "./logs.js";
 import { intervalRates, renderRates } from "./rates.js";
+import { refreshDispatchStatus } from "./dispatch.js";
 
 const pages = {
   overview: ["Overview", "Current workload and agent activity."],
@@ -88,6 +89,7 @@ async function load(refresh = false) {
   if (syncing) return;
   syncing = true; ++loadGeneration;
   actions();
+  void refreshDispatchStatus();
   try {
     if (refresh) await request("/api/v1/refresh", { method: "POST" });
     const [r, s, h] = await Promise.allSettled(["runtime", "state", "health"].map(name => request("/api/v1/" + name)));
@@ -231,4 +233,9 @@ window.addEventListener("hashchange", route);
 window.addEventListener("beforeunload", event => { if (hasDraft()) { event.preventDefault(); event.returnValue = ""; } });
 route();
 void load();
-setInterval(() => { if (automatic && !document.hidden && refreshableViews.includes(view)) void load(); }, 15000);
+document.addEventListener("visibilitychange", () => { if (!document.hidden) void refreshDispatchStatus(); });
+setInterval(() => {
+  if (!automatic || document.hidden) return;
+  if (refreshableViews.includes(view)) void load();
+  else void refreshDispatchStatus();
+}, 15000);

@@ -71,6 +71,14 @@ dialog input { accent-color: var(--green); }
 .button[aria-disabled=true] { color: var(--muted); cursor: wait; }
 .button.drawer-toggle { font-size: 12px; min-height: 33px; }
 .button.drawer-toggle[aria-expanded=true] { color: var(--green); background: #e0f2e7; border-color: #82ac92; }
+.dispatch-controls { display: inline-flex; }
+.dispatch-controls .button { min-height: 33px; padding: 5px 9px; font-size: 12px; gap: 5px; }
+.dispatch-controls .button:first-child { border-radius: 7px 0 0 7px; }
+.dispatch-controls .button:last-child { margin-left: -1px; border-radius: 0 7px 7px 0; }
+.dispatch-controls .button:focus-visible { position: relative; z-index: 1; }
+#dispatch-resume:enabled { color: var(--green); background: #e0f2e7; border-color: #82ac92; }
+#dispatch-notice.notice { display: flex; align-items: center; flex-wrap: wrap; gap: 5px 12px; }
+#dispatch-retry { color: inherit; text-decoration: underline; }
 .primary { background: var(--forest); border-color: var(--forest); color: #fff; }
 .primary:hover:not(:disabled) { background: #215843; color: white; }
 #dashboard-alert:not(:empty), .notice { padding: 10px 14px; margin: 12px 0; border-radius: 7px; background: #f5eddb; color: #634721; font-size: 13px; overflow-wrap: anywhere; }
@@ -282,7 +290,9 @@ dialog input { margin-top: 4px; }
   .page-heading { align-items: start; }.page-heading p { font-size: 12px; }
   #page-actions { gap: 7px; }.button { min-height: 38px; }
   .breadcrumbs .slash,.breadcrumbs > :last-child { display: none; }
-  .topbar-actions { gap: 6px; }.button.drawer-toggle { padding: 5px 7px; }
+  .topbar-actions { gap: 6px; }
+  .dispatch-controls .button, .button.drawer-toggle { min-width: 38px; min-height: 38px; padding: 0; }
+  .dispatch-controls .button span, .drawer-toggle span { display: none; }
   .log-status { gap: 7px; padding-inline: 10px; }.drawer-head { padding-inline: 10px; }
   .metrics { grid-template-columns: 1fr 1fr; gap: 8px; margin-bottom: 11px; }
   .metric small { font-size: 11px; }.overview-grid,.issue-grid { grid-template-columns: minmax(0,1fr); }

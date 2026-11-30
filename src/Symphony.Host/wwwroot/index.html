@@ -29,11 +29,19 @@
     <div class="workspace">
       <header class="topbar"><div class="breadcrumbs"><i class="icon i-git-branch" aria-hidden="true"></i><span id="repository">Repository</span><span class="slash">/</span><span>Control room</span></div>
         <div class="topbar-actions"><span class="badge" id="health"><span class="dot"></span>Connecting</span>
-          <button class="button drawer-toggle" id="log-drawer-toggle" aria-expanded="false" aria-controls="log-drawer"><i class="icon i-terminal-2" aria-hidden="true"></i> Log drawer</button></div></header>
+          <div class="dispatch-controls" role="group" aria-label="Issue dispatch">
+            <button class="button" id="dispatch-pause" type="button" aria-label="Pause Symphony" title="Pause new work and let active runs finish" disabled><i class="icon i-player-pause" aria-hidden="true"></i><span>Pause</span></button>
+            <button class="button" id="dispatch-resume" type="button" aria-label="Resume Symphony" title="Resume dispatch and check for work" disabled><i class="icon i-player-play" aria-hidden="true"></i><span>Resume</span></button>
+          </div>
+          <button class="button drawer-toggle" id="log-drawer-toggle" aria-label="Log drawer" title="Log drawer" aria-expanded="false" aria-controls="log-drawer"><i class="icon i-terminal-2" aria-hidden="true"></i><span>Log drawer</span></button></div></header>
       <main id="main" tabindex="-1">
         <div class="page-heading"><div><h1 id="page-title">Overview</h1><p id="page-subtitle">Current workload and agent activity.</p></div>
           <div id="page-actions"><label class="toggle"><input type="checkbox" role="switch" id="auto-refresh" checked><span aria-hidden="true"></span>Auto refresh</label>
             <button class="button" id="refresh"><i class="icon i-refresh" aria-hidden="true"></i><span>Refresh</span></button></div></div>
+        <div id="dispatch-notice">
+          <p id="dispatch-message" class="sr-only" role="status" aria-atomic="true">Checking dispatch status…</p>
+          <button class="text-link" id="dispatch-retry" type="button" hidden>Retry status</button>
+        </div>
         <div id="dashboard-alert" role="alert"></div>
         <p id="dashboard-loading" class="loading" role="status" hidden>Loading instance data…</p>
         <nav id="instance-navigation" aria-label="Instance pages" hidden>

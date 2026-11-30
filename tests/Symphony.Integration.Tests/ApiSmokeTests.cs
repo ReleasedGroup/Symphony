@@ -513,6 +513,9 @@ public sealed class ApiSmokeTests
             Assert.Contains("dashboard-rail", htmlContent, StringComparison.OrdinalIgnoreCase);
             Assert.Contains("aria-describedby=\"brand-version\"", htmlContent);
             Assert.Contains("id=\"brand-version\"", htmlContent);
+            Assert.Contains("aria-label=\"Pause Symphony\"", htmlContent);
+            Assert.Contains("aria-label=\"Resume Symphony\"", htmlContent);
+            Assert.Contains("id=\"dispatch-message\"", htmlContent);
             foreach (var view in new[] { "overview", "issues", "logs", "config", "instance" })
             {
                 Assert.Contains($"data-nav=\"{view}\"", htmlContent);
@@ -532,6 +535,7 @@ public sealed class ApiSmokeTests
     [Theory]
     [InlineData("/assets/dashboard.css", "text/css")]
     [InlineData("/assets/dashboard.js", "text/javascript")]
+    [InlineData("/assets/dispatch.js", "text/javascript")]
     [InlineData("/assets/configuration.js", "text/javascript")]
     [InlineData("/assets/codex-mcp.js", "text/javascript")]
     [InlineData("/assets/codex-models.js", "text/javascript")]
