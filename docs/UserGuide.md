@@ -190,7 +190,9 @@ renewal is idempotent; stale epochs and wrong generations are rejected. Lease ex
 new dispatch and cancels active Codex process trees without waiting for a poll or network
 response. Resume also requires a valid lease in managed mode.
 
-The state and issue endpoints are derived from persisted orchestrator state in SQLite rather than ad hoc in-memory caches.
+The state and issue endpoints read committed SQLite data. On file-backed installations, private connection caches let dashboard refreshes read a consistent snapshot while workers write updates. Upgrading a standard installation applies this to its existing database.
+
+A `worker_lease_renewal_delayed` warning means Symphony will retry a worker heartbeat while its last confirmed lease is valid. If renewal still cannot complete by that lease’s expiry, Symphony cancels the worker and records `worker_lease_expired`.
 Dashboard and `/api/v1/state` token totals are derived from absolute Codex usage snapshots such as `thread/tokenUsage/updated` and `total_token_usage`. Delta-only payloads like `last_token_usage`, and generic `usage` maps on ordinary notifications or turn events, are ignored to avoid double-counting, so totals only advance when Codex emits a new absolute snapshot.
 The overview activity feed, issue timeline and default log view show significant events. These include dispatches, retries, completed checks, failed tools, warnings, errors and critical records. Choose **All events** for thread status changes, streamed output fragments, token and rate-limit notifications, automatic approvals and empty acknowledgements for routine work such as reading files. Token totals and the latest rate-limit snapshot still use the underlying agent updates.
 Tracked issue summaries refresh cached GitHub states for previously seen issues, so the dashboard and `/api/v1/state` continue showing `Closed` counts after issues leave the active set. When a tracked retrying issue becomes terminal, Symphony releases its retry reservation and runs the same terminal workspace cleanup used for closed running issues and startup sweeps.

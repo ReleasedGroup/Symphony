@@ -23,6 +23,13 @@ internal static class SqliteConnectionStringResolver
             Directory.CreateDirectory(parentDirectory);
         }
 
+        // Older installations enabled shared-cache table locks on the same file.
+        // With separate page caches, WAL readers can finish while a worker is writing.
+        if (builder.Mode != SqliteOpenMode.Memory && builder.Cache == SqliteCacheMode.Shared)
+        {
+            builder.Cache = SqliteCacheMode.Private;
+        }
+
         builder.DataSource = resolvedPath;
         return builder.ToString();
     }

@@ -43,7 +43,7 @@ RUN chmod 0555 /entrypoint.sh /opt/symphony/*.sh /opt/symphony/marketplace-codex
 ENV ASPNETCORE_URLS=http://0.0.0.0:8080
 ENV DOTNET_EnableDiagnostics=0
 ENV HOME=/home/symphony
-ENV Persistence__ConnectionString Data Source=/var/lib/symphony/data/symphony.db;Cache=Shared;Mode=ReadWriteCreate
+ENV Persistence__ConnectionString Data Source=/var/lib/symphony/data/symphony.db;Cache=Private;Mode=ReadWriteCreate
 ENV SYMPHONY_WORKFLOW_PATH=/config/WORKFLOW.md
 
 USER symphony

@@ -1,3 +1,4 @@
+using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
 using Symphony.Core.Models;
 using Symphony.Infrastructure.Persistence.Sqlite;
@@ -15,16 +16,20 @@ internal sealed class WorkerLeaseHeartbeat : IAsyncDisposable
     private readonly ILogger logger;
     private readonly CancellationTokenSource stop = new();
     private readonly Task heartbeat;
+    private long confirmedExpiryTicks;
 
     private WorkerLeaseHeartbeat(IServiceScopeFactory scopeFactory, IssueExecutionRequest request,
-        TimeProvider clock, CancellationTokenSource workerCancellation, ILogger logger)
+        TimeProvider clock, CancellationTokenSource workerCancellation, ILogger logger, DateTimeOffset confirmedExpiry)
     {
         this.scopeFactory = scopeFactory;
         this.request = request;
         this.clock = clock;
         this.workerCancellation = workerCancellation;
         this.logger = logger;
-        heartbeat = RunAsync();
+        confirmedExpiryTicks = confirmedExpiry.UtcTicks;
+        var ttl = request.WorkerLeaseTtl ?? TimeSpan.FromMinutes(15);
+        var interval = TimeSpan.FromSeconds(Math.Min(10, ttl.TotalSeconds / 3));
+        heartbeat = Task.WhenAll(RunAsync(ttl, interval), WatchExpiryAsync(interval));
     }
 
     public static async Task<WorkerLeaseHeartbeat> StartAsync(IServiceScopeFactory scopeFactory,
@@ -42,14 +47,34 @@ internal sealed class WorkerLeaseHeartbeat : IAsyncDisposable
             throw new InvalidOperationException("Worker lifetime lease is unavailable; refusing to launch the agent.");
         }
 
-        return new WorkerLeaseHeartbeat(scopeFactory, request, clock, workerCancellation, logger);
+        return new WorkerLeaseHeartbeat(scopeFactory, request, clock, workerCancellation, logger, lease.ExpiresAtUtc);
     }
 
-    private async Task RunAsync()
+    // SQLite can still be waiting for a lock when the last committed lease expires.
+    private async Task WatchExpiryAsync(TimeSpan interval)
     {
-        var ttl = request.WorkerLeaseTtl ?? TimeSpan.FromMinutes(15);
-        var interval = TimeSpan.FromSeconds(Math.Min(10, ttl.TotalSeconds / 3));
+        try
+        {
+            while (!workerCancellation.IsCancellationRequested)
+            {
+                var now = clock.GetUtcNow().UtcTicks;
+                var remaining = Volatile.Read(ref confirmedExpiryTicks) - now;
+                if (remaining <= 0)
+                {
+                    workerCancellation.Cancel();
+                    logger.LogWarning("worker_lease_expired for {IssueId} {RunId}. Worker canceled.", request.Issue.Id, request.RunId);
+                    return;
+                }
+                await Task.Delay(TimeSpan.FromTicks(Math.Min(remaining, interval.Ticks)), clock, stop.Token);
+            }
+        }
+        catch (OperationCanceledException) when (stop.IsCancellationRequested) { }
+    }
+
+    private async Task RunAsync(TimeSpan ttl, TimeSpan interval)
+    {
         using var timer = new PeriodicTimer(interval, clock);
+        var renewalDelayed = false;
         try
         {
             while (await timer.WaitForNextTickAsync(stop.Token))
@@ -76,6 +101,11 @@ internal sealed class WorkerLeaseHeartbeat : IAsyncDisposable
                     var run = await db.Runs.AsNoTracking().SingleOrDefaultAsync(row => row.Id == request.RunId, timeout.Token);
                     await db.SaveChangesAsync(timeout.Token);
                     await transaction.CommitAsync(timeout.Token);
+                    // A commit observed after the previous deadline may protect finalization,
+                    // but it must not authorize the agent to resume on an expired lease.
+                    if (clock.GetUtcNow().UtcTicks < Volatile.Read(ref confirmedExpiryTicks))
+                        Volatile.Write(ref confirmedExpiryTicks, lease.ExpiresAtUtc.UtcTicks);
+                    renewalDelayed = false;
                     if (run is null || run.OwnerInstanceId != request.InstanceId || run.RequestedStopReason is not null)
                     {
                         workerCancellation.Cancel();
@@ -85,10 +115,23 @@ internal sealed class WorkerLeaseHeartbeat : IAsyncDisposable
                 {
                     break;
                 }
+                catch (Exception ex) when (ex is OperationCanceledException ||
+                    ex.GetBaseException() is SqliteException { SqliteErrorCode: 5 or 6 })
+                {
+                    if (!renewalDelayed && !workerCancellation.IsCancellationRequested)
+                    {
+                        logger.LogWarning(ex, "worker_lease_renewal_delayed for {IssueId} {RunId}. Retrying within the confirmed lease.",
+                            request.Issue.Id, request.RunId);
+                    }
+                    renewalDelayed = true;
+                }
                 catch (Exception ex)
                 {
-                    workerCancellation.Cancel();
-                    logger.LogWarning(ex, "worker_lease_renewal_failed for {IssueId} {RunId}; worker canceled.", request.Issue.Id, request.RunId);
+                    if (!workerCancellation.IsCancellationRequested)
+                    {
+                        workerCancellation.Cancel();
+                        logger.LogWarning(ex, "worker_lease_renewal_failed for {IssueId} {RunId}; worker canceled.", request.Issue.Id, request.RunId);
+                    }
                     // Continue protecting finalization if database access recovers.
                 }
             }

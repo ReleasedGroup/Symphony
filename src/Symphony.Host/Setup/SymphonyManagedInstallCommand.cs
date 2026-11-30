@@ -4,6 +4,7 @@ using System.Net.Sockets;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Text.RegularExpressions;
+using Symphony.Infrastructure.Persistence.Sqlite.Storage;
 using Symphony.Infrastructure.Workflows;
 using Symphony.Infrastructure.Workflows.Models;
 
@@ -300,7 +301,7 @@ internal static partial class SymphonyManagedInstallCommand
         SetSection(result, "Orchestration", "InstanceId", instanceId);
         SetSection(result, "Workflow", "Path", "WORKFLOW.md");
         SetSection(result, "Persistence", "ConnectionString",
-            "Data Source=./data/symphony.db;Cache=Shared;Mode=ReadWriteCreate");
+            SqliteStorageOptions.DefaultConnectionString);
         return result.ToJsonString(new JsonSerializerOptions { WriteIndented = true });
     }
 

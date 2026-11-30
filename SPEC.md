@@ -876,7 +876,9 @@ refresh only retained issues rather than accumulating closed issues indefinitely
   it only after finalization. Recovery, dispatch claims, and terminal cleanup must honor this
   lease even if the run status changes or the poll lease is released. Serialize recovery with
   heartbeat renewal; expired worker leases allow failover. Remote workers observe durable
-  stop requests through their heartbeat.
+  stop requests through their heartbeat. Retry a transient database lock or renewal timeout
+  while the last committed worker lease is valid. Enforce its expiry independently of a
+  blocked database call. An observed change of lease owner cancels the worker immediately.
 - Include issue-ID-only legacy events and attempts in polling discovery. Resolve missing
   issue identifiers from the repository-scoped tracker refresh; defer cleanup when the
   tracker cannot provide a safe identifier.

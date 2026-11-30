@@ -13,7 +13,7 @@ services:
       ASPNETCORE_ENVIRONMENT: Production
       ASPNETCORE_URLS: http://0.0.0.0:8080
       SYMPHONY_WORKFLOW_PATH: /config/WORKFLOW.md
-      Persistence__ConnectionString: "Data Source=/var/lib/symphony/data/symphony.db;Cache=Shared;Mode=ReadWriteCreate"
+      Persistence__ConnectionString: "Data Source=/var/lib/symphony/data/symphony.db;Cache=Private;Mode=ReadWriteCreate"
       Orchestration__InstanceId: ${SYMPHONY_INSTANCE_ID:-orchestrator-1}
       GITHUB_TOKEN: ${GITHUB_TOKEN}
     volumes:

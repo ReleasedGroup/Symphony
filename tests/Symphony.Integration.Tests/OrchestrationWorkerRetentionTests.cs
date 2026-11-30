@@ -1,5 +1,9 @@
+using System.Data.Common;
+using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 using Symphony.Core.Abstractions;
 using Symphony.Core.Configuration;
@@ -168,6 +172,87 @@ public sealed partial class OrchestrationTickServiceTests
         finally
         {
             Directory.Delete(root, recursive: true);
+        }
+    }
+
+    [Theory]
+    [Trait("Spec", "17.4")]
+    [InlineData(false, 1)]
+    [InlineData(false, 30)]
+    [InlineData(true, 30)]
+    public async Task BlockedHeartbeat_ShouldRetryWithinItsLeaseAndCancelAtConfirmedExpiry(bool holdUntilExpiry, int sqliteTimeout)
+    {
+        var workflow = BuildWorkflowDefinition(1);
+        await using var harness = await TestHarness.CreateAsync(workflow, new FakeTrackerClient([]),
+            new FakeIssueExecutionCoordinator(FakeDispatchOutcome.LeaveRunning));
+        await harness.InsertRunningRunAsync("issue-1", "#1", "Open", "instance-2");
+        var run = await harness.DbContext.Runs.SingleAsync();
+        var attempt = await harness.DbContext.RunAttempts.SingleAsync();
+        var ttl = TimeSpan.FromSeconds(6);
+        var initialExpiry = DateTimeOffset.UtcNow.Add(holdUntilExpiry ? TimeSpan.FromSeconds(3) : ttl);
+        var leaseName = WorkerLeaseNames.ForAttempt(run.Id, attempt.Id);
+        await harness.InsertLeaseAsync(leaseName, "instance-2", initialExpiry);
+
+        var cs = new SqliteConnectionStringBuilder(harness.DbContext.Database.GetConnectionString())
+        {
+            DefaultTimeout = sqliteTimeout
+        };
+        var budget = new RenewalBudgetObserver();
+        var services = new ServiceCollection();
+        services.AddDbContext<SymphonyDbContext>(options => options.UseSqlite(cs.ToString()).AddInterceptors(budget));
+        await using var provider = services.BuildServiceProvider();
+        using var worker = new CancellationTokenSource();
+        var canceled = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var registration = worker.Token.Register(() => canceled.TrySetResult());
+        var logger = new DelayedRenewalLogger();
+        var request = new IssueExecutionRequest(run.Id, attempt.Id, "instance-2", null,
+            BuildIssue("issue-1", "#1", "Open", null), workflow, ttl);
+        await using var heartbeat = await WorkerLeaseHeartbeat.StartAsync(
+            provider.GetRequiredService<IServiceScopeFactory>(), request, TimeProvider.System, worker, logger);
+        await using var writer = await harness.DbContext.Database.BeginTransactionAsync();
+        if (holdUntilExpiry)
+        {
+            await canceled.Task.WaitAsync(TimeSpan.FromSeconds(10));
+        }
+        else if (sqliteTimeout == 1)
+        {
+            var error = await logger.Delayed.Task.WaitAsync(TimeSpan.FromSeconds(10));
+            Assert.IsType<SqliteException>(error?.GetBaseException());
+        }
+        else await budget.Elapsed.Task.WaitAsync(TimeSpan.FromSeconds(10));
+        await writer.RollbackAsync();
+        if (!holdUntilExpiry)
+        {
+            if (sqliteTimeout > 1)
+                Assert.IsAssignableFrom<OperationCanceledException>(await logger.Delayed.Task.WaitAsync(TimeSpan.FromSeconds(10)));
+            Assert.False(worker.IsCancellationRequested);
+            await WaitForRenewalAsync(harness.DbContext, leaseName, initialExpiry);
+            Assert.False(worker.IsCancellationRequested);
+        }
+    }
+
+    // Release the competing writer only after a real heartbeat's database token has expired.
+    private sealed class RenewalBudgetObserver : DbTransactionInterceptor
+    {
+        public TaskCompletionSource Elapsed { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public override ValueTask<InterceptionResult<DbTransaction>> TransactionStartingAsync(DbConnection connection,
+            TransactionStartingEventData eventData, InterceptionResult<DbTransaction> result, CancellationToken cancellationToken = default)
+        {
+            cancellationToken.Register(() => Elapsed.TrySetResult());
+            return ValueTask.FromResult(result);
+        }
+    }
+
+    private sealed class DelayedRenewalLogger : ILogger
+    {
+        public TaskCompletionSource<Exception?> Delayed { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public IDisposable? BeginScope<TState>(TState state) where TState : notnull => null;
+        public bool IsEnabled(LogLevel logLevel) => true;
+        public void Log<TState>(LogLevel logLevel, EventId eventId, TState state, Exception? exception,
+            Func<TState, Exception?, string> formatter)
+        {
+            if (formatter(state, exception).StartsWith("worker_lease_renewal_delayed", StringComparison.Ordinal))
+                Delayed.TrySetResult(exception);
         }
     }
 
