@@ -103,6 +103,31 @@ public class ControlRoomTests
 
     [Fact]
     [Trait("Spec", "17.1")]
+    public void MaskedTomlRetainsOperatorCommentsAndRestoresTheCredential()
+    {
+        const string source = "# Managed by the operator\n[mcp_servers.docs.http_headers]\nAuthorization = 'fixture-credential' # service access\n";
+        var original = new ConfigText(source, true);
+        var (masked, _) = original.Mask();
+        Assert.DoesNotContain("fixture-credential", masked);
+        Assert.Contains("# Managed by the operator", masked);
+        Assert.Contains("# service access", masked);
+        var restored = new ConfigText(masked, true).RestoreFrom(original);
+        Assert.Contains("fixture-credential", restored);
+        Assert.Contains("# Managed by the operator", restored);
+        Assert.Contains("# service access", restored);
+    }
+
+    [Fact]
+    [Trait("Spec", "17.1")]
+    public void InvalidTomlReportsTheLineWithoutEchoingASecret()
+    {
+        const string source = "api_key = 'fixture-secret'\napi_key = 'different-fixture-secret'\n";
+        var error = Assert.Throws<InvalidDataException>(() => new ConfigText(source, true));
+        Assert.Equal("Invalid TOML on line 2.", error.Message);
+    }
+
+    [Fact]
+    [Trait("Spec", "17.1")]
     public async Task HostEditsValidateWithoutWritingAndFenceConcurrentSaves()
     {
         var dir = Directory.CreateTempSubdirectory();
