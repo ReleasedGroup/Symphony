@@ -120,13 +120,63 @@ class WorkspaceWorkerTests(unittest.TestCase):
                 self.assertNotIn("/var/run/docker.sock", str(command))
                 self.assertNotIn("GITHUB_TOKEN", str(command))
                 run.return_value = (2, b"offline check failed", False)
-                check = {"workspace":"issue-106", "action":"run_check", "arguments":{"check":"dotnet_test"}}
+                check = {"workspace":"issue-106", "action":"run_check", "arguments":{"check":"node_test"}}
                 self.assertEqual(broker.execute(check, None, 1655, "fixture")["exitCode"], 2)
                 command = run.call_args.args[0]
                 self.assertIn(",readonly", command[command.index("--mount") + 1])
-                self.assertIn(broker.SDK_IMAGE, command)
+                self.assertNotIn(broker.NUGET_SOCKET, str(command))
+                self.assertIn("fixture", command)
                 with self.assertRaises(ValueError):
                     broker.execute(dict(check, arguments={"check":"shell"}), None, 1655, "fixture")
+
+    def test_dotnet_restores_then_tests_offline_on_the_same_private_volume(self):
+        with tempfile.TemporaryDirectory() as directory:
+            (Path(directory) / "workspaces/worktrees/42").mkdir(parents=True)
+            request = {"workspace": "42", "action": "run_check",
+                       "arguments": {"check": "dotnet_test", "target": "Tests/Unit.csproj"}}
+            with patch.object(broker.subprocess, "check_output", return_value=directory), patch.object(
+                    broker.subprocess, "run") as docker, patch.object(broker, "run_container") as run:
+                run.side_effect = [(0, b"restored", False), (0, b"passed", False)]
+                reply = broker.execute(request, None, 1000, "installed-image")
+                self.assertEqual(reply, {"exitCode": 0, "phase": "test", "output": "passed", "truncated": False})
+                restore, test = [invocation.args for invocation in run.call_args_list]
+                self.assertTrue(0 < test[4] <= restore[4] <= broker.DOTNET_CHECK_SECONDS)
+                scratch = docker.call_args_list[0].args[0][-1]
+                self.assertEqual(docker.call_args_list[-1].args[0], ["docker", "volume", "rm", scratch])
+                for command in (restore[0], test[0]):
+                    self.assertIn(f"type=volume,source={scratch},target=/opt/symphony-check", command)
+                    self.assertEqual(command[command.index("--network") + 1], "none")
+                    self.assertEqual(command[command.index("--pull") + 1], "never")
+                    self.assertEqual(command[command.index("--cap-drop") + 1], "ALL")
+                    self.assertIn("installed-image", command)
+                    self.assertEqual(command[-1], "Tests/Unit.csproj")
+                    self.assertNotIn("GITHUB_TOKEN", str(command))
+                self.assertIn(",readonly", restore[0][restore[0].index("--mount", restore[0].index("--mount") + 1) + 1])
+                self.assertIn(broker.NUGET_SOCKET, str(restore[0]))
+                self.assertNotIn(broker.NUGET_SOCKET, str(test[0]))
+                self.assertNotIn(broker.DATA_VOLUME, str(test[0]))
+
+                for failure in ((1, b"error NU1301", False), TimeoutError(), ConnectionError()):
+                    with self.subTest(failure=failure):
+                        run.reset_mock()
+                        run.side_effect = [failure]
+                        if isinstance(failure, ConnectionError):
+                            with self.assertRaises(ConnectionError):
+                                broker.execute(request, None, 1000, "installed-image")
+                        else:
+                            reply = broker.execute(request, None, 1000, "installed-image")
+                            self.assertEqual(reply["phase"], "restore")
+                            self.assertEqual(reply["exitCode"], 124 if isinstance(failure, TimeoutError) else 1)
+                        self.assertEqual(run.call_count, 1)
+                        self.assertEqual(docker.call_args.args[0][:3], ["docker", "volume", "rm"])
+
+    def test_check_target_is_limited_to_relative_dotnet_projects_and_solutions(self):
+        for check, target in (("node_test", "Test.csproj"), ("dotnet_test", "../sibling/Test.csproj"),
+                              ("dotnet_build", "/Test.csproj"), ("dotnet_test", "folder//Test.csproj"),
+                              ("dotnet_test", "test.sh"), ("dotnet_test", None), ("dotnet_test", "-test\n.csproj")):
+            with self.subTest(check=check, target=target), self.assertRaises(ValueError):
+                broker.execute({"workspace": "42", "action": "run_check", "arguments": {"check": check, "target": target}},
+                               None, 1000, "fixture")
 
     def test_config_toml_survives_restart_and_only_enables_reviewed_mcp_tools(self):
         with tempfile.TemporaryDirectory() as tmp:

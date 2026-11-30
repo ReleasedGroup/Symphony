@@ -19,6 +19,11 @@ public sealed class IssueExecutionCoordinator(
 {
     private readonly ConcurrentDictionary<string, CancellationTokenSource> _activeRuns = new(StringComparer.OrdinalIgnoreCase);
 
+    private readonly ConcurrentDictionary<string, MarketplaceWorkspaceChecks> _workspaceChecks = new();
+
+    public bool HasPendingWorkspaceCheck(string runId, DateTimeOffset nowUtc) =>
+        _workspaceChecks.TryGetValue(runId, out var checks) && checks.IsPending(nowUtc);
+
     public Task<bool> TryStartAsync(IssueExecutionRequest request, CancellationToken cancellationToken = default)
     {
         if (applicationLifetime.ApplicationStopping.IsCancellationRequested ||
@@ -166,6 +171,7 @@ public sealed class IssueExecutionCoordinator(
                 request.WorkflowDefinition,
                 WorkflowDispatchPreflightValidator.ValidateAndResolveApiKey(request.WorkflowDefinition));
 
+            var checks = reporting is null ? null : _workspaceChecks.GetOrAdd(request.RunId, _ => new());
             var result = await agentRunner.RunIssueAsync(
                 new AgentRunRequest(
                     request.Issue.Id,
@@ -183,7 +189,11 @@ public sealed class IssueExecutionCoordinator(
                     trackerQuery,
                     AllowGitHubGraphQlTool: reporting is null,
                     YieldForMarketplaceMerge: reporting is not null),
-                (update, token) => PersistAgentUpdateAsync(request, update, token),
+                (update, token) =>
+                {
+                    checks?.Observe(update);
+                    return PersistAgentUpdateAsync(request, update, token);
+                },
                 cancellationToken);
 
             if (result.Success)
@@ -351,6 +361,7 @@ public sealed class IssueExecutionCoordinator(
                 logger.LogWarning(ex, "worker_lease_release_failed for {IssueId} {RunId}.", request.Issue.Id, request.RunId);
             }
 
+            _workspaceChecks.TryRemove(request.RunId, out _);
             _activeRuns.TryRemove(request.Issue.Id, out _);
             cancellationSource.Dispose();
         }

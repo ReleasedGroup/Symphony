@@ -990,6 +990,12 @@ Invariant 3: Workspace key is sanitized.
 - Only `[A-Za-z0-9._-]` allowed in workspace directory names.
 - Replace all other characters with `_`.
 
+### 9.6 Azure Marketplace repository checks
+
+The Marketplace image includes the full .NET 10 SDK. For a .NET build or test, the assigned worktree is mounted read-only and copied into a private disposable volume. Codex may select a relative project or solution. The restore worker can fetch public NuGet packages through a VM-local TLS relay to `api.nuget.org:443`. The build or test worker uses the restored files offline. Both workers run without deployment credentials. The broker removes the copy and package cache when the check finishes or the client disconnects.
+
+Restore and execution share a 15-minute deadline. A restore error ends the check and is returned with its diagnostics. While the installed Codex reports a .NET check in flight, stall reconciliation allows it to run up to that deadline. Turn timeout, cancellation and dispatch authority continue to apply.
+
 ## 10. Agent Runner Protocol (Coding Agent Integration)
 
 This section defines the language-neutral contract for integrating a coding agent app-server.

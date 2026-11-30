@@ -633,10 +633,11 @@ public sealed partial class OrchestrationTickServiceTests
     [Fact]
     public async Task RunTickAsync_ShouldDetectStalledRunsFromLastActivity()
     {
+        var coordinator = new FakeIssueExecutionCoordinator(FakeDispatchOutcome.LeaveRunning, stopReturnsFalse: true);
         await using var harness = await TestHarness.CreateAsync(
             BuildWorkflowDefinition(maxConcurrentAgents: 1),
             tracker: new FakeTrackerClient([]),
-            coordinator: new FakeIssueExecutionCoordinator(FakeDispatchOutcome.LeaveRunning, stopReturnsFalse: true));
+            coordinator: coordinator);
 
         await harness.InsertRunningRunAsync(
             "issue-1",
@@ -646,6 +647,11 @@ public sealed partial class OrchestrationTickServiceTests
             startedAtUtc: DateTimeOffset.UtcNow.AddMinutes(-10),
             lastEventAtUtc: DateTimeOffset.UtcNow.AddMinutes(-10));
 
+        coordinator.PendingWorkspaceCheck = true;
+        await harness.Service.RunTickAsync(CancellationToken.None);
+        Assert.Empty(coordinator.StopRequests);
+        Assert.Empty(await harness.DbContext.RetryQueue.ToListAsync());
+        coordinator.PendingWorkspaceCheck = false;
         await harness.Service.RunTickAsync(CancellationToken.None);
 
         var run = await harness.DbContext.Runs.SingleAsync();
@@ -1108,6 +1114,9 @@ public sealed partial class OrchestrationTickServiceTests
     {
         private SymphonyDbContext? dbContext;
         private string? dbPath;
+
+        public bool PendingWorkspaceCheck { get; set; }
+        public bool HasPendingWorkspaceCheck(string runId, DateTimeOffset nowUtc) => PendingWorkspaceCheck;
 
         public List<IssueExecutionRequest> StartRequests { get; } = [];
         public List<string> StopRequests { get; } = [];

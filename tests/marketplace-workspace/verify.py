@@ -2,6 +2,7 @@
 from contextlib import contextmanager
 import json
 import os
+import re
 from pathlib import Path
 import signal
 import subprocess
@@ -33,6 +34,7 @@ def session():
         if "--check-instance" in sys.argv:
             effective = rpc("config/read", {"includeLayers": False})["config"]
             assert effective["model_reasoning_effort"] == "low"
+            assert effective["mcp_servers"]["symphony_workspace"]["tool_timeout_sec"] == 980
             assert effective["mcp_servers"]["fixture_docs"]["enabled"] is False
             assert effective["projects"][os.getcwd()]["trust_level"] == "untrusted"
         thread = rpc("thread/start", {"cwd":os.getcwd(), "ephemeral":True, "sandbox":"workspace-write", "approvalPolicy":"never"})
@@ -88,13 +90,36 @@ test('isolated check', () => {
         if check["exitCode"] or "isolated check" not in check["output"]:
             raise RuntimeError(f"Offline repository check failed: {check}")
         assert Path("proof.txt").read_text() == "saved\n"
-        if live:
-            project = '<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><TargetFramework>net10.0</TargetFramework></PropertyGroup></Project>'
-            tool("write_file", {"path":"Proof.csproj","text":project,"expectedRevision":None})
-            build = tool("run_check", {"check":"dotnet_build"})
-            if build["exitCode"]:
-                raise RuntimeError(f"Offline .NET build failed: {build}")
-            assert not Path("bin").exists()
+        if live or "--check-nuget" in sys.argv:
+            project = """<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup><TargetFramework>net10.0</TargetFramework><IsTestProject>true</IsTestProject></PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="Microsoft.NET.Test.Sdk" Version="17.14.1" />
+    <PackageReference Include="xunit" Version="2.9.3" />
+    <PackageReference Include="xunit.runner.visualstudio" Version="3.1.4" />
+  </ItemGroup>
+</Project>"""
+            test = """using System;
+using System.IO;
+using System.Linq;
+using System.Net.NetworkInformation;
+using Xunit;
+public class RestoredPackageTest {
+    [Fact] public void TestProcessIsIsolated() {
+        Assert.All(NetworkInterface.GetAllNetworkInterfaces(), nic => Assert.Equal(NetworkInterfaceType.Loopback, nic.NetworkInterfaceType));
+        Assert.False(File.Exists("/run/symphony-nuget.sock"));
+        Assert.False(File.Exists("/work/proof.txt"));
+        Assert.Null(Environment.GetEnvironmentVariable("GITHUB_TOKEN"));
+        Assert.True(Directory.Exists(Path.Combine(Environment.GetEnvironmentVariable("NUGET_PACKAGES"), "xunit", "2.9.3")));
+    }
+}"""
+            for file, content in (("Proof.csproj", project), ("Proof.cs", test)):
+                tool("write_file", {"path":file, "text":content, "expectedRevision": None})
+            checked = tool("run_check", {"check":"dotnet_test", "target":"Proof.csproj"})
+            if checked["exitCode"] or checked["phase"] != "test" or not re.search(r"\bPassed:\s*1\b", checked["output"]):
+                raise RuntimeError(f"Cold NuGet restore and .NET test failed: {checked}")
+            assert not Path("bin").exists() and not Path("obj").exists()
+            print("Cold public NuGet restore and one offline .NET test passed.")
         installed = tool("list_tool_catalog", {})
         assert "openai_docs" in installed["mcpServers"]
         current = tool("read_tool_config", {})
@@ -125,5 +150,5 @@ if __name__ == "__main__":
     def timed_out(_signal, _frame):
         raise TimeoutError("Workspace integration timed out.")
     signal.signal(signal.SIGALRM, timed_out)
-    signal.alarm(280)
+    signal.alarm(1100)
     verify(sys.argv[1:] == ["--live-context"])

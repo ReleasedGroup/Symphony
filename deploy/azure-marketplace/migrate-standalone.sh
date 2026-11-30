@@ -16,10 +16,10 @@ verify_image() (
   docker cp "$container:/opt/symphony/marketplace-host/." "$tmp/"
   [[ -z $(find "$tmp" ! -type f ! -type d -print -quit) ]] || fail 'Unexpected file type in image host programs.'
   cmp -s "$tmp/bootstrap.sh" "$bootstrap" || fail 'The selected engine and reviewed host launcher must come from the same release.'
-  for file in github_publication.py workspace_context.py; do
+  for file in github_publication.py workspace_context.py workspace_broker.py workspace-checks.sh; do
     cmp -s "$tmp/$file" "$(dirname -- "$bootstrap")/$file" || fail "The engine and $file must come from the same release."
   done
-  for file in docs_intake.py docs_draft_broker.py docs_service.py docs_isolation.py workspace_broker.py markdown_drafts.py tool-catalog.json; do
+  for file in docs_intake.py docs_draft_broker.py docs_service.py docs_isolation.py markdown_drafts.py tool-catalog.json; do
     cmp -s "$tmp/$file" "/usr/local/lib/symphony-docs/$file" || fail "Host helper $file also needs an upgrade. Use a fresh installation."
   done
 )
@@ -138,8 +138,14 @@ if [[ ${BASH_SOURCE[0]} == "$0" ]]; then
   if [[ $1 == apply ]]; then
     [[ -n $image ]] || image=$(jq -er .symphonyImage /etc/symphony-marketplace/config.json)
     verify_image "$image" "$bundle/bootstrap.sh"
+    bash "$bundle/workspace-checks.sh" check
   fi
   migrate_files "$1" /etc/symphony-marketplace /usr/local/sbin/symphony-marketplace-start "$bundle/bootstrap.sh" "$image" /usr/local/lib/symphony-docs/github_publication.py
+  if [[ $1 == apply ]]; then
+    bash "$bundle/workspace-checks.sh" install
+  else
+    bash "$bundle/workspace-checks.sh" rollback
+  fi
   # A deliberate start of the new or restored version gets a fresh startup allowance.
   systemctl reset-failed symphony-marketplace.service
 fi

@@ -195,7 +195,7 @@ public sealed partial class OrchestrationTickService
         foreach (var run in runningIssues.Where(run => run.OwnerInstanceId.Equals(instanceId, StringComparison.OrdinalIgnoreCase)))
         {
             var lastActivity = run.LastEventAtUtc ?? run.StartedAtUtc;
-            if ((nowUtc - lastActivity).TotalMilliseconds <= stallTimeoutMs)
+            if ((nowUtc - lastActivity).TotalMilliseconds <= stallTimeoutMs || issueExecutionCoordinator.HasPendingWorkspaceCheck(run.Id, nowUtc))
             {
                 continue;
             }

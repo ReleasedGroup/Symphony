@@ -61,7 +61,7 @@ fi
 rm -f config.new
 stage='install host helpers from the pinned Symphony image'
 install -d -m 0755 /usr/local/lib/symphony-docs
-for component in docs_intake.py docs_draft_broker.py docs_service.py docs_isolation.py workspace_broker.py workspace_context.py github_publication.py markdown_drafts.py tool-catalog.json; do
+for component in docs_intake.py docs_draft_broker.py docs_service.py docs_isolation.py workspace_context.py github_publication.py markdown_drafts.py tool-catalog.json; do
   install -m 0644 "$release_bundle/$component" "/usr/local/lib/symphony-docs/$component.new"
   mv "/usr/local/lib/symphony-docs/$component.new" "/usr/local/lib/symphony-docs/$component"
 done
@@ -609,7 +609,7 @@ OnUnitInactiveSec=5min
 WantedBy=timers.target
 PROFILE
 stage='register service'
-systemctl daemon-reload
+bash "$release_bundle/workspace-checks.sh" install
 stage='start service'
 systemctl enable --now symphony-marketplace.service >/dev/null || exit 1
 systemctl is-active --quiet symphony-marketplace.service || exit 1

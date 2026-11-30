@@ -232,6 +232,8 @@ if __name__ == "__main__":
     # The CLI automatically records project trust after a writable thread/start if
     # none was supplied. Resolve both Git worktree lookup keys at session precedence:
     # repository-local config stays disabled and Codex does not rewrite operator TOML.
+    # Older installations pin 290s in their operator TOML. Apply the installed worker budget for this session.
+    args.extend(["-c", "mcp_servers.symphony_workspace.tool_timeout_sec=980"])
     project_paths = (WORKTREES / key, WORKTREES.parent / "repo")
     projects = ", ".join(json.dumps(str(path)) + ' = {trust_level = "untrusted"}' for path in project_paths)
     args.extend(["-c", "projects={" + projects + "}"])

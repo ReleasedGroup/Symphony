@@ -46,8 +46,8 @@ TOOLS = [
     tool("github_pull_request", "Read the current head, GitHub check and merge state, review threads and a page of reviews and comments. Continue using nextPage.",
          {"number": {"type": "integer", "minimum": 1}, "page": {"type": "integer", "minimum": 1}}, ["number"]),
     tool("read_web", "Fetch a public HTTPS page or small image from an approved web host.", {"url": STRING}, ["url"]),
-    tool("run_check", "Run a repository check offline on a disposable copy of the assigned worktree.",
-         {"check": {"type": "string", "enum": ["dotnet_build", "dotnet_test", "npm_test", "node_test", "python_unittest"]}},
+    tool("run_check", "Run a check on a disposable worktree copy. .NET restores from NuGet.org, then builds or tests offline. Optionally select a relative project or solution.",
+         {"check": {"type": "string", "enum": ["dotnet_build", "dotnet_test", "npm_test", "node_test", "python_unittest"]}, "target": STRING},
          ["check"]),
 ]
 
@@ -70,7 +70,7 @@ def call(worktree, name, arguments):
     if len(frame) > MAX_FRAME:
         raise ValueError("Workspace request too large.")
     with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as connection:
-        connection.settimeout(290)
+        connection.settimeout(960 if name == "run_check" and arguments.get("check") in ("dotnet_build", "dotnet_test") else 290)
         connection.connect(endpoint)
         connection.sendall(frame)
         with connection.makefile("rb") as reader:
