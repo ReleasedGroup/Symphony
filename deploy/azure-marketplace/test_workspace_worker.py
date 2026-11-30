@@ -28,6 +28,16 @@ mcp = load("worker_mcp", "workspace-mcp.py")
 
 
 class WorkspaceWorkerTests(unittest.TestCase):
+    def test_current_source_reads_use_the_repository_context_socket(self):
+        arguments = {"number": 118, "headSha": "a" * 40, "baseSha": "b" * 40, "path": "AdminClient.cs", "side": "base"}
+        with patch.object(mcp.socket, "socket") as sock:
+            connection = sock.return_value.__enter__.return_value
+            connection.makefile.return_value.__enter__.return_value.readline.return_value = b'{"result":{"text":"AdminTransaction"}}\n'
+            self.assertEqual(mcp.call("33", "github_pr_source", arguments)["result"]["text"], "AdminTransaction")
+            connection.connect.assert_called_once_with("/run/symphony-workspace/context.sock")
+            self.assertEqual(json.loads(connection.sendall.call_args.args[0]),
+                             {"workspace": "33", "action": "github_pr_source", "arguments": arguments})
+
     def test_codex_discovers_check_logs_and_reads_them_through_the_context_socket(self):
         arguments = {"number": 17, "headSha": "a" * 40, "jobId": 141814949812}
         frames = [{"jsonrpc": "2.0", "id": 1, "method": "tools/list"},

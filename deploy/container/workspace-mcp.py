@@ -36,6 +36,9 @@ TOOLS = [
     tool("github_issue", "Read the issue, its linked pull requests with head check state, and a page of comments. Continue using nextPage.",
          {"number": {"type": "integer", "minimum": 1}, "page": {"type": "integer", "minimum": 1}}, ["number"]),
     tool("github_base_branch", "Read the configured base branch, its current SHA and the immutable repository ID.", {}, []),
+    tool("github_pr_source", "Inspect the assigned PR's current private repository source. Supply both observed SHAs. Without a path, list files changed between base and head. Select a path and side to read the actual base or head file even when Git reports no conflicts. Use . for the root directory and nextOffset for further pages.",
+         {"number": {"type": "integer", "minimum": 1}, "headSha": STRING, "baseSha": STRING, "path": STRING,
+          "side": {"enum": ["base", "head"]}, "offset": {"type": "integer", "minimum": 0}}, ["number", "headSha", "baseSha"]),
     tool("github_merge_conflicts", "List conflicts between this issue's PR and the current base. Select one reported path to read the merged text or a Git side. Use reconcile_pull_request to publish the resolutions.",
          {"number": {"type": "integer", "minimum": 1}, "headSha": STRING, "baseSha": STRING, "path": STRING,
           "side": {"enum": ["merged", "ancestor", "head", "base"]}}, ["number", "headSha", "baseSha"]),
@@ -69,7 +72,7 @@ def call(worktree, name, arguments):
     if name in {"read_tool_config", "save_tool_config"}:
         return {"result": tool_config(worktree, arguments if name == "save_tool_config" else None)}
     endpoint = SOCKET
-    if name in {"github_issue", "github_pull_request", "github_base_branch", "github_merge_conflicts", "github_check_logs", "read_web"}:
+    if name in {"github_issue", "github_pull_request", "github_base_branch", "github_merge_conflicts", "github_pr_source", "github_check_logs", "read_web"}:
         endpoint = "/run/symphony-workspace/context.sock"
     elif name in PUBLICATION_TOOLS:
         endpoint = "/run/symphony-workspace/publication.sock"

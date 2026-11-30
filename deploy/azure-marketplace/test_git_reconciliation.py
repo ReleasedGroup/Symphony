@@ -87,6 +87,40 @@ class ReconciliationTests(unittest.TestCase):
         up_to_date.inspect()
         self.assertEqual(up_to_date.resolve([], 1, "main", 1700000001), new)
 
+    def test_source_reads_current_private_base_and_published_head_without_a_conflict(self):
+        source = "Services/AdminClient.cs"
+        plan = self.diverge({source: "record AdminTransaction;\n",
+                             "large": b"x" * (256 * 1024 + 1), ".github/workflows/build.yml": "name: Build"},
+                            {"Certificates.cs": "record Certificate;\n", "binary": b"\0\xff"})
+        self.assertEqual(plan.preview()["conflicts"], [])
+        self.assertIn(source, plan.source({})["changedPaths"])
+        upstream = plan.source({"path": source, "side": "base"})
+        self.assertEqual((upstream["text"], upstream["commit"], upstream["headSha"]),
+                         ("record AdminTransaction;\n", plan.base, plan.head))
+        self.assertFalse(plan.source({"path": source, "side": "head"})["exists"])
+        self.assertEqual(plan.source({"path": "binary", "side": "head"})["base64"], "AP8=")
+        self.assertTrue(plan.source({"path": "large"})["tooLarge"])
+        self.assertEqual(plan.source({"path": ".github/workflows/build.yml"})["text"], "name: Build")
+        self.assertEqual([e["name"] for e in plan.source({"path": "Services"})["entries"]], ["AdminClient.cs"])
+        for args in ({"path": "/outside"}, {"path": ".git/config"}, {"path": "../file"},
+                     {"path": "large", "offset": 1}, {"offset": -1}, {"path": "large", "side": "ancestor"}):
+            with self.subTest(args=args), self.assertRaises(ValueError):
+                plan.source(args)
+
+    def test_source_paginates_changed_paths_and_directory_entries_without_following_a_symlink(self):
+        (self.source / "link").symlink_to("/etc/passwd")
+        plan = self.diverge({f"models/{n:02}.cs": "model" for n in range(52)}, {})
+        listed = plan.source({"path": "models"})
+        self.assertEqual(len(listed["entries"]), 50)
+        self.assertEqual([e["name"] for e in plan.source({"path": "models", "offset": listed["nextOffset"]})["entries"]],
+                         ["50.cs", "51.cs"])
+        changes = plan.source({})
+        self.assertEqual(len(changes["changedPaths"]), 50)
+        self.assertEqual(plan.source({"offset": changes["nextOffset"]})["nextOffset"], None)
+        self.assertEqual(plan.source({"path": "link"})["kind"], "symlink")
+        self.assertNotIn("text", plan.source({"path": "link"}))
+        self.assertIn("models", [e["name"] for e in plan.source({"path": "."})["entries"]])
+
     def test_absent_side_deletes_a_file_and_binary_side_preserves_its_bytes(self):
         plan = self.diverge({"obsolete": None, "image": b"base\0"}, {"obsolete": "change", "image": b"head\0"})
         self.assertFalse(plan.preview("obsolete", "base")["file"]["exists"])
