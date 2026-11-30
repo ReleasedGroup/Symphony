@@ -3,11 +3,13 @@ from contextlib import contextmanager
 import base64
 from datetime import datetime, timezone
 import hashlib
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import os
 from pathlib import Path
 import secrets
 import subprocess
+import threading
 import time
 import tomllib
 from uuid import uuid4
@@ -96,6 +98,26 @@ def codex_with_fixture(text):
     return draft
 
 
+class OfflineChatGpt(BaseHTTPRequestHandler):
+    def do_GET(self):
+        path = self.path.split("?", 1)[0]
+        if path == "/backend-api/wham/accounts/check":
+            body = {"accounts": [{"id": "offline-fixture", "workspace_backend_origin": "https://chatgpt.com",
+                                   "account_routing_override": "NO_CONSTRAINT"}]}
+        elif path == "/backend-api/wham/config/bundle":
+            body = {}
+        else:
+            self.send_error(404)
+            return
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.end_headers()
+        self.wfile.write(json.dumps(body).encode())
+
+    def log_message(self, *args):
+        pass
+
+
 def verify_subscription_worker():
     # The container has no network. A synthetic Codex credential exercises the pinned
     # CLI's account/read, model/list and worktree tools without a personal account.
@@ -168,7 +190,14 @@ def verify():
         assert get("config/codex")["revision"] == codex["revision"]
         assert get("config/host")["revision"] == host["revision"]
         assert get("runtime")["orchestration"]["leaseTtlSeconds"] == 345
-        verify_subscription_worker()
+        with ThreadingHTTPServer(("127.0.0.1", 18771), OfflineChatGpt) as backend:
+            thread = threading.Thread(target=backend.serve_forever, daemon=True)
+            thread.start()
+            try:
+                verify_subscription_worker()
+            finally:
+                backend.shutdown()
+                thread.join()
     print("Operator gateway, catalog and Codex saves, worker policy, host restart, live SSE and NDJSON export passed.")
 
 

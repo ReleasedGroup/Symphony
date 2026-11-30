@@ -102,8 +102,12 @@ def run(image):
                 catalog.write_bytes((ROOT / "deploy/azure-marketplace/tool-catalog.json").read_bytes())
                 os.chown(catalog, uid, -1)
                 catalog.chmod(0o600)
+                # The offline account fixture answers the CLI's workspace-routing discovery.
+                system_config = root / "fixture-system-config.toml"
+                system_config.write_text('chatgpt_base_url = "http://127.0.0.1:18771/backend-api/"\n')
+                system_config.chmod(0o444)
                 extra = [*state, "-e", "CODEX_HOME=/home/symphony/.codex"]
-                for source, target in ((config, "/config/installed-codex.toml"), (policy, "/config/installed-WORKFLOW.md"),
+                for source, target in ((system_config, "/etc/codex/config.toml"), (config, "/config/installed-codex.toml"), (policy, "/config/installed-WORKFLOW.md"),
                                        (dashboard_verifier, "/opt/fixture-dashboard.py"), (socket_dir, "/run/symphony-workspace"),
                                        (verifier, "/opt/fixture-verify.py"), (unattended, "/opt/fixture-unattended.py")):
                     extra.extend(["--mount", f"type=bind,source={source},target={target},readonly"])
