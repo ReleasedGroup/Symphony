@@ -12,8 +12,13 @@ RUN dotnet publish deploy/azure-marketplace/DocsHeadingWorker -c Release -o /app
 FROM sdk AS runtime
 ARG CODEX_NPM_VERSION=0.172.0
 
-RUN apt-get update \
-    && apt-get install -y --no-install-recommends bash bubblewrap ca-certificates curl git gh nodejs npm openssh-client python3 \
+# Use Ubuntu's signed Azure mirror when the default archive cannot serve the SDK's package indexes.
+RUN set -e; \
+    if ! apt-get -o APT::Update::Error-Mode=any update; then \
+        sed -i -E 's#https?://(archive|security)\.ubuntu\.com/ubuntu#https://azure.archive.ubuntu.com/ubuntu#g' /etc/apt/sources.list.d/ubuntu.sources; \
+        apt-get -o APT::Update::Error-Mode=any update; \
+    fi; \
+    apt-get install -y --no-install-recommends bash bubblewrap ca-certificates curl git gh nodejs npm openssh-client python3 \
     && npm install -g @openai/codex@${CODEX_NPM_VERSION} \
     && git --version && gh --version && node --version && npm --version && codex --version \
     && rm -rf /var/lib/apt/lists/*
