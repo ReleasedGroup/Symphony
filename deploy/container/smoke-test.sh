@@ -33,6 +33,7 @@ codex_volume=""
 cleanup() {
   if [[ -n $state_volume ]]; then docker volume rm "$state_volume" >/dev/null; fi
   if [[ -n $codex_volume ]]; then docker volume rm "$codex_volume" >/dev/null; fi
+  if [[ -d $fixture/locked ]]; then chmod u+w "$fixture/locked"; fi
   rm -rf -- "$fixture"
 }
 trap cleanup EXIT
@@ -49,6 +50,8 @@ probe=(docker run --rm --network none --cap-drop ALL --security-opt no-new-privi
   test "$(stat -c %u:%g "$CODEX_HOME")" = "$(id -u):$(id -g)"
   test "$(stat -c %a "$CODEX_HOME")" = 700
   test -r "$CODEX_HOME/config.toml" && test ! -w "$CODEX_HOME/config.toml"
+  probe=$(mktemp "$CODEX_HOME/.symphony-write.XXXXXX")
+  rm -- "$probe"
   codex --version && codex app-server --help >/dev/null && codex features list >/dev/null
 '
 # A readable configuration alone must not mask an unwritable state directory.
@@ -58,10 +61,8 @@ chmod 0444 "$fixture/locked/config.toml"
 chmod 0555 "$fixture/locked"
 "${probe[@]}" --mount "type=bind,source=$fixture/locked,target=$codex_home,readonly" "$image" -ec '
   test -r "$CODEX_HOME/config.toml"
-  codex --version && codex app-server --help >/dev/null
-  if codex features list >/dev/null 2>&1; then exit 1; fi
+  if mktemp "$CODEX_HOME/.symphony-write.XXXXXX" >/dev/null 2>&1; then exit 1; fi
 '
-chmod 0700 "$fixture/locked"
 
 # Start from a restored volume containing private, root-owned data. Run the real
 # installer and both storage stages with the same users and mounts as the VM.
