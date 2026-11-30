@@ -100,6 +100,11 @@ async def verify(base):
 
         # A fresh mobile page reads the persisted pause and exposes the same controls.
         await page.set_viewport_size({"width": 320, "height": 780})
+        drawer = page.get_by_role("button", name="Log drawer", exact=True)
+        await drawer.click()
+        await expect(resume).to_be_enabled()
+        assert await page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+        await drawer.click()
         await page.goto(base + "/#logs")
         await page.reload()
         await expect(resume).to_be_enabled()

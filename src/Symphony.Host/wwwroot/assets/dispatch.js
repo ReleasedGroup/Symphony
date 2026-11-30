@@ -17,7 +17,7 @@ function statusMessage() {
   if (!status) return "Checking dispatch status…";
   if (status.paused) {
     const active = status.activeRuns;
-    if (active > 0) return `Dispatch paused. ${number(active)} active ${active === 1 ? "run can" : "runs can"} finish. New work will wait.`;
+    if (active > 0) return `Dispatch paused. ${number(active)} active ${active === 1 ? "run" : "runs"} will continue. New work will wait.`;
     return "Dispatch paused. New issues and retries will wait until you resume.";
   }
   return status.dispatchDeniedReason ? "Dispatch is waiting for a current managed lease." : "Dispatch is enabled.";

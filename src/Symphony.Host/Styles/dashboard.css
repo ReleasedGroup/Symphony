@@ -290,9 +290,9 @@ dialog input { margin-top: 4px; }
   .page-heading { align-items: start; }.page-heading p { font-size: 12px; }
   #page-actions { gap: 7px; }.button { min-height: 38px; }
   .breadcrumbs .slash,.breadcrumbs > :last-child { display: none; }
-  .topbar-actions { gap: 6px; }.button.drawer-toggle { padding: 5px 7px; }
-  .dispatch-controls .button { min-width: 38px; min-height: 38px; padding: 0; }
-  .dispatch-controls .button span { display: none; }
+  .topbar-actions { gap: 6px; }
+  .dispatch-controls .button, .button.drawer-toggle { min-width: 38px; min-height: 38px; padding: 0; }
+  .dispatch-controls .button span, .drawer-toggle span { display: none; }
   .log-status { gap: 7px; padding-inline: 10px; }.drawer-head { padding-inline: 10px; }
   .metrics { grid-template-columns: 1fr 1fr; gap: 8px; margin-bottom: 11px; }
   .metric small { font-size: 11px; }.overview-grid,.issue-grid { grid-template-columns: minmax(0,1fr); }
