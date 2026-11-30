@@ -432,6 +432,9 @@ def github_context(action, number, config, token, page=1, check_args=None):
         result["progressUnavailable"] = True
     if (result.get("progress") or {}).get("checksState") in {"FAILURE", "ERROR"}:
         result["checkLogs"] = {"tool": "github_check_logs", "number": number, "headSha": result["headSha"]}
+        if result.get("baseSha"):
+            result["source"] = {"tool": "github_pr_source", "number": number, "headSha": result["headSha"],
+                                "baseSha": result["baseSha"]}
         try:
             head = result["headSha"]
             document = graphql(CHECK_DIAGNOSTICS, {"owner": config["githubOwner"], "repo": config["githubRepo"], "head": head})
@@ -523,9 +526,15 @@ def main():
         creds = Path(os.environ["CREDENTIALS_DIRECTORY"])
         if action == "read_web" and set(args) == {"url"} and isinstance(args["url"], str):
             result = read_web(args["url"], set(json.loads((creds / "catalog").read_text())["webHosts"]))
-        elif action == "github_merge_conflicts" and {"number", "headSha", "baseSha"} <= set(args) <= {"number", "headSha", "baseSha", "path", "side"}:
+        elif action in {"github_merge_conflicts", "github_pr_source"}:
+            allowed = {"number", "headSha", "baseSha", "path", "side"}
+            if action == "github_pr_source":
+                allowed.add("offset")
+            if not isinstance(args, dict) or not {"number", "headSha", "baseSha"} <= set(args) <= allowed:
+                raise ValueError("Supply the current PR number, head and base revisions.")
             token = (creds / "github").read_text().strip()
-            result = git_reconciliation.preview(GitHub(token), token, json.loads((creds / "config").read_text()), request["workspace"], args)
+            result = git_reconciliation.preview(GitHub(token), token, json.loads((creds / "config").read_text()),
+                                                request["workspace"], args, source=action == "github_pr_source")
         elif (action == "github_base_branch" and not args or
               action in {"github_issue", "github_pull_request"} and {"number"} <= set(args) <= {"number", "page"} or
               action == "github_check_logs" and {"number", "headSha"} <= set(args) <= {"number", "headSha", "runId", "jobId", "page", "offset"}):

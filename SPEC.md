@@ -1009,6 +1009,8 @@ The Marketplace image includes the full .NET 10 SDK. For a .NET build or test, t
 
 Restore and execution share a 15-minute deadline. A restore error ends the check and is returned with its diagnostics. While the installed Codex reports a .NET check in flight, stall reconciliation allows it to run up to that deadline. Turn timeout, cancellation and dispatch authority continue to apply.
 
+For a failed check on an assigned PR, Codex can read the configured repository's current base and published PR head at their observed Git SHAs. The repository context service lists changed paths, browses directories and reads individual files independently of merge conflicts. It verifies the repository, issue branch and both remote refs. A moved ref requires a fresh read. Hosted checks verify the repaired PR revision.
+
 ## 10. Agent Runner Protocol (Coding Agent Integration)
 
 This section defines the language-neutral contract for integrating a coding agent app-server.

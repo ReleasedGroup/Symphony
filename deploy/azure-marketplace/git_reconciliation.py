@@ -141,6 +141,59 @@ class MergePlan:
                         pass
         return {**summary, "file": file}
 
+    def source(self, args):
+        """Read actual Git objects at the two fetched revisions without checking them out over local work."""
+        path, side, offset = args.get("path"), args.get("side", "base"), args.get("offset", 0)
+        if side not in ("head", "base") or type(offset) is not int or offset < 0:
+            raise ValueError("Choose the base or head and a non-negative page offset.")
+        result = {"headSha": self.head, "baseSha": self.base}
+        if path is None:
+            if "side" in args:
+                raise ValueError("Supply a path to select its base or head version.")
+            paths = self.git("diff", "--name-only", "--no-renames", "--no-ext-diff", "--no-textconv",
+                             "-z", self.base, self.head, "--").stdout.split(b"\0")[:-1]
+            return {**result, "changedPaths": [p.decode("utf-8", errors="backslashreplace") for p in paths[offset:offset + 50]],
+                    "nextOffset": offset + 50 if len(paths) > offset + 50 else None}
+
+        if (not isinstance(path, str) or not 0 < len(path) <= 1024 or "\\" in path or
+                any(ord(ch) < 32 or ord(ch) == 127 for ch in path) or
+                path != "." and any(part.casefold() in ("", ".", "..", ".git") for part in path.split("/"))):
+            raise ValueError("Choose a repository-relative path or . for the root directory.")
+        commit = self.base if side == "base" else self.head
+        result.update(path=path, side=side, commit=commit)
+        tree = commit
+        if path != ".":
+            row = self.git("ls-tree", "-z", commit, "--", ":(literal)" + path).stdout
+            if not row:
+                return {**result, "exists": False}
+            mode, kind, oid = row.split(b"\t", 1)[0].decode("ascii").split()
+            result.update(exists=True, mode=mode, oid=oid)
+            if kind != "tree":
+                if offset:
+                    raise ValueError("The offset selects a directory or changed-path page.")
+                if mode not in REGULAR:
+                    return {**result, "kind": "symlink" if mode == "120000" else "submodule"}
+                size = int(self.git("cat-file", "-s", oid).stdout)
+                result.update(kind="file", bytes=size)
+                if size > TEXT_LIMIT:
+                    return {**result, "tooLarge": True}
+                contents = self.git("cat-file", "blob", oid).stdout
+                try:
+                    if b"\0" not in contents:
+                        return {**result, "text": contents.decode("utf-8")}
+                except UnicodeDecodeError:
+                    pass
+                return {**result, "base64": base64.b64encode(contents).decode("ascii")}
+            tree = oid
+        rows = self.git("ls-tree", "-z", tree).stdout.split(b"\0")[:-1]
+        entries = []
+        for row in rows[offset:offset + 50]:
+            metadata, name = row.split(b"\t", 1)
+            mode, kind, oid = metadata.decode("ascii").split()
+            entries.append({"name": name.decode("utf-8", errors="backslashreplace"), "type": kind, "mode": mode, "oid": oid})
+        return {**result, "exists": True, "kind": "directory", "entries": entries,
+                "nextOffset": offset + 50 if len(rows) > offset + 50 else None}
+
     def resolve(self, resolutions, number, base_name, created):
         validate_resolutions(resolutions)
         if self.unsupported:
@@ -187,7 +240,7 @@ class MergePlan:
 
 
 @contextmanager
-def open_plan(repository, branch, base_name, head, base, token, timeout=110):
+def open_plan(repository, branch, base_name, head, base, token, timeout=110, *, inspect_merge=True):
     if (not re.fullmatch(r"[A-Za-z0-9-]+/[A-Za-z0-9_.-]+", repository) or repository.split("/")[1] in (".", "..")
             or not re.fullmatch(r"symphony/issue-[1-9][0-9]*-[0-9a-f]{32}", branch) or branch == base_name
             or not SHA.fullmatch(head) or not SHA.fullmatch(base)):
@@ -212,11 +265,12 @@ def open_plan(repository, branch, base_name, head, base, token, timeout=110):
                  f"refs/heads/{branch}:refs/symphony/head", f"refs/heads/{base_name}:refs/symphony/base")
         if plan.oid("rev-parse", "refs/symphony/head") != head or plan.oid("rev-parse", "refs/symphony/base") != base:
             raise ValueError("The PR head or base moved. Read both revisions and prepare a new resolution.")
-        plan.inspect()
+        if inspect_merge:
+            plan.inspect()
         yield plan
 
 
-def preview(api, token, config, workspace, args):
+def preview(api, token, config, workspace, args, *, source=False):
     if (not isinstance(workspace, str) or not re.fullmatch(r"[1-9][0-9]{0,9}", workspace)
             or type(args.get("number")) is not int or not 1 <= args["number"] <= 2_147_483_647
             or not all(isinstance(args.get(key), str) and SHA.fullmatch(args[key]) for key in ("headSha", "baseSha"))
@@ -231,5 +285,5 @@ def preview(api, token, config, workspace, args):
     branch = owned_branch(pr, identity["node_id"], base_name, workspace, args["headSha"])
     if api("GET", root + "/git/ref/heads/" + quote(base_name, safe="/"))["object"]["sha"] != args["baseSha"]:
         raise ValueError("The configured base moved. Read github_base_branch again.")
-    with open_plan(repo, branch, base_name, args["headSha"], args["baseSha"], token, timeout=45) as plan:
-        return plan.preview(args.get("path"), args.get("side", "merged"))
+    with open_plan(repo, branch, base_name, args["headSha"], args["baseSha"], token, timeout=45, inspect_merge=not source) as plan:
+        return plan.source(args) if source else plan.preview(args.get("path"), args.get("side", "merged"))

@@ -72,7 +72,7 @@ class MergeBlocked(ValueError):
             "conflicts": "Resolve the conflicting files on this PR branch before merging.",
             "behind": "Bring the current base into this PR branch before merging.",
             "draft": "This PR is a draft. Wait for it to be marked ready for review.",
-            "checks_failed": "GitHub reports failed checks on this PR head. Read github_check_logs for the failing GitHub Actions job, step and runner output. Other check providers supply links and annotations through github_pull_request.",
+            "checks_failed": "Read github_check_logs for the failing job, step and output. Compare affected files on the current base and published head with github_pr_source, including paths with no merge conflict. Repair this PR and verify its new head with GitHub checks. Other providers supply links and annotations through github_pull_request.",
         }[state])
 
 
