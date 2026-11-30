@@ -100,7 +100,9 @@ When `--port` or `server.port` is used, Symphony binds loopback on `127.0.0.1`.
 
 ## Control Room
 
-![The Symphony overview with two running agents and one scheduled retry in a sample repository](docs/images/control-room.png)
+The small label beneath the Symphony wordmark shows the running host’s release tag or build version.
+
+![Symphony overview showing the host version beneath the wordmark, two running agents and one scheduled retry](docs/images/control-room.png)
 
 **Overview** shows agent capacity, the work queue and recent activity. **Issues** opens the tracker record, worktree, retries and session history. **Instance** shows coordination leases and storage. Open **Instance → Rates & limits** for recent input and output tokens per minute, lifetime throughput per agent minute and the latest provider quotas. Each reported quota window shows its utilization and reset time when available.
 

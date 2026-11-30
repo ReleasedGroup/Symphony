@@ -511,6 +511,8 @@ public sealed class ApiSmokeTests
             Assert.Contains("Symphony Control Room", htmlContent, StringComparison.OrdinalIgnoreCase);
             Assert.Contains("dashboard-shell", htmlContent, StringComparison.OrdinalIgnoreCase);
             Assert.Contains("dashboard-rail", htmlContent, StringComparison.OrdinalIgnoreCase);
+            Assert.Contains("aria-describedby=\"brand-version\"", htmlContent);
+            Assert.Contains("id=\"brand-version\"", htmlContent);
             foreach (var view in new[] { "overview", "issues", "logs", "config", "instance" })
             {
                 Assert.Contains($"data-nav=\"{view}\"", htmlContent);

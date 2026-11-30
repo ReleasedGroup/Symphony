@@ -93,8 +93,8 @@ async function load(refresh = false) {
     const [r, s, h] = await Promise.allSettled(["runtime", "state", "health"].map(name => request("/api/v1/" + name)));
     health = h.status === "fulfilled" && h.value.data === "Healthy";
     if (r.status === "rejected") throw r.reason;
-    if (s.status === "rejected") throw s.reason;
     runtime = r.value.data;
+    if (s.status === "rejected") throw s.reason;
     recentRates = intervalRates(snapshot, s.value.data);
     snapshot = s.value.data;
     const knownIssues = new Map([...snapshot.tracked.recently_updated, ...snapshot.running, ...snapshot.retrying]
@@ -112,6 +112,11 @@ async function load(refresh = false) {
 
 function paint() {
   const tracker = runtime?.workflow?.tracker;
+  const version = runtime?.application?.releaseTag || runtime?.application?.version;
+  const versionBlock = el("brand-version");
+  el("brand-version-value").textContent = version || "";
+  versionBlock.title = version || "";
+  versionBlock.hidden = !version;
   el("repository").textContent = tracker ? tracker.owner + " / " + tracker.repo : "Repository";
   el("rail-instance").textContent = runtime?.orchestration?.instanceId || runtime?.application?.name || "Connecting…";
   const status = el("health");
@@ -120,7 +125,7 @@ function paint() {
   if (!snapshot || !runtime) return;
   if (view === "overview") overview();
   if (view === "issues") issues();
-  if (view === "instance") instance();
+  if (view === "instance") instance(version);
   if (view === "rates") renderRates(snapshot, recentRates, renderPanel, runtime.application.azureMarketplace);
 }
 
@@ -205,10 +210,10 @@ function issues() {
   renderPanel("issue-detail", detailHtml);
 }
 
-function instance() {
+function instance(version) {
   const leases = snapshot.coordination.leases;
   renderPanel("instance-status", head("Host and coordination", link("View logs", "logs")) + facts([
-    ["Instance ID", runtime.orchestration.instanceId || "Automatic"], ["Version", runtime.application.releaseTag || runtime.application.version],
+    ["Instance ID", runtime.orchestration.instanceId || "Automatic"], ["Version", version],
     ["Issue dispatch", { standalone: "Standalone", managed: "Managed by a signing controller" }[runtime.orchestration.dispatchMode] ?? "Unknown"],
     ["Storage", runtime.persistence.isConfigured ? "SQLite" : "Unconfigured"], ["Coordination lease", runtime.orchestration.leaseName],
     ["Lease TTL", duration(runtime.orchestration.leaseTtlSeconds)], ["HTTP port", runtime.workflow?.server.port ?? "Deployment default"],

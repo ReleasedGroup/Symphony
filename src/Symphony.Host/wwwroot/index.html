@@ -12,7 +12,10 @@
   <a class="skip" href="#main">Skip to content</a>
   <div class="dashboard-shell">
     <aside class="dashboard-rail">
-      <a class="brand" href="#overview"><img src="/assets/symphony.png" width="36" height="36" alt=""><span>Symphony</span></a>
+      <div class="brand-block">
+        <a class="brand" href="#overview" aria-describedby="brand-version"><img src="/assets/symphony.png" width="36" height="36" alt=""><span>Symphony</span></a>
+        <small id="brand-version" hidden><span class="sr-only">Version </span><span id="brand-version-value"></span></small>
+      </div>
       <nav aria-label="Main navigation">
         <a href="#overview" data-nav="overview"><i class="icon i-layout-dashboard" aria-hidden="true"></i>Overview</a>
         <a href="#issues" data-nav="issues"><i class="icon i-list-details" aria-hidden="true"></i>Issues</a>

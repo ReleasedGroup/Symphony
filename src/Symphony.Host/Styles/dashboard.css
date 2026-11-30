@@ -26,8 +26,10 @@ button, a, input, select, textarea { -webkit-tap-highlight-color: transparent; }
 .icon { display: inline-block; font: normal 20px/1 "Control icons"; flex: 0 0 auto; speak: never; }
 .dashboard-shell { display: grid; grid-template-columns: 205px minmax(0,1fr); min-height: 100vh; width: 100%; }
 .dashboard-rail { position: sticky; top: 0; height: 100vh; height: 100dvh; background: linear-gradient(165deg,#163e32,#0d3029 68%); color: #edf8ee; padding: 28px 14px 18px; display: flex; flex-direction: column; gap: 38px; overflow-y: auto; }
-.brand { display: flex; align-items: center; gap: 10px; padding-left: 10px; font-weight: 650; letter-spacing: -.065em; font-size: 26px; }
-.brand img { width: 37px; height: 37px; border-radius: 8px; }
+.brand-block { --brand-icon-size: 37px; display: grid; grid-template-columns: var(--brand-icon-size) minmax(0,1fr); gap: 1px 10px; padding-left: 10px; }
+.brand { grid-column: 1 / -1; display: flex; align-items: center; column-gap: inherit; font-weight: 650; letter-spacing: -.065em; font-size: 26px; }
+.brand img { width: var(--brand-icon-size); height: var(--brand-icon-size); border-radius: 8px; flex-shrink: 0; }
+#brand-version { grid-column: 2; justify-self: start; max-width: min(100%,22ch); padding: 1px 6px; border: 1px solid #416957; border-radius: 5px; background: #204837; color: #cbe8d7; font: 500 11px/1.4 var(--mono); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .dashboard-rail nav { display: grid; gap: 5px; }
 .dashboard-rail nav a { display: flex; align-items: center; gap: 12px; color: #b8d2c5; padding: 12px 13px; border-radius: 8px; font-weight: 540; }
 .dashboard-rail nav a:hover { color: white; background: #20483b; }
@@ -252,13 +254,13 @@ dialog input { margin-top: 4px; }
 @media (min-width: 1600px) { .dashboard-shell { grid-template-columns: 225px minmax(0,1fr); } }
 @media (max-width: 1080px) {
   .dashboard-shell { grid-template-columns: 170px minmax(0,1fr); }
-  .dashboard-rail { padding-inline: 10px; }.brand { padding-left: 4px; font-size: 23px; gap: 6px; }
+  .dashboard-rail { padding-inline: 10px; }.brand-block { padding-left: 4px; column-gap: 6px; }.brand { font-size: 23px; }
   main { padding-inline: 19px; }.metrics { gap: 9px; }.metric { padding: 13px 12px; }.metric-label { gap: 5px; }
   .config-grid { grid-template-columns: 176px minmax(0,1fr); }
 }
 @media (max-width: 780px) {
   .dashboard-shell { display: block; }.dashboard-rail { position: static; height: auto; padding: 9px 13px; gap: 8px; overflow: visible; }
-  .brand { font-size: 21px; gap: 6px; }.brand img { width: 27px; height: 27px; }
+  .brand-block { --brand-icon-size: 27px; }.brand { font-size: 21px; }
   .dashboard-rail nav { display: flex; flex-wrap: wrap; gap: 3px; }.dashboard-rail nav a { padding: 7px 8px; gap: 5px; font-size: 12px; }
   .dashboard-rail .icon { font-size: 16px; }.rail-foot { display: none; }
   .topbar { height: 45px; padding: 0 16px; }.breadcrumbs { font-size: 12px; gap: 6px; }
