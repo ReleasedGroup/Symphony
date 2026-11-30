@@ -1,5 +1,5 @@
 using Symphony.Infrastructure.Agent.Codex;
-using Tomlyn;
+using Tomlyn.Model;
 using Tomlyn.Syntax;
 
 namespace Symphony.Host.Services;
@@ -18,12 +18,11 @@ internal sealed class CodexModelDraft(string text)
         }
     }
 
-    private readonly DocumentSyntax syntax = ConfigText.ParseToml(text);
+    private readonly (DocumentSyntax Syntax, TomlTable Table) document = ConfigText.ParseToml(text);
 
     internal Selection Read()
     {
-        var root = syntax.ToModel();
-        string? Setting(string key) => !root.TryGetValue(key, out var value) ? null : value as string
+        string? Setting(string key) => !document.Table.TryGetValue(key, out var value) ? null : value as string
             ?? throw new InvalidDataException($"Set {key} to a string in the TOML source.");
         return new(Setting("model"), Setting("model_reasoning_effort"));
     }
@@ -38,7 +37,7 @@ internal sealed class CodexModelDraft(string text)
         if (additions.Count > 0)
         {
             // Insert before the first TOML declaration, after any introductory comments.
-            var first = syntax.KeyValues.FirstOrDefault()?.Span.Offset ?? syntax.Tables.FirstOrDefault()?.Span.Offset;
+            var first = document.Syntax.KeyValues.FirstOrDefault()?.Span.Offset ?? document.Syntax.Tables.FirstOrDefault()?.Span.Offset;
             int start = first is int offset ? LineStart(offset) : text.Length;
             string gap = start > 0 && text[start - 1] != '\n' ? newline : "";
             edits.Add((start, start, gap + string.Join(newline, additions) + newline));
@@ -52,7 +51,7 @@ internal sealed class CodexModelDraft(string text)
         void Change(string key, string? original, string? value)
         {
             if (value == original) return;
-            var field = syntax.KeyValues.FirstOrDefault(item => item.Key is { } name && !name.DotKeys.Any() &&
+            var field = document.Syntax.KeyValues.FirstOrDefault(item => item.Key is { } name && !name.DotKeys.Any() &&
                 (name.Key switch { BareKeySyntax bare => bare.Key?.Text, StringValueSyntax quoted => quoted.Value, _ => null }) == key);
             string literal = value is null ? "" : new StringValueSyntax(value).Token!.Text!;
             if (field?.Value is null)

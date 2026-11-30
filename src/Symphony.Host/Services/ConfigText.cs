@@ -2,6 +2,8 @@ using System.Text.Json;
 using System.Text.Json.Nodes;
 using Tomlyn;
 using Tomlyn.Model;
+using Tomlyn.Parsing;
+using Tomlyn.Serialization;
 using Tomlyn.Syntax;
 
 namespace Symphony.Host.Services;
@@ -22,9 +24,10 @@ internal sealed class ConfigText
         this.source = source;
         if (toml)
         {
-            var table = ParseToml(source).ToModel();
+            var options = new TomlSerializerOptions { MetadataStore = new TomlMetadataStore() };
+            var table = ParseToml(source, options).Table;
             WalkToml(table, "", false);
-            serialize = () => Toml.FromModel(table);
+            serialize = () => TomlSerializer.Serialize(table, options);
         }
         else
         {
@@ -40,11 +43,19 @@ internal sealed class ConfigText
         }
     }
 
-    internal static DocumentSyntax ParseToml(string text)
+    internal static (DocumentSyntax Syntax, TomlTable Table) ParseToml(string text, TomlSerializerOptions? options = null)
     {
-        var syntax = Toml.Parse(text);
+        // DOM deserialization alone can accept duplicate keys. Validate the full TOML document first.
+        var syntax = SyntaxParser.Parse(text);
         if (syntax.HasErrors) throw new InvalidDataException($"Invalid TOML on line {syntax.Diagnostics[0].Span.Start.Line + 1}.");
-        return syntax;
+        try
+        {
+            return (syntax, TomlSerializer.Deserialize<TomlTable>(text, options)!);
+        }
+        catch (TomlException ex)
+        {
+            throw new InvalidDataException(ex.Span is { } span ? $"Invalid TOML on line {span.Start.Line + 1}." : "Invalid TOML.");
+        }
     }
 
     private static bool SecretField(string name, string value)
