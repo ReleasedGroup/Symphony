@@ -280,10 +280,15 @@ class GithubPublicationTests(unittest.TestCase):
         request["details"]["headSha"] = pr["head"]["sha"]
         publication.submit(self.db, "11", request, config, "generation-one", "writer", lambda _: api)
         pr["mergeable_state"] = "clean"
+        pr["mergeable"] = None
         check_state = "FAILURE"
-        self.assertEqual(resume()["merge"]["state"], "checks_failed")
+        blocker = resume()["merge"]
+        self.assertEqual((blocker["state"], blocker["nextTool"]), ("checks_failed", "github_check_logs"))
         self.assertEqual(writes, [])
         check_state = "SUCCESS"
+        self.assertEqual(resume()["merge"]["state"], "waiting_for_checks")
+        self.assertEqual(writes, [])
+        pr["mergeable"] = True
         self.assertEqual(resume()["merge"]["receipt"]["mergeSha"], MERGE)
         self.assertNotIn("merge", resume())
         self.assertEqual(writes, [(root + "/pulls/9/merge", {"sha": "d" * 40, "merge_method": "squash"})])
@@ -300,6 +305,10 @@ class GithubPublicationTests(unittest.TestCase):
             if method == "POST" and path == root + "/issues/9/comments":
                 comments.append(body)
                 return {"html_url": "https://example.test/9#comment"}
+            if method == "POST" and path == "/graphql":
+                return {"data": {"node": {"pullRequest": {"headRefOid": HEAD, "baseRef": {"target": {"oid": base}},
+                        "mergeStateStatus": "UNKNOWN", "commits": {"nodes": [{"commit": {"oid": HEAD,
+                        "statusCheckRollup": {"state": "PENDING"}}}]}}}}}
             self.assertEqual(method, "GET")
             return {root: meta, root + "/issues/11": {"number": 11, "state": "open"},
                     root + "/pulls/9": pr, root + "/git/ref/heads/main": {"object": {"sha": base}}}[path]

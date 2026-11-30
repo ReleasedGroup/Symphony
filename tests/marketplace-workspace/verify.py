@@ -151,9 +151,27 @@ public class RestoredPackageTest {
     print("Worktree edits, metadata and sibling denial, offline check isolation and config.toml persistence passed.")
 
 
+def verify_failed_job(number, job_id, diagnostic):
+    """Read-only integration profile for a retained Actions log in the configured repository."""
+    with session() as tool:
+        pr = tool("github_pull_request", {"number": number})
+        revision = {"number": number, "headSha": pr["headSha"]}
+        report = tool("github_check_logs", {**revision, "jobId": job_id})
+        assert report["headSha"] == pr["headSha"] and report["jobId"] == job_id
+        assert report["failedSteps"] and diagnostic in report["log"], "Expected diagnostic missing from failed step"
+        page = tool("github_check_logs", {**revision, "jobId": job_id, "offset": 0})
+        assert page["view"] == "page" and page["offset"] == 0 and page["log"]
+        print(f"Codex read {report['workflow']} / {report['name']} on PR #{number} at {pr['headSha']}.")
+        print("Failed steps:", ", ".join(step["name"] for step in report["failedSteps"]))
+
+
 if __name__ == "__main__":
     def timed_out(_signal, _frame):
         raise TimeoutError("Workspace integration timed out.")
     signal.signal(signal.SIGALRM, timed_out)
     signal.alarm(1100)
-    verify(sys.argv[1:] == ["--live-context"])
+    if sys.argv[1:2] == ["--check-github-job"]:
+        _, _, number, job_id, diagnostic = sys.argv
+        verify_failed_job(int(number), int(job_id), diagnostic)
+    else:
+        verify(sys.argv[1:] == ["--live-context"])

@@ -129,6 +129,8 @@ With **From this VM**, Codex submits the exact action through `github_propose` w
 
 At the start of each issue attempt, `github_resume_work` returns the PR numbers published by earlier attempts. A second publication for the same issue is blocked while its PR is open or its first publication is in progress. `github_issue` also lists PRs linked through GitHub closing references. `github_pull_request` reports the observed head, aggregate CI result, merge state, review decision and unresolved thread counts. A missing check result means verification is unavailable.
 
+For GitHub Actions failures, `github_check_logs` reads the workflow run, job, failed steps and runner output using the setup token. Give the token **Actions: Read** on the configured repository. Pass the PR number and published `headSha` to list runs. Add `runId` to list jobs or use a `jobId` from the PR check to read its failure excerpt directly. For more output, start at byte `offset: 0` and follow `nextOffset`. Lists use `page` and `nextPage`. The worker validates the PR revision and workflow attempt and reports access or retention errors from GitHub.
+
 When the worker requests a merge, the publisher verifies the assigned issue, repository, reviewed head, live base branch, head checks, review decision and GitHub merge state. Each blocker has a next step.
 
 | GitHub condition | Worker behavior |
@@ -136,7 +138,7 @@ When the worker requests a merge, the publisher verifies the assigned issue, rep
 | Conflicting or behind the base | Continue on the existing PR. Read `github_merge_conflicts` with the PR number and both current SHAs. Inspect the merged text, common ancestor, PR head or base for each reported path. |
 | Unsupported conflict | Report the affected paths and reason. Release the worker slot at the end of the turn and revisit the PR on the polling interval. |
 | Draft | Wait for the PR to become ready for review. |
-| Failed checks | Read `github_pull_request` for the failed checks, links and available annotations at that head. Address the failure on the same PR. |
+| Failed checks | Read the failed job and step with `github_check_logs`. Use the runner's diagnostic to repair the same PR and verify the new head. Other providers supply check links and annotations through `github_pull_request`. |
 | Pending checks, pending mergeability or required review | Finish the turn and recheck the submitted head and base on the configured polling interval. |
 
 To update a conflicting branch, the worker submits `reconcile_pull_request` with `number`, `headSha`, `baseSha` and `resolutions`. Each conflicting path takes complete UTF-8 `text` or a `take` value of `head` or `base`. Selecting a deleted side removes that file. An empty list brings in a base that merges cleanly. Git preserves the other files from both branches and publishes a two-parent commit to the reviewed PR branch. Protected paths, structural conflicts and non-regular files are reported for separate resolution. Publication accepts up to 32 resolved paths and up to 256 KiB per edited file within the existing proposal size limit.

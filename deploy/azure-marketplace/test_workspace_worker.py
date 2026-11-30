@@ -28,6 +28,26 @@ mcp = load("worker_mcp", "workspace-mcp.py")
 
 
 class WorkspaceWorkerTests(unittest.TestCase):
+    def test_codex_discovers_check_logs_and_reads_them_through_the_context_socket(self):
+        arguments = {"number": 17, "headSha": "a" * 40, "jobId": 141814949812}
+        frames = [{"jsonrpc": "2.0", "id": 1, "method": "tools/list"},
+                  {"jsonrpc": "2.0", "id": 2, "method": "tools/call",
+                   "params": {"name": "github_check_logs", "arguments": arguments}}]
+        stdin = io.TextIOWrapper(io.BytesIO("".join(json.dumps(f) + "\n" for f in frames).encode()))
+        stdout = io.StringIO()
+        with patch.object(mcp.sys, "stdin", stdin), patch.object(mcp.sys, "stdout", stdout), patch.object(mcp.socket, "socket") as sock:
+            connection = sock.return_value.__enter__.return_value
+            connection.makefile.return_value.__enter__.return_value.readline.return_value = b'{"result":{"log":"error NU1605"}}\n'
+            mcp.serve("17")
+        listed, called = [json.loads(line)["result"] for line in stdout.getvalue().splitlines()]
+        schema = next(t["inputSchema"] for t in listed["tools"] if t["name"] == "github_check_logs")
+        self.assertEqual(schema["required"], ["number", "headSha"])
+        connection.connect.assert_called_once_with("/run/symphony-workspace/context.sock")
+        self.assertEqual(json.loads(connection.sendall.call_args.args[0]),
+                         {"workspace": "17", "action": "github_check_logs", "arguments": arguments})
+        self.assertFalse(called["isError"])
+        self.assertEqual(json.loads(called["content"][0]["text"]), {"log": "error NU1605"})
+
     def test_conflict_preview_only_defers_the_worker_for_unsupported_resolutions(self):
         frame = {"jsonrpc": "2.0", "id": 1, "method": "tools/call",
                  "params": {"name": "github_merge_conflicts", "arguments": {"number": 3, "headSha": "a"*40, "baseSha": "b"*40}}}
@@ -259,7 +279,7 @@ class WorkspaceWorkerTests(unittest.TestCase):
                 request = json.loads(payload)
                 if request['query'] == context.CHECK_DIAGNOSTICS:
                     self.assertEqual(request['variables'], {'owner': 'example', 'repo': 'repo', 'head': head})
-                    run = {'name': 'build', 'conclusion': 'FAILURE', 'detailsUrl': 'https://example.test/ci',
+                    run = {'name': 'build', 'conclusion': 'FAILURE', 'detailsUrl': 'https://github.com/example/repo/actions/runs/46409083322/job/141814949812',
                            'annotations': {'nodes': [{'annotationLevel': 'FAILURE', 'path': 'src/app.cs', 'message': 'error CS0579'}],
                                            'pageInfo': {'hasNextPage': False}}}
                     contexts = {'nodes': [run, {'name': 'lint', 'conclusion': 'SUCCESS'}], 'pageInfo': {'hasNextPage': False}}
@@ -285,8 +305,11 @@ class WorkspaceWorkerTests(unittest.TestCase):
             self.assertEqual(current['reviewThreads']['unresolvedOnCurrentDiff'], 0)
             self.assertEqual(current['reviewThreads']['unresolved'], 1)
             pr['commits']['nodes'][0]['commit']['statusCheckRollup']['state'] = 'FAILURE'
-            failed = context.github_context('github_pull_request', 24, config, 'fixture')['failedChecks']
+            diagnostics = context.github_context('github_pull_request', 24, config, 'fixture')
+            self.assertEqual(diagnostics['checkLogs'], {'tool': 'github_check_logs', 'number': 24, 'headSha': head})
+            failed = diagnostics['failedChecks']
             self.assertEqual([item['name'] for item in failed], ['build'])
+            self.assertEqual((failed[0]['runId'], failed[0]['jobId']), (46409083322, 141814949812))
             self.assertEqual(failed[0]['annotations'][0]['message'], 'error CS0579')
             pr['commits']['nodes'][0]['commit']['oid'] = 'c'*40
             self.assertIsNone(context.github_context('github_pull_request', 24, config, 'fixture')['progress']['checksState'])
