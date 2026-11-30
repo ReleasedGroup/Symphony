@@ -188,6 +188,8 @@ internal static class SymphonyHostApplication
         services.AddSymphonyWorkspaceServices();
         services.AddSingleton<IIssueExecutionCoordinator, IssueExecutionCoordinator>();
         services.AddSingleton<RefreshSignalService>();
+        services.AddSingleton<WorkspaceCleanupWorker>();
+        services.AddHostedService(provider => provider.GetRequiredService<WorkspaceCleanupWorker>());
         services.AddSingleton<ManagedLeaseRuntime>();
         services.AddScoped<ManagedLeaseService>();
         services.AddScoped<OrchestrationTickService>();

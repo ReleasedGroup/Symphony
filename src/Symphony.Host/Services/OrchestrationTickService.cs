@@ -23,6 +23,7 @@ public sealed partial class OrchestrationTickService
     private readonly OrchestrationOptions orchestrationOptions;
     private readonly TimeProvider timeProvider;
     private readonly bool marketplace;
+    private readonly WorkspaceCleanupWorker? cleanupWorker;
     private readonly ILogger<OrchestrationTickService> logger;
 
     public OrchestrationTickService(
@@ -36,7 +37,8 @@ public sealed partial class OrchestrationTickService
         IOptions<OrchestrationOptions> orchestrationOptions,
         TimeProvider timeProvider,
         ILogger<OrchestrationTickService> logger,
-        IConfiguration? configuration = null)
+        IConfiguration? configuration = null,
+        WorkspaceCleanupWorker? cleanupWorker = null)
     {
         this.workflowDefinitionProvider = workflowDefinitionProvider;
         this.trackerClient = trackerClient;
@@ -48,6 +50,7 @@ public sealed partial class OrchestrationTickService
         this.orchestrationOptions = orchestrationOptions.Value;
         this.timeProvider = timeProvider;
         this.logger = logger;
+        this.cleanupWorker = cleanupWorker;
         marketplace = configuration?["MarketplaceReporting:InstalledCodexPath"] is not null;
     }
 

@@ -812,7 +812,7 @@ Part B: Tracker state refresh
 - For each running issue:
   - If tracker state is terminal: terminate worker and clean workspace.
   - If tracker state is still active and candidate label/milestone filters match: update the in-memory issue snapshot.
-  - If candidate label/milestone filters no longer match: terminate worker without retry; reconcile workspace cleanup after finalization and fresh eligibility verification. Preserve uncommitted work.
+  - If candidate label/milestone filters no longer match: terminate worker without retry; reconcile workspace cleanup after finalization and fresh eligibility verification. Send remaining issue changes through the cleanup review in §8.7.
   - If tracker state is neither active nor terminal: terminate worker and reconcile workspace cleanup after finalization.
 - If state refresh fails, keep workers running and try again on the next tick.
 
@@ -849,8 +849,16 @@ The cleanup/purge requirements below apply only when the policy permits removal.
 
 The same deferred cleanup lifecycle applies to retained issues that no longer match
 current active states, labels or milestone specifications. Recheck current eligibility
-before removal and preserve unknown or dirty workspaces, linked workspace roots and
-unverified links. On Unix, Git may remove a clean registered worktree containing
+before removal. A verified, registered issue branch with staged, unstaged, untracked
+or conflicted files, or commits outside its base, receives an unattended Codex cleanup
+review. Codex reconciles useful work through an issue pull request, including a
+follow-up after an earlier PR closed. It may mark obsolete, generated, or already
+integrated changes for discard with a reason. GitHub must confirm a reported merge
+into the configured base. Bind the decision to the reserved issue, repository, base
+and reviewed Git contents. Changed contents require a new review. Failed turns and
+pending checks are retried. Hold a per-issue lease while Codex is working and allow
+the poller to dispatch unrelated eligible issues. Pausing dispatch defers new Codex
+reviews. Preserve unknown workspaces, linked roots and unverified links. On Unix, Git may remove a clean registered worktree containing
 only unchanged, Git-tracked symbolic links when no removal hook is configured.
 Verify each link's literal text against its stage-zero Git blob. Use non-forced Git
 removal, keep the branch, and never traverse a link, hash a target or recursively
@@ -2181,6 +2189,7 @@ Unless otherwise noted, Sections 17.1 through 17.7 are `Core Conformance`. Bulle
 - Non-active state stops running agent and schedules safe workspace cleanup
 - Terminal state stops running agent and cleans workspace
 - Terminal cleanup prunes all issue-correlated operational state only after worker finalization and successful/absent workspace removal; unrelated open issues and live foreign owners are preserved
+- Unattended cleanup exercises a local conflict, unpublished commits, staged and untracked files, confirmed and unconfirmed merges, an obsolete-work decision, and edits made after review
 - Failed/incomplete cleanup and cancellation retain recovery records; failed/missing tracker refreshes do not prune
 - Startup and polling prune legacy history without cache rows; repeated cleanup/restarts preserve aggregate accounting exactly once
 - Worker leases survive poll-lease release, renew through finalization, prevent foreign takeover/cleanup even for retrying rows, observe remote stops, and permit recovery after expiry

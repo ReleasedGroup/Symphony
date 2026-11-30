@@ -216,6 +216,8 @@ public sealed partial class CodexAgentRunner(
         CancellationToken cancellationToken)
     {
         var startInfo = BuildProcessStartInfo(request.Command, request.WorkspacePath);
+        if (request.CleanupReview is not null && !request.AllowGitHubGraphQlTool && request.TrackerQuery is not null)
+            startInfo.Environment["SYMPHONY_CLEANUP_GRANT"] = CreateCleanupGrant(request, DateTimeOffset.UtcNow);
         using var process = new Process { StartInfo = startInfo };
         var stdoutBuffer = new BoundedOutputBuffer(MaxCapturedOutputChars, "stdout");
         var stderrBuffer = new BoundedOutputBuffer(MaxCapturedOutputChars, "stderr");
@@ -266,6 +268,8 @@ public sealed partial class CodexAgentRunner(
                 ["cwd"] = request.WorkspacePath,
                 ["tools"] = BuildAdvertisedTools(request)
             };
+            if (request.CleanupReview is not null)
+                threadStartParameters["dynamicTools"] = (object[])[..BuildAdvertisedTools(request), CleanupEvidenceTool];
             await SendRequestAsync(
                 process.StandardInput,
                 requestId: 2,
@@ -313,29 +317,22 @@ public sealed partial class CodexAgentRunner(
                     ? request.Prompt
                     : BuildContinuationPrompt(request, turnNumber);
 
+                var turnParameters = new Dictionary<string, object?>
+                {
+                    ["threadId"] = threadId,
+                    ["input"] = new[] { new { type = "text", text = turnPrompt } },
+                    ["cwd"] = request.WorkspacePath,
+                    ["title"] = $"{request.IssueIdentifier}: {request.IssueTitle}",
+                    ["approvalPolicy"] = request.ApprovalPolicy,
+                    ["sandboxPolicy"] = new { type = CodexProtocolValueNormalizer.GetTurnSandboxPolicyType(request.TurnSandboxPolicy) }
+                };
+                if (request.CleanupReview is not null)
+                    turnParameters["outputSchema"] = CleanupAnswerSchema;
                 await SendRequestAsync(
                     process.StandardInput,
                     requestId: 3,
                     method: "turn/start",
-                    @params: new
-                    {
-                        threadId,
-                        input = new[]
-                        {
-                            new
-                            {
-                                type = "text",
-                                text = turnPrompt
-                            }
-                        },
-                        cwd = request.WorkspacePath,
-                        title = $"{request.IssueIdentifier}: {request.IssueTitle}",
-                        approvalPolicy = request.ApprovalPolicy,
-                        sandboxPolicy = new
-                        {
-                            type = CodexProtocolValueNormalizer.GetTurnSandboxPolicyType(request.TurnSandboxPolicy)
-                        }
-                    },
+                    @params: turnParameters,
                     cancellationToken);
 
                 string? turnId;
@@ -758,6 +755,8 @@ public sealed partial class CodexAgentRunner(
         ToolCallRequest toolCall,
         CancellationToken cancellationToken)
     {
+        if (toolCall.Name == "workspace_cleanup_evidence" && request.CleanupReview is { } review)
+            return ReadCleanupEvidence(review, toolCall.InputJson);
         if (!request.AllowGitHubGraphQlTool || !toolCall.Name.Equals("github_graphql", StringComparison.OrdinalIgnoreCase))
         {
             return new { success = false, error = "unsupported_tool_call" };
@@ -781,6 +780,8 @@ public sealed partial class CodexAgentRunner(
             cancellationToken);
 
         var payload = TryParseJson(executionResult.PayloadJson);
+        if (request.CleanupReview is not null)
+            return new { success = executionResult.Success, contentItems = new[] { new { type = "inputText", text = executionResult.PayloadJson } } };
         return new
         {
             success = executionResult.Success,
@@ -930,6 +931,8 @@ public sealed partial class CodexAgentRunner(
 
     private static object BuildCapabilities(AgentRunRequest request)
     {
+        if (request.CleanupReview is not null)
+            return new { experimentalApi = true, tools = BuildAdvertisedTools(request) };
         return !request.AllowGitHubGraphQlTool || request.TrackerQuery is null
             ? new { }
             : new
@@ -949,6 +952,7 @@ public sealed partial class CodexAgentRunner(
         [
             new
             {
+                type = "function",
                 name = "github_graphql",
                 description = "Execute one GitHub GraphQL operation with the configured Symphony tracker credentials.",
                 inputSchema = new
@@ -1533,6 +1537,7 @@ public sealed partial class CodexAgentRunner(
 
         string? toolName = GetOptionalString(payload, "toolName")
                            ?? GetOptionalString(payload, "tool_name")
+                           ?? GetOptionalString(payload, "tool")
                            ?? GetOptionalString(payload, "name");
 
         if (string.IsNullOrWhiteSpace(toolName) &&

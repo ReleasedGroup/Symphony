@@ -91,8 +91,11 @@ retry bookkeeping or ordinary runtime events. Retained issues remain tracked.
 
 All real cleanup still requires no active worker/live foreign lease, a durable
 cleanup claim, fresh tracker eligibility, path containment, verified Git ownership,
-and clean tracked/non-ignored untracked files. Local branches and shared-clone
-objects remain, preserving unpublished branch commits. Detached HEAD worktrees
+and a clean checkout or a recorded Codex decision for the exact remaining work.
+Codex reconciles staged, unstaged, untracked and conflicted files and unpublished
+commits with the current base. It merges useful changes via an existing or follow-up
+PR, or records why obsolete changes may be discarded. Pending checks are retried.
+The branch stays in the shared clone. Detached HEAD worktrees
 are preserved because their commits might lack a surviving branch. Ignored build output is
 disposable. Unknown directories, linked workspace roots and unverified links are
 retained. On Unix, Git can remove unchanged repository symlinks from a clean

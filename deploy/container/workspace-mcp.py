@@ -39,7 +39,7 @@ TOOLS = [
     tool("github_merge_conflicts", "List conflicts between this issue's PR and the current base. Select one reported path to read the merged text or a Git side. Use reconcile_pull_request to publish the resolutions.",
          {"number": {"type": "integer", "minimum": 1}, "headSha": STRING, "baseSha": STRING, "path": STRING,
           "side": {"enum": ["merged", "ancestor", "head", "base"]}}, ["number", "headSha", "baseSha"]),
-    tool("github_publication_actions", "List supported GitHub actions and their required fields. File changes use path and complete UTF-8 text.", {}, []),
+    tool("github_publication_actions", "List GitHub actions and required fields. File changes use path with UTF-8 text or base64 bytes. Set text to null to delete an existing regular file at the reviewed revision.", {}, []),
     tool("github_resume_work", "Recover this issue's previously published PR numbers and retry its explicitly submitted merge at the same head and base. Use at the start of an attempt or when waiting for checks.", {}, []),
     tool("github_propose", "Execute a GitHub action on the configured VM and return its receipt. External publication returns a pending proposal. Reuse the requestKey on retry.",
          {"requestKey": STRING, "operation": STRING, "details": {"type": "object"}}, ["requestKey", "operation", "details"]),
@@ -73,7 +73,10 @@ def call(worktree, name, arguments):
         endpoint = "/run/symphony-workspace/context.sock"
     elif name in PUBLICATION_TOOLS:
         endpoint = "/run/symphony-workspace/publication.sock"
-    frame = json.dumps({"workspace": worktree, "action": name, "arguments": arguments}).encode() + b"\n"
+    request = {"workspace": worktree, "action": name, "arguments": arguments}
+    if name in PUBLICATION_TOOLS and os.environ.get("SYMPHONY_CLEANUP_GRANT"):
+        request["cleanupGrant"] = os.environ["SYMPHONY_CLEANUP_GRANT"]
+    frame = json.dumps(request).encode() + b"\n"
     if len(frame) > MAX_FRAME:
         raise ValueError("Workspace request too large.")
     with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as connection:

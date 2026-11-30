@@ -1,4 +1,6 @@
 import json
+import hmac
+import time
 import tempfile
 import unittest
 from contextlib import nullcontext
@@ -33,6 +35,85 @@ class GithubPublicationTests(unittest.TestCase):
         publication.transition(self.db, *record, "pending", "approved", repository_id=REPO_ID)
         publication.transition(self.db, *record, "approved", "requested", workspace="11")
         return publication.transition(self.db, *record, "requested", "applying")
+
+    def test_cleanup_grant_is_bound_to_the_issue_repository_base_key_and_expiry(self):
+        with patch.object(publication.time, "time", return_value=1830000000):
+            self.assertTrue(publication.verify_cleanup_grant(
+                "1830000060.af4a70200f781c0139b3ca0712313791785f907bd0570050682fbfe69705be8d", "11", CONFIG, "fixture-key"))
+        expiry = str(int(time.time()) + 180)
+        def sign(when):
+            payload = "\n".join(("symphony-cleanup-v1", REPO, "main", "11", when)).encode()
+            return when + "." + hmac.digest(b"fixture-key", payload, "sha256").hex()
+        grant = sign(expiry)
+        self.assertTrue(publication.verify_cleanup_grant(grant, "11", CONFIG, "fixture-key"))
+        for proof, issue, config, key in ((grant, "12", CONFIG, "fixture-key"),
+                (grant, "11", {**CONFIG, "baseBranch": "other"}, "fixture-key"),
+                (grant, "11", {**CONFIG, "githubRepo": "other"}, "fixture-key"),
+                (grant, "11", CONFIG, "wrong"), (sign("1"), "11", CONFIG, "fixture-key")):
+            with self.subTest(issue=issue, config=config), self.assertRaises(ValueError):
+                publication.verify_cleanup_grant(proof, issue, config, key)
+
+    def test_closed_issue_cleanup_publishes_and_merges_one_followup(self):
+        config = {**CONFIG, "githubPublicationMode": "vm"}
+        meta = {"node_id": REPO_ID, "full_name": REPO, "allow_squash_merge": True}
+        pr = {"number": 24, "state": "open", "draft": False, "mergeable": True, "mergeable_state": "clean",
+              "head": {"sha": HEAD, "repo": meta}, "base": {"ref": "main", "repo": meta}, "html_url": "fixture/24"}
+        writes = []
+        def api(method, path, body=None):
+            if path == "/repos/" + REPO:
+                return meta
+            if path.endswith("/issues/11"):
+                return {"number": 11, "state": "closed"}
+            if path.endswith("/git/ref/heads/main"):
+                return {"object": {"sha": BASE}}
+            if path.endswith("/git/commits/" + BASE):
+                return {"tree": {"sha": "tree"}}
+            if path.endswith("/git/trees/tree"):
+                return {"tree": [{"path": "obsolete.txt", "mode": "100644", "type": "blob"}]}
+            if method == "POST" and path.endswith("/git/trees"):
+                self.assertEqual(body["tree"], [{"path": "obsolete.txt", "mode": "100644", "type": "blob", "sha": None},
+                                               {"path": "image.bin", "mode": "100644", "type": "blob", "sha": "binary-blob"}])
+                return {"sha": "next-tree"}
+            if method == "POST" and path.endswith("/git/blobs"):
+                self.assertEqual(body, {"encoding": "base64", "content": "/wA="})
+                return {"sha": "binary-blob"}
+            if method == "POST" and path.endswith("/git/commits"):
+                return {"sha": HEAD}
+            if method == "POST" and path.endswith("/git/refs"):
+                pr["head"]["ref"] = body["ref"].removeprefix("refs/heads/")
+                return {"object": {"sha": HEAD}}
+            if "/git/ref/heads/symphony/" in path:
+                return {"object": {"sha": HEAD}}
+            if method == "POST" and path.endswith("/pulls"):
+                writes.append("publish")
+                return pr
+            if path.endswith("/pulls/24"):
+                return pr
+            if path == "/graphql":
+                return {"data": {"node": {"pullRequest": {"headRefOid": HEAD, "baseRef": {"target": {"oid": BASE}},
+                    "isDraft": False, "mergeable": "MERGEABLE", "mergeStateStatus": "CLEAN",
+                    "commits": {"nodes": [{"commit": {"oid": HEAD, "statusCheckRollup": {"state": "SUCCESS"}}}]}}}}}
+            if method == "PUT" and path.endswith("/pulls/24/merge"):
+                writes.append("merge")
+                return {"merged": True, "sha": MERGE}
+            self.fail(f"Unexpected {method} {path}")
+
+        def submit(key, action, details, cleanup):
+            return publication.submit(self.db, "11", {"requestKey": key, "operation": action, "details": details},
+                                      config, "generation", "writer", lambda _: api, cleanup=cleanup)
+
+        changes = {"baseSha": BASE, "message": "Remove obsolete file", "title": "Follow-up for #11",
+                   "body": "Recover the remaining changes.", "files": [{"path": "obsolete.txt", "text": None}, {"path": "image.bin", "base64": "/wA="}]}
+        with self.assertRaisesRegex(ValueError, "no longer open"):
+            submit("ordinary-worker", "publish_pull_request", changes, False)
+        with self.assertRaisesRegex(ValueError, "Unsupported"):
+            submit("cleanup-comments", "comment_issue", {"body": "fixture"}, True)
+        created = submit("cleanup-publish", "publish_pull_request", changes, True)
+        self.assertEqual(created["receipt"]["number"], 24)
+        self.assertEqual(submit("cleanup-retry", "publish_pull_request", changes, True)["existingPullRequest"], 24)
+        merged = submit("cleanup-merge", "merge_pull_request", {"number": 24, "baseSha": BASE, "headSha": HEAD}, True)
+        self.assertEqual(merged["receipt"]["mergeSha"], MERGE)
+        self.assertEqual(writes, ["publish", "merge"])
 
     def test_worker_submission_executes_once_and_pins_the_repository(self):
         config = {**CONFIG, "githubPublicationMode": "vm"}

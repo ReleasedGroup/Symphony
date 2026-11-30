@@ -1,7 +1,9 @@
 """Publish a repository-bound GitHub action and keep its receipt across retries."""
 
 import argparse
+import base64
 import hashlib
+import hmac
 import json
 import os
 import re
@@ -38,6 +40,19 @@ FIELDS = {
     "merge_pull_request": {"number", "headSha", "baseSha"},
 }
 RESUMABLE_MERGES = ("waiting_for_checks", "conflicts", "behind", "draft", "checks_failed")
+
+CLEANUP_WRITES = {"publish_pull_request", "update_pull_request", "reconcile_pull_request", "merge_pull_request"}
+
+
+def verify_cleanup_grant(grant, workspace, config, tracker_key):
+    if not isinstance(grant, str) or not re.fullmatch(r"[0-9]{1,12}\.[0-9a-f]{64}", grant) or not tracker_key:
+        raise ValueError("Invalid cleanup session.")
+    expiry, signature = grant.split(".")
+    payload = "\n".join(("symphony-cleanup-v1", config["githubOwner"] + "/" + config["githubRepo"],
+                         config["baseBranch"], workspace, expiry))
+    if int(expiry) <= time.time() or not hmac.compare_digest(hmac.digest(tracker_key.encode(), payload.encode(), "sha256").hex(), signature):
+        raise ValueError("Cleanup session expired or belongs to a different worktree.")
+    return True
 
 
 class MergeWaiting(ValueError):
@@ -145,12 +160,15 @@ def validate(action, details):
             raise ValueError("Submit one to 32 individually reviewable file changes.")
         paths = set()
         for entry in files:
-            if not isinstance(entry, dict) or set(entry) != {"path", "text"}:
-                raise ValueError("Each change requires a relative path and its complete UTF-8 text.")
+            if not isinstance(entry, dict) or set(entry) not in ({"path", "text"}, {"path", "base64"}):
+                raise ValueError("Each change requires a relative path and either text or base64 content.")
             path = entry["path"]
             if not reconciliation.editable_path(path) or path in paths:
                 raise ValueError("Invalid, duplicate or protected publication path.")
-            if not isinstance(entry["text"], str) or len(entry["text"].encode()) > 262144:
+            if "base64" in entry:
+                if not isinstance(entry["base64"], str) or len(base64.b64decode(entry["base64"], validate=True)) > 262144:
+                    raise ValueError("Binary file exceeds 256 KiB or contains invalid base64.")
+            elif entry["text"] is not None and (not isinstance(entry["text"], str) or len(entry["text"].encode()) > 262144):
                 raise ValueError("File text exceeds 256 KiB.")
             paths.add(path)
     if len(canonical(details).encode()) > LIMIT // 2:
@@ -339,7 +357,7 @@ def execute(api, manifest, fingerprint, repository, repository_id, base, check_a
         tree = api("GET", root + "/git/commits/" + parent)["tree"]["sha"]
         directories = {}
 
-        def file_mode(path):
+        def file_mode(path, deleting):
             current = tree
             parts = path.split("/")
             for index, part in enumerate(parts):
@@ -350,6 +368,8 @@ def execute(api, manifest, fingerprint, repository, repository_id, base, check_a
                     directories[current] = {entry["path"]: entry for entry in listing["tree"]}
                 entry = directories[current].get(part)
                 if entry is None:
+                    if deleting:
+                        raise ValueError("The file selected for deletion does not exist at the reviewed revision.")
                     return "100644"
                 if index == len(parts) - 1 and entry["mode"] in {"100644", "100755"}:
                     return entry["mode"]
@@ -358,10 +378,17 @@ def execute(api, manifest, fingerprint, repository, repository_id, base, check_a
                 current = entry["sha"]
             raise ValueError("Invalid publication path.")
 
-        entries = [
-            {"path": f["path"], "mode": file_mode(f["path"]), "type": "blob", "content": f["text"]}
-            for f in d["files"]
-        ]
+        entries = []
+        for change in d["files"]:
+            deleting = "text" in change and change["text"] is None
+            entries.append({"path": change["path"], "mode": file_mode(change["path"], deleting), "type": "blob"})
+        for entry, change in zip(entries, d["files"]):
+            if "base64" in change:
+                entry["sha"] = api("POST", root + "/git/blobs", {"content": change["base64"], "encoding": "base64"})["sha"]
+            elif change["text"] is None:
+                entry["sha"] = None
+            else:
+                entry["content"] = change["text"]
         new_tree = api("POST", root + "/git/trees", {"base_tree": tree, "tree": entries})["sha"]
         return api(
             "POST", root + "/git/commits", {"message": d["message"], "tree": new_tree, "parents": [parent]}
@@ -529,12 +556,14 @@ def recover_reconciliation(db, row, manifest, config, api):
     return None
 
 
-def execute_approved(db, identifier, fingerprint, workspace, config, writer, api_factory=GitHub, *, automatic=False):
+def execute_approved(db, identifier, fingerprint, workspace, config, writer, api_factory=GitHub, *, automatic=False, cleanup=False):
     desired = "applying" if writer else "requested"
     row = lookup(db, identifier, workspace)
     if row["digest"] != fingerprint:
         raise ValueError("Digest does not match the stored action.")
     manifest = json.loads(row["manifest"])
+    if cleanup and manifest["action"] not in CLEANUP_WRITES | {"read_issue", "read_pull_request"}:
+        raise ValueError("Cleanup sessions can only maintain the assigned issue’s pull request.")
     recovering = row["state"] == "applying" and manifest["action"] == "reconcile_pull_request" and writer
     if not recovering and row["state"] in {"requested", "applying", "applied", "existing_pull_request", "stale"}:
         return view(row)
@@ -581,7 +610,8 @@ def execute_approved(db, identifier, fingerprint, workspace, config, writer, api
     try:
         if automatic and manifest["action"] not in {"read_issue", "read_pull_request"}:
             issue = api("GET", f"/repos/{manifest['repository']}/issues/{manifest['issue']}")
-            if issue.get("number") != manifest["issue"] or issue.get("state") != "open" or "pull_request" in issue:
+            allowed_states = {"open", "closed"} if cleanup else {"open"}
+            if issue.get("number") != manifest["issue"] or issue.get("state") not in allowed_states or "pull_request" in issue:
                 raise TargetChanged("The assigned GitHub issue is no longer open.")
         if manifest["action"] == "publish_pull_request":
             for previous in issue_actions(db, manifest, "publish_pull_request", ("applied",)):
@@ -643,15 +673,17 @@ def execute_approved(db, identifier, fingerprint, workspace, config, writer, api
     return complete(db, identifier, fingerprint, receipt)
 
 
-def submit(db, workspace, args, config, generation, writer, api_factory=GitHub):
+def submit(db, workspace, args, config, generation, writer, api_factory=GitHub, *, cleanup=False):
+    if cleanup and args["operation"] not in CLEANUP_WRITES | {"read_issue", "read_pull_request"}:
+        raise ValueError("Unsupported GitHub action for cleanup.")
     proposal = propose(db, workspace, args["requestKey"], args["operation"], args["details"], config, generation)
     if config.get("githubPublicationMode") != "vm":
         return proposal
     return execute_approved(db, proposal["id"], proposal["digest"], workspace, config, writer, api_factory,
-                            automatic=True)
+                            automatic=True, cleanup=cleanup)
 
 
-def resume_work(db, workspace, config, generation, writer, api_factory=GitHub):
+def resume_work(db, workspace, config, generation, writer, api_factory=GitHub, *, cleanup=False):
     if not isinstance(workspace, str) or not re.fullmatch(r"[1-9][0-9]{0,9}", workspace):
         raise ValueError("Resume work from an assigned numbered GitHub issue worktree.")
     scope = {"issue": workspace, "repository": config["githubOwner"] + "/" + config["githubRepo"],
@@ -663,7 +695,7 @@ def resume_work(db, workspace, config, generation, writer, api_factory=GitHub):
     repairs = issue_actions(db, scope, "reconcile_pull_request", ("applying",))
     if repairs:
         result["reconciliation"] = execute_approved(db, repairs[0]["id"], repairs[0]["digest"], workspace,
-                                                    config, writer, api_factory, automatic=True)
+                                                    config, writer, api_factory, automatic=True, cleanup=cleanup)
     waiting = [r for r in issue_actions(db, scope, "merge_pull_request", RESUMABLE_MERGES)
                if r["expires"] > int(time.time())]
     if waiting:
@@ -694,7 +726,7 @@ def resume_work(db, workspace, config, generation, writer, api_factory=GitHub):
         request = waiting[0]
         try:
             result["merge"] = execute_approved(db, request["id"], request["digest"], workspace, config, writer,
-                                               api_factory, automatic=True)
+                                               api_factory, automatic=True, cleanup=cleanup)
         except TargetChanged as exc:
             result["merge"] = {"state": "stale", "number": request["target_number"], "reason": str(exc)}
     return result
@@ -711,20 +743,22 @@ def serve():
         if not frame.endswith(b"\n") or len(frame) > LIMIT:
             raise ValueError("Invalid publication frame.")
         req = json.loads(frame)
-        if set(req) != {"workspace", "action", "arguments"}:
+        if set(req) - {"cleanupGrant"} != {"workspace", "action", "arguments"}:
             raise ValueError("Invalid publication operation.")
         workspace, name, args = req["workspace"], req["action"], req["arguments"]
         creds = Path(os.environ["CREDENTIALS_DIRECTORY"])
         config = json.loads((creds / "config").read_text())
+        cleanup = "cleanupGrant" in req and verify_cleanup_grant(req["cleanupGrant"], workspace, config, (creds / "github").read_text().strip())
         generation = (creds / "generation").read_text().strip()
         db = db_open()
         try:
             if name == "github_publication_actions" and not args:
-                return {name: sorted(keys) for name, keys in FIELDS.items()}
+                return {name: sorted(keys) for name, keys in FIELDS.items()
+                        if not cleanup or name in CLEANUP_WRITES | {"read_issue", "read_pull_request"}}
             if name == "github_resume_work" and not args:
-                return resume_work(db, workspace, config, generation, (creds / "writer").read_text().strip())
+                return resume_work(db, workspace, config, generation, (creds / "writer").read_text().strip(), cleanup=cleanup)
             if name == "github_propose" and set(args) == {"requestKey", "operation", "details"}:
-                return submit(db, workspace, args, config, generation, (creds / "writer").read_text().strip())
+                return submit(db, workspace, args, config, generation, (creds / "writer").read_text().strip(), cleanup=cleanup)
             row = lookup(db, args["id"], workspace)
             manifest = json.loads(row["manifest"])
             if (
@@ -738,7 +772,7 @@ def serve():
             if name != "github_execute_approved" or set(args) != {"id", "digest"}:
                 raise ValueError("Unsupported publication operation.")
             writer = (creds / "writer").read_text().strip()
-            return execute_approved(db, args["id"], args["digest"], workspace, config, writer)
+            return execute_approved(db, args["id"], args["digest"], workspace, config, writer, cleanup=cleanup)
         finally:
             db.close()
 

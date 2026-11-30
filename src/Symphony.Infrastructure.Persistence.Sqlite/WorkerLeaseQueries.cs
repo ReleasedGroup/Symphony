@@ -17,6 +17,9 @@ public static class WorkerLeaseQueries
     public static async Task<bool> HasLiveWorkerForIssueAsync(
         this SymphonyDbContext dbContext, string issueId, DateTimeOffset nowUtc, CancellationToken cancellationToken)
     {
+        var cleanupLease = await dbContext.InstanceLeases.AsNoTracking().SingleOrDefaultAsync(
+            lease => lease.LeaseName == WorkerLeaseNames.ForCleanup(issueId), cancellationToken);
+        if (cleanupLease?.ExpiresAtUtc > nowUtc) return true;
         var runIds = await dbContext.Runs.Where(run => run.IssueId == issueId).Select(run => run.Id)
             .ToListAsync(cancellationToken);
         foreach (var runId in runIds)

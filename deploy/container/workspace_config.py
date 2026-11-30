@@ -242,6 +242,8 @@ if __name__ == "__main__":
     # repository-local config stays disabled and Codex does not rewrite operator TOML.
     # Older installations pin 290s in their operator TOML. Apply the installed worker budget for this session.
     args.extend(["-c", "mcp_servers.symphony_workspace.tool_timeout_sec=980"])
+    if os.environ.get("SYMPHONY_CLEANUP_GRANT"):
+        args.extend(["-c", 'mcp_servers.symphony_workspace.env_vars=["SYMPHONY_MARKETPLACE_WORKTREE","SYMPHONY_CLEANUP_GRANT"]'])
     project_paths = (WORKTREES / key, WORKTREES.parent / "repo")
     projects = ", ".join(json.dumps(str(path)) + ' = {trust_level = "untrusted"}' for path in project_paths)
     args.extend(["-c", "projects={" + projects + "}"])
@@ -268,5 +270,9 @@ if __name__ == "__main__":
                     "If a blocker update is required, post it once using its statusRequestKey. Skip it when statusCommentState is applied or applying. "
                     "Reuse the earlier test results and status receipts while the relevant revisions and blocker are unchanged.")
         instructions = settings.get("developer_instructions", "") + "\n" + recovery
+        if os.environ.get("SYMPHONY_CLEANUP_GRANT"):
+            instructions += ("\nThis session reconciles leftover work. Continue an existing open issue PR or "
+                             "create a follow-up when the earlier PR is closed and useful changes remain. "
+                             "Return the requested cleanup decision after checking GitHub.")
         args.extend(["-c", "developer_instructions=" + json.dumps(instructions)])
     os.execvp("codex", ["codex", *args, "app-server"])
