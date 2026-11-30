@@ -6,6 +6,7 @@ docker run --rm --network none --entrypoint /bin/sh "$image" -ec '
   test "$(uname -m)" = x86_64
   test -s /app/Symphony.dll || { echo "Published Symphony.dll missing" >&2; exit 1; }
   test -x /entrypoint.sh
+  test -r /opt/symphony/dotnet-check.cjs
   dotnet --list-sdks | grep -E "^10[.]"
   dotnet msbuild -version -nologo
   git --version
