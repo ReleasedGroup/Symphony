@@ -82,14 +82,14 @@ def codex_with_fixture(text):
     with http(path, "POST", {"text": text}) as response:
         models = json.load(response)["models"]
     assert models and all(not model["isHidden"] for model in models)
-    choices = [model for model in models if model["reasoningEfforts"]]
-    selected = next((model for model in choices if not model["isDefault"]), choices[0])
-    levels = [level["effort"] for level in selected["reasoningEfforts"]]
-    effort = next((level for level in levels if level != selected["defaultReasoningEffort"]), levels[0])
-    selection = {"model": selected["model"], "reasoningEffort": effort}
+    by_model = {option["model"]: option for option in models}
+    for slug in ("gpt-6.2-sol", "gpt-6.2-astra"):
+        assert slug in by_model, f"The release model catalog is missing {slug}"
+        assert {"max", "ultra"} <= {level["effort"] for level in by_model[slug]["reasoningEfforts"]}
+    selection = {"model": "gpt-6.2-sol", "reasoningEffort": "ultra"}
     with http(path, "POST", {"text": text, "selection": selection}) as response:
         draft = json.load(response)["text"]
-    assert tomllib.loads(draft) == {**tomllib.loads(text), "model": selected["model"], "model_reasoning_effort": effort}
+    assert tomllib.loads(draft) == {**tomllib.loads(text), "model": selection["model"], "model_reasoning_effort": selection["reasoningEffort"]}
     return draft
 
 

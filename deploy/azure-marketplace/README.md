@@ -206,7 +206,7 @@ After deployment, sign in as an Entra operator and open **Configuration**. Each 
 
 Execution requires every configured label. New installs suggest the `symphony` queue label. Leave this field empty to use the other workflow filters alone. The installed profile accepts up to ten distinct labels, a polling interval of 30000–3600000 milliseconds, one to five concurrent agents and a positive turn limit. Azure owns repository identity and base branch, worktree paths, host bindings, credentials, executable hooks, the model provider and worker isolation.
 
-Choose **Codex settings → Model and reasoning** to see the models and reasoning levels advertised by the CLI in the release image. **Apply to draft** and **Save changes** update the instance defaults for the next worker session.
+Choose **Codex settings → Model and reasoning** to see the models and reasoning levels advertised by the CLI in the release image. The image ships Codex 0.172.0, whose built-in catalog offers `gpt-6.2-sol` and `gpt-6.2-astra` with reasoning levels through Ultra. **Apply to draft** and **Save changes** update the instance defaults for the next worker session.
 
 The installer seeds `/var/lib/symphony/config/WORKFLOW.md` and `appsettings.json` on the data volume and `/home/symphony/.codex/config.toml` on the Codex volume. The active files survive service restarts. Read-only installation records supply the workflow and worker policy. The launcher marks repository-local configuration as untrusted for each session so Codex leaves the operator’s TOML revision intact. The operator tool catalog lives at `/var/lib/symphony-marketplace/tools/tool-catalog.json` on the existing VM disk.
 

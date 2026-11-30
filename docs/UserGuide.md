@@ -112,6 +112,8 @@ Important settings:
 
 Open **Codex settings → Model and reasoning**. The **OpenAI model** list comes from the installed CLI. **Reasoning level** shows the levels that model supports. Select **Codex default** to inherit the model or **Model default** to inherit its reasoning level. **Apply to draft** updates the top-level `model` and `model_reasoning_effort` settings. Review the draft and choose **Save changes** to use it for new sessions. A model missing from the current catalog stays visible as the configured value until you choose a replacement.
 
+Symphony validates Codex CLI 0.172.0. Its built-in catalog includes `gpt-6.2-sol` and `gpt-6.2-astra`, with Low, Medium, High, Extra high, Max and Ultra reasoning. On self-managed hosts, upgrade the CLI on the Symphony service account’s executable path with `npm install -g @openai/codex@0.172.0`. Containers get the CLI from the Symphony image. Reopen the picker after upgrading to load the installed CLI’s catalog.
+
 Use **TOML source** to edit the service account’s `config.toml` directly, including web search and existing MCPs. To connect an HTTPS MCP, choose **Add MCP server**. On Marketplace, select a server and its tools from the saved catalog. On a self-managed instance, enter its name, URL and optional tool list. **Add to draft** validates the proposed TOML.
 
 ![Choosing an OpenAI model and a supported reasoning level in Codex settings](images/codex-settings.png)
