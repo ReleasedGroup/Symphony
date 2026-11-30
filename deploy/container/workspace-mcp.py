@@ -36,6 +36,9 @@ TOOLS = [
     tool("github_issue", "Read the issue, its linked pull requests with head check state, and a page of comments. Continue using nextPage.",
          {"number": {"type": "integer", "minimum": 1}, "page": {"type": "integer", "minimum": 1}}, ["number"]),
     tool("github_base_branch", "Read the configured base branch, its current SHA and the immutable repository ID.", {}, []),
+    tool("github_merge_conflicts", "List conflicts between this issue's PR and the current base. Select one reported path to read the merged text or a Git side. Use reconcile_pull_request to publish the resolutions.",
+         {"number": {"type": "integer", "minimum": 1}, "headSha": STRING, "baseSha": STRING, "path": STRING,
+          "side": {"enum": ["merged", "ancestor", "head", "base"]}}, ["number", "headSha", "baseSha"]),
     tool("github_publication_actions", "List supported GitHub actions and their required fields. File changes use path and complete UTF-8 text.", {}, []),
     tool("github_resume_work", "Recover this issue's previously published PR numbers and retry its explicitly submitted merge at the same head and base. Use at the start of an attempt or when waiting for checks.", {}, []),
     tool("github_propose", "Execute a GitHub action on the configured VM and return its receipt. External publication returns a pending proposal. Reuse the requestKey on retry.",
@@ -62,7 +65,7 @@ def call(worktree, name, arguments):
     if name in {"read_tool_config", "save_tool_config"}:
         return {"result": tool_config(worktree, arguments if name == "save_tool_config" else None)}
     endpoint = SOCKET
-    if name in {"github_issue", "github_pull_request", "github_base_branch", "read_web"}:
+    if name in {"github_issue", "github_pull_request", "github_base_branch", "github_merge_conflicts", "read_web"}:
         endpoint = "/run/symphony-workspace/context.sock"
     elif name in PUBLICATION_TOOLS:
         endpoint = "/run/symphony-workspace/publication.sock"
@@ -117,14 +120,16 @@ def serve(worktree):
                 if "revision" in item:
                     content.append({"type": "text", "text": json.dumps({"revision": item["revision"]})})
             response["result"] = {"isError": failed, "content": content}
-            if not failed and params["name"] in {"github_propose", "github_resume_work"}:
+            if not failed and params["name"] == "github_merge_conflicts" and reply["result"].get("unsupported"):
+                response["result"]["structuredContent"] = {"symphonyMergeState": "unsupported_conflict"}
+            elif not failed and params["name"] in {"github_propose", "github_resume_work"}:
                 outcome = reply["result"]
                 if params["name"] == "github_resume_work":
                     outcome = outcome.get("merge") or {}
                 elif params.get("arguments", {}).get("operation") != "merge_pull_request":
                     outcome = {}
                 state = outcome.get("state")
-                if state in {"waiting_for_checks", "applied", "stale"}:
+                if state in {"waiting_for_checks", "applied", "stale", "conflicts", "behind", "draft", "checks_failed"}:
                     response["result"]["structuredContent"] = {"symphonyMergeState": state}
         else:
             response["error"] = {"code": -32601, "message": "Unsupported workspace MCP method."}

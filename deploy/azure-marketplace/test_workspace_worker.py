@@ -1,5 +1,6 @@
 import base64
 import importlib.util
+import io
 import json
 import os
 from pathlib import Path
@@ -23,9 +24,23 @@ def load(name, file):
 
 files = load("worker_files", "workspace-files.py")
 config = load("worker_config", "workspace_config.py")
+mcp = load("worker_mcp", "workspace-mcp.py")
 
 
 class WorkspaceWorkerTests(unittest.TestCase):
+    def test_conflict_preview_only_defers_the_worker_for_unsupported_resolutions(self):
+        frame = {"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                 "params": {"name": "github_merge_conflicts", "arguments": {"number": 3, "headSha": "a"*40, "baseSha": "b"*40}}}
+        for unsupported in ([], ["protected path or non-regular file"]):
+            stdin = io.TextIOWrapper(io.BytesIO((json.dumps(frame) + "\n").encode()))
+            stdout = io.StringIO()
+            preview = {"result": {"conflicts": ["file"], "unsupported": unsupported}}
+            with patch.object(mcp.sys, "stdin", stdin), patch.object(mcp.sys, "stdout", stdout), patch.object(mcp, "call", return_value=preview):
+                mcp.serve("11")
+            result = json.loads(stdout.getvalue())["result"]
+            self.assertFalse(result["isError"])
+            self.assertEqual(result.get("structuredContent"), {"symphonyMergeState": "unsupported_conflict"} if unsupported else None)
+
     def test_upgrade_only_replaces_the_previous_stock_codex_instructions(self):
         with tempfile.TemporaryDirectory() as tmp:
             instance, baseline = Path(tmp) / 'config.toml', Path(tmp) / 'installed.toml'
@@ -234,7 +249,7 @@ class WorkspaceWorkerTests(unittest.TestCase):
     def test_linked_prs_and_current_head_checks_survive_worker_restarts(self):
         head = 'a' * 40
         pr = {'number': 24, 'url': 'https://github.com/example/repo/pull/24', 'state': 'OPEN', 'isDraft': False,
-              'baseRefName': 'main', 'headRefName': 'topic', 'headRefOid': head, 'mergeStateStatus': 'CLEAN',
+              'baseRefName': 'main', 'baseRef': {'target': {'oid': 'c'*40}}, 'headRefName': 'topic', 'headRefOid': head, 'mergeStateStatus': 'CLEAN',
               'reviewDecision': None, 'repository': {'id': 'R_local'},
               'commits': {'nodes': [{'commit': {'oid': head, 'statusCheckRollup': {'state': 'SUCCESS'}}}]},
               'reviewThreads': {'nodes': [{'isResolved': False, 'isOutdated': True}], 'pageInfo': {'hasNextPage': False}}}
@@ -242,6 +257,14 @@ class WorkspaceWorkerTests(unittest.TestCase):
         def fetch(url, hosts, headers, payload=None):
             if payload:
                 request = json.loads(payload)
+                if request['query'] == context.CHECK_DIAGNOSTICS:
+                    self.assertEqual(request['variables'], {'owner': 'example', 'repo': 'repo', 'head': head})
+                    run = {'name': 'build', 'conclusion': 'FAILURE', 'detailsUrl': 'https://example.test/ci',
+                           'annotations': {'nodes': [{'annotationLevel': 'FAILURE', 'path': 'src/app.cs', 'message': 'error CS0579'}],
+                                           'pageInfo': {'hasNextPage': False}}}
+                    contexts = {'nodes': [run, {'name': 'lint', 'conclusion': 'SUCCESS'}], 'pageInfo': {'hasNextPage': False}}
+                    data = {'data': {'repository': {'object': {'oid': head, 'statusCheckRollup': {'contexts': contexts}}}}}
+                    return url, 'application/json', json.dumps(data).encode()
                 self.assertEqual(request['variables'], {'owner': 'example', 'repo': 'repo', 'number': 24})
                 self.assertEqual(url, 'https://api.github.com/graphql')
                 self.assertIn(request['query'], (context.ISSUE_PROGRESS, context.PULL_PROGRESS))
@@ -258,8 +281,13 @@ class WorkspaceWorkerTests(unittest.TestCase):
             self.assertEqual([item['number'] for item in linked], [24])
             current = context.github_context('github_pull_request', 24, config, 'fixture')
             self.assertEqual(current['progress']['checksState'], 'SUCCESS')
+            self.assertEqual(current['baseSha'], 'c'*40)
             self.assertEqual(current['reviewThreads']['unresolvedOnCurrentDiff'], 0)
             self.assertEqual(current['reviewThreads']['unresolved'], 1)
+            pr['commits']['nodes'][0]['commit']['statusCheckRollup']['state'] = 'FAILURE'
+            failed = context.github_context('github_pull_request', 24, config, 'fixture')['failedChecks']
+            self.assertEqual([item['name'] for item in failed], ['build'])
+            self.assertEqual(failed[0]['annotations'][0]['message'], 'error CS0579')
             pr['commits']['nodes'][0]['commit']['oid'] = 'c'*40
             self.assertIsNone(context.github_context('github_pull_request', 24, config, 'fixture')['progress']['checksState'])
             pr['headRefOid'] = 'c'*40

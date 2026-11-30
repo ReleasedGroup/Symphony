@@ -468,6 +468,11 @@ public sealed class CodexAgentRunnerTests
 
     [Theory]
     [InlineData(true, "symphony_workspace", "waiting_for_checks", 1)]
+    [InlineData(true, "symphony_workspace", "draft", 1)]
+    [InlineData(true, "symphony_workspace", "checks_failed", 1)]
+    [InlineData(true, "symphony_workspace", "unsupported_conflict", 1)]
+    [InlineData(true, "symphony_workspace", "conflicts", 2)]
+    [InlineData(true, "symphony_workspace", "behind", 2)]
     [InlineData(true, "symphony_workspace", "applied", 2)]
     [InlineData(true, "other_server", "waiting_for_checks", 2)]
     [InlineData(false, "symphony_workspace", "waiting_for_checks", 2)]
@@ -490,9 +495,10 @@ public sealed class CodexAgentRunnerTests
                 send({'id':msg['id'], 'result':result})
                 if method=='shutdown': break
                 if method=='turn/start':
-                    send({'method':'item/completed', 'params':{'item':{'type':'mcpToolCall', 'status':'completed',
-                         'server':sys.argv[1], 'tool':'github_resume_work',
-                         'result':{'structuredContent':{'symphonyMergeState':sys.argv[2]}}}}})
+                    for state in ('waiting_for_checks', sys.argv[2]):
+                        send({'method':'item/completed', 'params':{'item':{'type':'mcpToolCall', 'status':'completed',
+                             'server':sys.argv[1], 'tool':'github_merge_conflicts' if state=='unsupported_conflict' else 'github_resume_work',
+                             'result':{'structuredContent':{'symphonyMergeState':state}}}}})
                     send({'method':'turn/completed','params':{'message':'done'}})
             """);
         var request = CreateRequest("merge", "#19", workspace, harness.Command, 30_000, maxTurns: 2) with
@@ -506,7 +512,14 @@ public sealed class CodexAgentRunnerTests
         Assert.True(result.Success, result.Stderr);
         Assert.Equal(turns == 1, result.WaitingForPullRequestChecks);
         Assert.Equal(turns, updates.Count(update => update.EventType == "session_started"));
-        Assert.Equal(turns == 1, updates.Any(update => update.EventType == "waiting_for_pull_request_checks"));
+        var expectedEvent = mergeState switch
+        {
+            "draft" => "pull_request_is_draft",
+            "checks_failed" => "pull_request_checks_failed",
+            "unsupported_conflict" => "pull_request_resolution_unavailable",
+            _ => "waiting_for_pull_request_checks"
+        };
+        Assert.Equal(turns == 1, updates.Any(update => update.EventType == expectedEvent));
     }
 
     [Fact]

@@ -10,7 +10,7 @@ import zipfile
 
 ROOT = Path(__file__).resolve().parent
 HOST_COMPONENTS = ("bootstrap.sh", "docs_draft_broker.py", "docs_intake.py", "docs_isolation.py",
-                   "docs_service.py", "github_publication.py", "markdown_drafts.py", "tool-catalog.json",
+                   "docs_service.py", "github_publication.py", "git_reconciliation.py", "markdown_drafts.py", "tool-catalog.json",
                    "workspace_broker.py", "workspace_context.py", "workspace-checks.sh")
 DEFAULT_INSTRUCTIONS = (ROOT.parent / 'package' / 'default-instructions.md').read_text(encoding='utf-8').strip()
 NETWORK = '2024-05-01'

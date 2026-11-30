@@ -247,7 +247,7 @@ public sealed partial class CodexAgentRunner(
             process.Id,
             request.TrackerQuery?.ApiKey);
         TerminationOutcome termination = TerminationOutcome.NotNeeded;
-        var waitingForChecks = false;
+        string? deferredMergeState = null;
 
         try
         {
@@ -381,7 +381,7 @@ public sealed partial class CodexAgentRunner(
                         Message: $"Codex turn {turnNumber} started."),
                     cancellationToken);
 
-                waitingForChecks = await StreamTurnAsync(
+                deferredMergeState = await StreamTurnAsync(
                     protocolReader,
                     process.StandardInput,
                     request,
@@ -391,11 +391,18 @@ public sealed partial class CodexAgentRunner(
                     onUpdate,
                     cancellationToken);
 
-                if (waitingForChecks)
+                if (deferredMergeState is not null)
                 {
-                    await ReportUpdateAsync(onUpdate, new AgentRunUpdate("waiting_for_pull_request_checks",
+                    var (eventType, message) = deferredMergeState switch
+                    {
+                        "draft" => ("pull_request_is_draft", "GitHub marks this PR as a draft."),
+                        "checks_failed" => ("pull_request_checks_failed", "GitHub checks failed on the current PR head."),
+                        "unsupported_conflict" => ("pull_request_resolution_unavailable", "The PR contains a conflict the publisher cannot resolve."),
+                        _ => ("waiting_for_pull_request_checks", "GitHub merge is waiting for checks or review.")
+                    };
+                    await ReportUpdateAsync(onUpdate, new AgentRunUpdate(eventType,
                         DateTimeOffset.UtcNow, ThreadId: threadId, TurnId: turnId,
-                        Message: "GitHub merge is waiting for checks. The worker will resume on the polling interval."),
+                        Message: $"{message} The worker will resume on the polling interval."),
                         cancellationToken);
                     break;
                 }
@@ -496,10 +503,10 @@ public sealed partial class CodexAgentRunner(
             Stderr: AppendTerminationDetails(stderrBuffer.ToText(), termination),
             Duration: startedAt.Elapsed,
             ErrorCode: success ? null : "process_failed",
-            WaitingForPullRequestChecks: success && waitingForChecks);
+            WaitingForPullRequestChecks: success && deferredMergeState is not null);
     }
 
-    private async Task<bool> StreamTurnAsync(
+    private async Task<string?> StreamTurnAsync(
         ProtocolReader protocolReader,
         StreamWriter stdin,
         AgentRunRequest request,
@@ -511,7 +518,7 @@ public sealed partial class CodexAgentRunner(
     {
         using var turnCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         turnCts.CancelAfter(request.TimeoutMs);
-        var waitingForChecks = false;
+        string? deferredMergeState = null;
 
         while (true)
         {
@@ -567,19 +574,23 @@ public sealed partial class CodexAgentRunner(
                 if (request.YieldForMarketplaceMerge && eventName == "item/completed" &&
                     GetOptionalString(message, "params", "item", "type") == "mcpToolCall" &&
                     GetOptionalString(message, "params", "item", "server") == "symphony_workspace" &&
-                    GetOptionalString(message, "params", "item", "tool") is "github_propose" or "github_resume_work" &&
+                    GetOptionalString(message, "params", "item", "tool") is "github_propose" or "github_resume_work" or "github_merge_conflicts" &&
                     GetOptionalString(message, "params", "item", "status") == "completed")
                 {
                     var state = GetOptionalString(message, "params", "item", "result", "structuredContent", "symphonyMergeState");
-                    if (state is "waiting_for_checks" or "applied" or "stale")
+                    if (state is "waiting_for_checks" or "draft" or "checks_failed" or "unsupported_conflict")
                     {
-                        waitingForChecks = state == "waiting_for_checks";
+                        deferredMergeState = state;
+                    }
+                    else if (state is "conflicts" or "behind" or "applied" or "stale")
+                    {
+                        deferredMergeState = null;
                     }
                 }
 
                 if (IsTurnCompletedEvent(eventName))
                 {
-                    return waitingForChecks;
+                    return deferredMergeState;
                 }
             }
         }
