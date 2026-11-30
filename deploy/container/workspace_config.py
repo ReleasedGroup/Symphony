@@ -165,7 +165,7 @@ def validate_instance(text, baseline, catalog):
             raise ValueError(f"{key} must be a positive integer.")
     if "check_for_update_on_startup" in config and type(config["check_for_update_on_startup"]) is not bool:
         raise ValueError("check_for_update_on_startup must be a Boolean.")
-    choices = {"model_reasoning_effort": ("none", "minimal", "low", "medium", "high", "xhigh"),
+    choices = {"model_reasoning_effort": ("none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra"),
                "model_reasoning_summary": ("auto", "concise", "detailed", "none"),
                "model_verbosity": ("low", "medium", "high"), "personality": ("none", "friendly", "pragmatic")}
     for key, values in choices.items():
