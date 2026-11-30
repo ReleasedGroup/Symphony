@@ -5,6 +5,7 @@ using System.Text;
 using System.Text.Json;
 using Symphony.Core.Defaults;
 using Symphony.Core.Metadata;
+using Symphony.Infrastructure.Persistence.Sqlite.Storage;
 
 namespace Symphony.Host.Setup;
 
@@ -613,7 +614,7 @@ internal static class SymphonyInstallCommand
             },
             Persistence = new
             {
-                ConnectionString = "Data Source=./data/symphony.db;Cache=Shared;Mode=ReadWriteCreate"
+                ConnectionString = SqliteStorageOptions.DefaultConnectionString
             },
             Logging = new
             {

@@ -314,6 +314,47 @@ public sealed class ApiSmokeTests
     }
 
     [Fact]
+    [Trait("Spec", "17.4")]
+    public async Task Dashboard_ShouldReadCommittedStateWhileLegacyFileInstallationHasAWriter()
+    {
+        var workflowPath = CreateValidWorkflowPath();
+        var dbPath = Path.Combine(Path.GetTempPath(), $"symphony-dashboard-{Guid.NewGuid():N}.db");
+        var stderr = new StringWriter();
+        try
+        {
+            var exitCode = await SymphonyHostApplication.RunCliAsync([workflowPath], stderr,
+                configureBuilder: builder => ConfigureTestServer(builder, dbPath),
+                configureServices: RegisterFakeTracker,
+                runApplicationAsync: async (app, ct) =>
+                {
+                    await app.StartAsync(ct);
+                    using var client = app.GetTestClient();
+                    var before = await client.GetFromJsonAsync<JsonElement>("/api/v1/state", ct);
+                    await using var scope = app.Services.CreateAsyncScope();
+                    var writer = scope.ServiceProvider.GetRequiredService<SymphonyDbContext>();
+                    await using var tx = await writer.Database.BeginTransactionAsync(ct);
+                    await writer.Database.ExecuteSqlRawAsync("UPDATE runtime_totals SET TotalTokens = TotalTokens + 10", ct);
+                    await writer.Database.ExecuteSqlRawAsync("UPDATE management_control SET Paused = 1", ct);
+                    var stateRead = client.GetFromJsonAsync<JsonElement>("/api/v1/state", ct);
+                    var statusRead = client.GetFromJsonAsync<JsonElement>("/api/v1/management/status", ct);
+                    await Task.WhenAll(stateRead, statusRead).WaitAsync(TimeSpan.FromSeconds(5), ct);
+                    Assert.Equal(before.GetProperty("codex_totals").GetProperty("total_tokens").GetInt64(),
+                        (await stateRead).GetProperty("codex_totals").GetProperty("total_tokens").GetInt64());
+                    Assert.False((await statusRead).GetProperty("paused").GetBoolean());
+                    await tx.RollbackAsync(ct);
+                    await app.StopAsync(ct);
+                });
+            Assert.True(exitCode == 0, stderr.ToString());
+        }
+        finally
+        {
+            Microsoft.Data.Sqlite.SqliteConnection.ClearAllPools();
+            TryDeleteFile(dbPath);
+            TryDeleteFile(workflowPath);
+        }
+    }
+
+    [Fact]
     public async Task StateEndpoint_ShouldSuppressFallbackOnlyOtherMessageActivityEntries()
     {
         var workflowPath = CreateValidWorkflowPath();

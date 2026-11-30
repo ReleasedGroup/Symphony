@@ -1,10 +1,32 @@
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.DependencyInjection;
 using Symphony.Infrastructure.Persistence.Sqlite;
 
 namespace Symphony.Integration.Tests;
 
 public sealed class CoordinationStoreTests
 {
+    [Fact]
+    public async Task NamedMemoryDatabase_ShouldStillShareCommittedDataAcrossScopes()
+    {
+        var builder = Microsoft.Extensions.Hosting.Host.CreateApplicationBuilder();
+        builder.Configuration.AddInMemoryCollection(new Dictionary<string, string?>
+        {
+            ["Persistence:ConnectionString"] = $"Data Source={Guid.NewGuid():N};Mode=Memory;Cache=Shared;Pooling=False"
+        });
+        builder.Services.AddSymphonySqlitePersistence(builder.Configuration);
+        using var host = builder.Build();
+        await using var writer = host.Services.CreateAsyncScope();
+        var db = writer.ServiceProvider.GetRequiredService<SymphonyDbContext>();
+        await db.Database.OpenConnectionAsync();
+        await db.Database.EnsureCreatedAsync();
+        await db.Database.ExecuteSqlRawAsync("UPDATE management_control SET Paused = 1");
+        await using var reader = host.Services.CreateAsyncScope();
+        Assert.True(await reader.ServiceProvider.GetRequiredService<SymphonyDbContext>()
+            .ManagementControl.Select(row => row.Paused).SingleAsync());
+    }
+
     [Fact]
     public async Task LeaseAndClaim_ShouldEnforceSingleOwnerAtATime()
     {
