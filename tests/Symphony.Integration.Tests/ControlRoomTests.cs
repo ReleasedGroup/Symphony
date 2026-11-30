@@ -161,8 +161,89 @@ public class ControlRoomTests
             Assert.Equal(HttpStatusCode.BadRequest, (await client.GetAsync("/api/v1/logs/stream?after=-5", ct)).StatusCode);
             Assert.Equal(HttpStatusCode.BadRequest, (await client.GetAsync("/api/v1/logs?issue=" + new string('x', 201), ct)).StatusCode);
             Assert.Equal("", await client.GetStringAsync("/api/v1/logs/export?q=no-such-message", ct));
+            await AssertEventDetailFiltersAsync(db, client, ct);
             await app.StopAsync(ct);
         }
         finally { Microsoft.Data.Sqlite.SqliteConnection.ClearAllPools(); dir.Delete(true); }
+    }
+
+    private static async Task AssertEventDetailFiltersAsync(SymphonyDbContext db, HttpClient client, CancellationToken ct)
+    {
+        EventLogEntity Add(string name, string level = "Information", string? message = null, string issue = "#32")
+        {
+            var row = new EventLogEntity { IssueIdentifier = issue, EventName = name, Level = level,
+                Message = message ?? name, OccurredAtUtc = DateTimeOffset.UtcNow };
+            db.EventLog.Add(row);
+            return row;
+        }
+
+        var dispatched = Add("issue_dispatched");
+        var completed = Add("item/completed", message: "Finished reviewing the issue.");
+        var warning = Add("thread/status/changed", "wArNiNg", "Connection interrupted.");
+        EventLogEntity Completion(object item)
+        {
+            var row = Add("item/completed");
+            row.DataJson = JsonSerializer.Serialize(new { @params = new { item } });
+            return row;
+        }
+        var failed = Completion(new { type = "mcpToolCall", server = "symphony_workspace", tool = "read_file", status = "failed" });
+        var toolError = Completion(new { type = "mcpToolCall", server = "symphony_workspace", tool = "read_file",
+            status = "completed", result = new { isError = true } });
+        var check = Completion(new { type = "mcpToolCall", server = "symphony_workspace", tool = "run_check", status = "completed" });
+        var externalTool = Completion(new { type = "mcpToolCall", server = "custom_mcp", tool = "read_file", status = "completed" });
+        var legacy = Add("item/completed");
+        legacy.DataJson = "invalid historical payload";
+        Completion(new { type = "reasoning" });
+        Completion(new { type = "mcpToolCall", server = "symphony_workspace", tool = "read_file", status = "completed" });
+        Add("issue_dispatched", issue: "#320");
+        Add("other_message", message: "\t\r\n ");
+        Add("diagnostic", "Debug");
+        string[] minor = ["thread/status/changed", "item/agentMessage/delta", "RaTe_LiMiTs_UpDaTeD",
+            "account/rateLimits/updated", "thread/tokenUsage/updated", "item/commandExecution/outputDelta",
+            "serverRequest/resolved", "item/started", "approval_auto_approved"];
+        for (var i = 0; i < 205; i++) Add(minor[i % minor.Length]);
+        await db.SaveChangesAsync(ct);
+
+        const string issueFilter = "issue=%2332";
+        using var significant = await client.GetFromJsonAsync<JsonDocument>("/api/v1/logs?" + issueFilter, ct);
+        long[] significantIds = [legacy.Id, externalTool.Id, check.Id, toolError.Id, failed.Id, warning.Id, completed.Id, dispatched.Id];
+        Assert.Equal(significantIds, significant!.RootElement.GetProperty("entries")
+            .EnumerateArray().Select(e => e.GetProperty("id").GetInt64()).ToArray());
+        using var all = await client.GetFromJsonAsync<JsonDocument>("/api/v1/logs?detail=all&" + issueFilter, ct);
+        var raw = all!.RootElement.GetProperty("entries").EnumerateArray().ToArray();
+        Assert.Equal(200, raw.Length);
+        Assert.All(raw, e => Assert.Equal("#32", e.GetProperty("issue").GetString()));
+
+        var exported = (await client.GetStringAsync("/api/v1/logs/export?detail=significant&" + issueFilter, ct))
+            .Split('\n', StringSplitOptions.RemoveEmptyEntries);
+        Assert.Equal(significantIds.Reverse(), exported.Select(line =>
+        {
+            using var entry = JsonDocument.Parse(line);
+            return entry.RootElement.GetProperty("id").GetInt64();
+        }));
+        var fullExport = await client.GetStringAsync("/api/v1/logs/export?detail=all&" + issueFilter, ct);
+        Assert.Equal(217, fullExport.Split('\n', StringSplitOptions.RemoveEmptyEntries).Length);
+        foreach (var route in new[] { "", "/stream", "/export" })
+            Assert.Equal(HttpStatusCode.BadRequest, (await client.GetAsync($"/api/v1/logs{route}?detail=unknown", ct)).StatusCode);
+
+        var cursor = significant.RootElement.GetProperty("cursor").GetInt64();
+        var hidden = Add("rate_limits_updated");
+        await db.SaveChangesAsync(ct);
+        using var stream = await client.GetAsync($"/api/v1/logs/stream?{issueFilter}&after={cursor}",
+            HttpCompletionOption.ResponseHeadersRead, ct);
+        using var reader = new StreamReader(await stream.Content.ReadAsStreamAsync(ct));
+        string? line;
+        do { line = await reader.ReadLineAsync(ct); Assert.NotNull(line); } while (line != "event: cursor");
+        Assert.Equal($"id: {hidden.Id}", await reader.ReadLineAsync(ct));
+        var failure = Add("turn_failed", "Error", "Worker failed.");
+        await db.SaveChangesAsync(ct);
+        do { line = await reader.ReadLineAsync(ct); Assert.NotNull(line); } while (line != $"id: {failure.Id}");
+        Assert.Contains("turn_failed", await reader.ReadLineAsync(ct));
+
+        using var rawStream = await client.GetAsync($"/api/v1/logs/stream?detail=all&{issueFilter}&after={cursor}",
+            HttpCompletionOption.ResponseHeadersRead, ct);
+        using var rawReader = new StreamReader(await rawStream.Content.ReadAsStreamAsync(ct));
+        do { line = await rawReader.ReadLineAsync(ct); Assert.NotNull(line); } while (line != $"id: {hidden.Id}");
+        Assert.Contains("rate_limits_updated", await rawReader.ReadLineAsync(ct));
     }
 }

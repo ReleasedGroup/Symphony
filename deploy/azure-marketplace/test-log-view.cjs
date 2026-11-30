@@ -24,6 +24,8 @@ global.getComputedStyle = () => ({ overflowY: "visible" });
 const prefs = new Map();
 global.localStorage = { getItem: k => prefs.get(k), setItem: (k,v) => prefs.set(k,v) };
 element("view-logs").append(element("log-panel"));
+element("log-detail").value = "significant";
+global.history = { state: null, replaceState(_state, _title, url) { this.url = url; } };
 const streams = [], snapshots = [];
 global.EventSource = class extends EventTarget {
   constructor(path) { super(); this.url = new URL(path, "http://localhost"); streams.push(this); }
@@ -68,8 +70,35 @@ function toggleFollow(value) {
   assert.equal(streams.at(-1).url.searchParams.get("issue"), "#320");
   assert.equal(streams.at(-1).url.searchParams.get("after"), "21");
   assert.equal(new URL(element("log-export").href, "http://localhost").searchParams.get("issue"), "#320");
+  assert.equal(element("log-issue").value, "#320");
+  const significant = streams.at(-1);
+  element("log-detail").value = "all";
+  element("log-detail").dispatchEvent(new Event("change"));
+  assert.ok(significant.closed);
+  assert.equal(history.url, "#logs?issue=%23320&detail=all");
+  assert.equal(new URL(snapshots.at(-1).path, "http://localhost").searchParams.get("detail"), "all");
+  snapshots.at(-1).finish(23); await settle();
+  assert.equal(streams.at(-1).url.searchParams.get("detail"), "all");
+
+  element("log-issue").value = "32";
+  element("log-issue").dispatchEvent(new Event("input"));
+  element("log-refresh").dispatchEvent(new Event("click"));
+  element("log-issue").dispatchEvent(new Event("blur"));
+  assert.equal(element("log-issue").value, "#32");
+  assert.equal(element("log-expand").href, "#logs?issue=%2332&detail=all");
+  assert.equal(new URL(element("log-export").href, "http://localhost").searchParams.get("issue"), "#32");
+  snapshots.at(-1).finish(24); await settle();
+  assert.equal(streams.at(-1).url.searchParams.get("issue"), "#32");
+  showLogs(true, "#32", "all");
   const current = streams.at(-1);
   showLogs(false); assert.equal(element("log-panel").parentElement.id, "drawer-content"); assert.ok(!current.closed);
-  element("log-drawer-close").dispatchEvent(new Event("click")); assert.ok(current.closed);
+  element("log-detail").value = "significant";
+  element("log-detail").dispatchEvent(new Event("change"));
+  assert.ok(current.closed);
+  const params = new URL(element("log-export").href, "http://localhost").searchParams;
+  assert.equal(params.get("issue"), "#32"); assert.equal(params.has("detail"), false);
+  element("log-issue").value = "";
+  element("log-issue").dispatchEvent(new Event("input")); assert.equal(element("log-expand").href, "#logs");
+  element("log-drawer-close").dispatchEvent(new Event("click"));
   document.dispatchEvent(new Event("visibilitychange")); assert.ok(streams.every(s => s.closed));
 })().catch(error => { console.error(error); process.exitCode = 1; });

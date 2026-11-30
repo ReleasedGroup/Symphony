@@ -49,14 +49,16 @@
         <div id="view-logs" data-view="logs" hidden>
           <section id="log-panel" class="panel log-panel" aria-label="Log viewer">
             <div class="log-toolbar">
-              <label class="search"><i class="icon i-search" aria-hidden="true"></i><span class="sr-only">Search logs</span><input id="log-query" maxlength="160" type="search" placeholder="Search events, issues or messages"></label>
+              <label class="search"><i class="icon i-search" aria-hidden="true"></i><span class="sr-only">Search logs</span><input id="log-query" maxlength="160" type="search" placeholder="Search events or messages"></label>
+              <label class="log-detail-filter"><span class="sr-only">Event detail</span><select id="log-detail"><option value="significant">Significant events</option><option value="all">All events</option></select></label>
+              <label class="log-issue-filter"><span>Issue</span><input id="log-issue" type="search" list="log-issue-options" maxlength="200" placeholder="All issues" autocomplete="off"></label>
+              <datalist id="log-issue-options"></datalist>
               <label class="level"><span class="sr-only">Log level</span><select id="log-level"><option value="">All levels</option><option>Trace</option><option>Debug</option><option>Information</option><option>Warning</option><option>Error</option><option>Critical</option></select></label>
               <a class="button primary" id="log-export" href="/api/v1/logs/export" download><i class="icon i-download" aria-hidden="true"></i> Export NDJSON</a>
             </div>
             <div class="log-status">
               <label class="toggle"><input id="log-follow" type="checkbox" role="switch"><span aria-hidden="true"></span>Follow live</label>
               <span class="stream-badge" id="stream-state" role="status"></span>
-              <button id="log-issue" class="filter-chip" hidden></button>
               <span id="log-count"></span>
               <button class="button log-refresh" id="log-refresh" aria-label="Refresh logs" title="Refresh logs"><i class="icon i-refresh" aria-hidden="true"></i></button>
             </div>

@@ -47,7 +47,8 @@ function route() {
   el("page-subtitle").textContent = subtitle;
   document.title = title + " · Symphony Control Room";
   actions();
-  showLogs(view === "logs", new URLSearchParams(search).get("issue") || "");
+  const logParams = new URLSearchParams(search);
+  showLogs(view === "logs", logParams.get("issue") || "", logParams.get("detail"));
   if (view === "config") void openConfig(identifier);
   if (view === "issues") {
     let id;
@@ -85,6 +86,10 @@ async function load(refresh = false) {
     if (r.status === "rejected") throw r.reason;
     if (s.status === "rejected") throw s.reason;
     runtime = r.value.data; snapshot = s.value.data;
+    const knownIssues = new Map([...snapshot.tracked.recently_updated, ...snapshot.running, ...snapshot.retrying]
+      .map(issue => [issue.issue_identifier, issue.title || ""]));
+    renderPanel("log-issue-options", [...knownIssues].map(([id, title]) =>
+      `<option value="${html(id)}">${html(title)}</option>`).join(""));
     el("dashboard-alert").textContent = "";
     if (view === "issues") {
       const id = listSelection();

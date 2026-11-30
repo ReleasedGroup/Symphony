@@ -42,7 +42,7 @@ public sealed class RuntimeStateService(
             .OrderByDescending(entry => entry.UpdatedAtUtc ?? entry.CachedAtUtc)
             .ToList();
         var recentActivity = await GetRecentVisibleEventLogEntriesAsync(
-            dbContext.EventLog.AsNoTracking(),
+            DashboardEventPresentation.Significant(dbContext),
             limit: 24,
             cancellationToken);
         var leases = (await dbContext.InstanceLeases
@@ -202,13 +202,13 @@ public sealed class RuntimeStateService(
             .AsNoTracking()
             .SingleOrDefaultAsync(entry => entry.Identifier == issueIdentifier, cancellationToken);
         var recentEvents = await GetRecentVisibleEventLogEntriesAsync(
-            dbContext.EventLog
-                .AsNoTracking()
+            DashboardEventPresentation.Significant(dbContext)
                 .Where(entry => entry.IssueIdentifier == issueIdentifier),
             limit: 20,
             cancellationToken);
 
-        if (latestRun is null && workspaceRecord is null && retryEntry is null && issueCache is null && recentEvents.Count == 0)
+        if (latestRun is null && workspaceRecord is null && retryEntry is null && issueCache is null && recentEvents.Count == 0 &&
+            !await dbContext.EventLog.AnyAsync(entry => entry.IssueIdentifier == issueIdentifier, cancellationToken))
         {
             return (false, null);
         }
@@ -313,50 +313,17 @@ public sealed class RuntimeStateService(
         int limit,
         CancellationToken cancellationToken)
     {
-        const int minimumBatchSize = 32;
-        var batchSize = Math.Max(limit * 2, minimumBatchSize);
-        var offset = 0;
-        var visibleEntries = new List<EventLogEntity>(limit);
-
-        while (visibleEntries.Count < limit)
-        {
-            var batch = await query
-                // SQLite cannot order DateTimeOffset columns directly, so page by the
-                // append-only identity and restore timestamp ordering inside the bounded batch.
-                .OrderByDescending(entry => entry.Id)
-                .Skip(offset)
-                .Take(batchSize)
-                .ToListAsync(cancellationToken);
-
-            if (batch.Count == 0)
+        // SQLite cannot order DateTimeOffset directly. Sort the newest matching batch by
+        // timestamp and project only the display fields so protocol payloads stay in SQLite.
+        var recent = await query
+            .OrderByDescending(entry => entry.Id)
+            .Take(Math.Max(limit * 2, 32))
+            .Select(entry => new EventLogEntity
             {
-                break;
-            }
-
-            foreach (var entry in batch
-                .OrderByDescending(entry => entry.OccurredAtUtc)
-                .ThenByDescending(entry => entry.Id))
-            {
-                if (!DashboardEventPresentation.ShouldInclude(entry.EventName, entry.Message))
-                {
-                    continue;
-                }
-
-                visibleEntries.Add(entry);
-                if (visibleEntries.Count == limit)
-                {
-                    break;
-                }
-            }
-
-            if (batch.Count < batchSize)
-            {
-                break;
-            }
-
-            offset += batch.Count;
-        }
-
-        return visibleEntries;
+                Id = entry.Id, IssueId = entry.IssueId, IssueIdentifier = entry.IssueIdentifier, SessionId = entry.SessionId,
+                OccurredAtUtc = entry.OccurredAtUtc, Level = entry.Level, EventName = entry.EventName, Message = entry.Message
+            })
+            .ToListAsync(cancellationToken);
+        return recent.OrderByDescending(entry => entry.OccurredAtUtc).ThenByDescending(entry => entry.Id).Take(limit).ToList();
     }
 }

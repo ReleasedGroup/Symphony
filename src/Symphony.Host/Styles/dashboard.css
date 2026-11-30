@@ -185,11 +185,15 @@ dialog input { margin-top: 4px; }
 .search input { width: 100%; min-width: 0; padding: 8px 0; border: none; background: transparent; }
 .search:focus-within { outline: 2px solid #248878; }.search input:focus { outline: none; }
 .search .icon { font-size: 16px; color: var(--muted); }
-.level select { height: 36px; max-width: 100%; border: 1px solid #c8d4c9; padding: 0 8px; background: white; border-radius: 7px; }
+.log-toolbar select { height: 36px; max-width: 100%; border: 1px solid #c8d4c9; padding: 0 8px; background: white; border-radius: 7px; }
 .log-status { padding: 4px 15px; flex-wrap: wrap; justify-content: start; background: #f4f7f2; border-block: 1px solid var(--line); color: var(--muted); font-size: 12px; }
 #log-count { margin-left: auto; font-variant-numeric: tabular-nums; }
 .button.log-refresh { min-height: 32px; width: 32px; padding: 0; }
-.filter-chip { display: inline-flex; align-items: center; min-height: 28px; padding: 2px 9px; max-width: 100%; overflow-wrap: anywhere; border: 1px solid #a7c9b2; border-radius: 15px; background: #e5f2e7; color: var(--green); font-weight: 620; }
+.log-issue-filter { display: flex; align-items: center; gap: 7px; padding: 0 9px; border: 1px solid #c8d4c9; border-radius: 7px; }
+.log-issue-filter span { font-size: 12px; font-weight: 620; color: var(--muted); }
+.log-issue-filter input { width: 96px; min-width: 0; height: 34px; border: none; background: transparent; }
+.log-issue-filter:focus-within { outline: 2px solid #248878; }
+.log-issue-filter input:focus { outline: none; }
 .with-drawer { height: 100dvh; min-height: 0; overflow: hidden; }
 .with-drawer .workspace { display: grid; grid-template-rows: auto minmax(0,1fr) auto; min-height: 0; }
 .with-drawer main { width: 100%; min-height: 0; overflow: auto; scrollbar-gutter: stable; }
@@ -201,7 +205,8 @@ dialog input { margin-top: 4px; }
 .drawer-head .icon-button { font-size: 20px; line-height: 1; padding: 0; min-height: 32px; width: 32px; border-color: #527365; background: transparent; color: white; }
 .drawer-head .icon-button:hover { background: #275341; color: white; }
 #drawer-content .log-panel { border: 0; border-radius: 0; box-shadow: none; }
-#drawer-content .log-toolbar { display: none; }
+#drawer-content .log-toolbar { padding: 5px 15px; gap: 8px; }
+#drawer-content .log-toolbar .search, #drawer-content .log-toolbar .level, #drawer-content #log-export { display: none; }
 #drawer-content .log-scroll { height: clamp(96px,19dvh,220px); }
 #drawer-content .log-table td,#drawer-content .log-table th { padding-block: 6px; }
 #drawer-filters { min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; color: #c9e4d5; font-size: 12px; }
@@ -251,7 +256,9 @@ dialog input { margin-top: 4px; }
   .metric small { font-size: 11px; }.overview-grid,.issue-grid { grid-template-columns: minmax(0,1fr); }
   .activity-list li { grid-template-columns: 23px minmax(0,1fr) auto; gap: 6px; }.activity-list time { font-size: 10px; }
   .editor { padding: 12px; }.editor-actions { gap: 5px; }.editor-actions .button { padding-inline: 10px; }
-  .log-toolbar { padding: 11px; }.search { flex-basis: 145px; }.log-table,.log-table tbody { display: block; width: 100%; }
+  .log-toolbar { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); padding: 11px; }
+  .log-toolbar .search { grid-column: 1 / -1; }.log-toolbar select,.log-issue-filter input { width: 100%; }
+  #drawer-content .log-toolbar { padding: 6px 10px; }.log-table,.log-table tbody { display: block; width: 100%; }
   .log-table thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
   .log-table tr { display: grid; grid-template-columns: auto 1fr; align-items: baseline; gap: 5px 8px; padding: 11px 13px; border-bottom: 1px solid var(--line); }
   .log-table td { padding: 0; border: 0; }.log-table td:nth-child(n+3) { grid-column: 1 / -1; width: 100%; }
@@ -279,6 +286,8 @@ dialog input { margin-top: 4px; }
 @media (max-width: 365px) {
   .dashboard-rail nav { display: grid; grid-template-columns: repeat(3,minmax(0,1fr)); gap: 2px; }
   .dashboard-rail nav a { flex-direction: row; justify-content: center; gap: 5px; }
+  #view-logs .log-detail-filter, #view-logs #log-export { grid-column: 1 / -1; }
+  #drawer-content .log-toolbar { grid-template-columns: minmax(max-content, 1fr) minmax(0, 1fr); }
 }
 @media (prefers-reduced-motion: reduce) { *,*::before,*::after { scroll-behavior: auto !important; } }
 .i-layout-dashboard::before { content: "\f02c"; }

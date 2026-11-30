@@ -1468,6 +1468,12 @@ If implemented:
 
 - Treat them as observability-only output.
 - Do not make orchestrator logic depend on humanized strings.
+- The dashboard activity feed, issue timeline and operator journal default to significant events.
+  Include warnings, errors, critical events and meaningful work transitions. Routine protocol
+  notifications, streamed fragments and debug output remain available in the journal's all-events view.
+- Apply journal detail and exact issue filters consistently to snapshots, live updates and exports.
+  Select matching records before enforcing the display limit. Resume live delivery across filtered
+  records using the durable journal cursor.
 
 ### 13.7 Optional HTTP Server Extension
 
@@ -2227,6 +2233,8 @@ Unless otherwise noted, Sections 17.1 through 17.7 are `Core Conformance`. Bulle
   not affect correctness
 - If humanized event summaries are implemented, they cover key wrapper/agent event classes without
   changing orchestrator behavior
+- A burst of routine notifications leaves earlier significant events visible. The all-events journal
+  can retrieve the retained notifications for an exact issue, and rate-limit accounting still reflects them.
 
 ### 17.7 CLI and Host Lifecycle
 
