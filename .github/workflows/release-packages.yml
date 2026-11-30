@@ -4,12 +4,59 @@ on:
   release:
     types:
       - published
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: Exact tag of the published GitHub release to recover
+        required: true
+        type: string
+
+env:
+  RELEASE_TAG: ${{ github.event.release.tag_name || inputs.release_tag }}
+
+concurrency:
+  group: release-packages-${{ github.event.release.tag_name || inputs.release_tag }}
+  cancel-in-progress: false
 
 permissions:
   contents: read
 
 jobs:
+  resolve-release:
+    runs-on: ubuntu-latest
+    outputs:
+      commit: ${{ steps.release.outputs.commit }}
+      release_id: ${{ steps.release.outputs.release_id }}
+      version: ${{ steps.release.outputs.version }}
+      version_prefix: ${{ steps.release.outputs.version_prefix }}
+      version_suffix: ${{ steps.release.outputs.version_suffix }}
+    steps:
+      - name: Checkout release tooling
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Resolve published release and tagged commit
+        id: release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          python3 deploy/package/release-version.py "$RELEASE_TAG" >> "$GITHUB_OUTPUT"
+          if ! release_id=$(gh api "repos/$GITHUB_REPOSITORY/releases/tags/$RELEASE_TAG" |
+            jq -er --arg tag "$RELEASE_TAG" 'select(.tag_name == $tag and .draft == false) | .id'); then
+            echo "::error::No published GitHub release has the exact tag $RELEASE_TAG."
+            exit 1
+          fi
+          commit=$(gh api "repos/$GITHUB_REPOSITORY/commits/refs/tags/$RELEASE_TAG" --jq '.sha')
+          if [[ ! "$commit" =~ ^[0-9a-f]{40}$ || ( "$GITHUB_EVENT_NAME" == release && "$commit" != "$GITHUB_SHA" ) ]]; then
+            echo "::error::Could not verify the source commit for release $RELEASE_TAG."
+            exit 1
+          fi
+          printf 'release_id=%s\ncommit=%s\n' "$release_id" "$commit" >> "$GITHUB_OUTPUT"
+
   validate:
+    needs: resolve-release
     runs-on: ${{ matrix.runner }}
     strategy:
       fail-fast: false
@@ -19,6 +66,8 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.resolve-release.outputs.commit }}
 
       - name: Validate Marketplace plan tracking ID before release
         if: runner.os == 'Linux'
@@ -41,7 +90,7 @@ jobs:
         run: dotnet test Symphony.slnx --configuration Release --no-build
 
   package:
-    needs: validate
+    needs: [resolve-release, validate]
     runs-on: ${{ matrix.runner }}
     strategy:
       fail-fast: false
@@ -69,30 +118,13 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.resolve-release.outputs.commit }}
 
       - name: Setup .NET
         uses: actions/setup-dotnet@v4
         with:
           dotnet-version: 10.0.x
-
-      - name: Derive release version
-        id: version
-        shell: pwsh
-        env:
-          RELEASE_TAG: ${{ github.event.release.tag_name }}
-        run: |
-          $tag = $env:RELEASE_TAG
-          if ($tag.StartsWith('v', [System.StringComparison]::OrdinalIgnoreCase)) {
-            $tag = $tag.Substring(1)
-          }
-
-          if ($tag -notmatch '^(?<prefix>\d+\.\d+\.\d+)(?:-(?<suffix>[0-9A-Za-z\.-]+))?$') {
-            throw "Release tag '$tag' must look like v1.2.3 or v1.2.3-rc.1."
-          }
-
-          "version=$tag" >> $env:GITHUB_OUTPUT
-          "version_prefix=$($Matches.prefix)" >> $env:GITHUB_OUTPUT
-          "version_suffix=$($Matches.suffix)" >> $env:GITHUB_OUTPUT
 
       - name: Restore host project for runtime
         shell: pwsh
@@ -101,10 +133,9 @@ jobs:
       - name: Publish release bundle
         shell: pwsh
         env:
-          SYMPHONY_VERSION: ${{ steps.version.outputs.version }}
-          RELEASE_TAG: ${{ github.event.release.tag_name }}
-          SYMPHONY_VERSION_PREFIX: ${{ steps.version.outputs.version_prefix }}
-          SYMPHONY_VERSION_SUFFIX: ${{ steps.version.outputs.version_suffix }}
+          SYMPHONY_VERSION: ${{ needs.resolve-release.outputs.version }}
+          SYMPHONY_VERSION_PREFIX: ${{ needs.resolve-release.outputs.version_prefix }}
+          SYMPHONY_VERSION_SUFFIX: ${{ needs.resolve-release.outputs.version_suffix }}
         run: |
           $publishDir = Join-Path $PWD "artifacts/publish/${{ matrix.rid }}"
           $arguments = @(
@@ -138,7 +169,7 @@ jobs:
         id: archive
         shell: pwsh
         env:
-          SYMPHONY_VERSION: ${{ steps.version.outputs.version }}
+          SYMPHONY_VERSION: ${{ needs.resolve-release.outputs.version }}
         run: |
           $publishDir = Join-Path $PWD "artifacts/publish/${{ matrix.rid }}"
           $archiveBaseName = "Symphony-$env:SYMPHONY_VERSION-${{ matrix.rid }}"
@@ -174,7 +205,7 @@ jobs:
             ${{ steps.archive.outputs.checksum_path }}
 
   publish-container:
-    needs: validate
+    needs: [resolve-release, validate]
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -185,22 +216,22 @@ jobs:
       - name: Checkout release source
         uses: actions/checkout@v4
         with:
+          ref: ${{ needs.resolve-release.outputs.commit }}
           persist-credentials: false
 
       - name: Build, verify and push the release container
         id: image
         shell: bash
         env:
-          RELEASE_TAG: ${{ github.event.release.tag_name }}
+          RELEASE_COMMIT: ${{ needs.resolve-release.outputs.commit }}
           GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -euo pipefail
-          [[ "$RELEASE_TAG" =~ ^v?[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ && ${#RELEASE_TAG} -le 128 ]]
           repository="ghcr.io/${GITHUB_REPOSITORY,,}-marketplace"
           tagged="$repository:$RELEASE_TAG"
           docker build --build-arg "SYMPHONY_RELEASE_TAG=$RELEASE_TAG" --platform linux/amd64 --tag "$tagged" \
             --label "org.opencontainers.image.source=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" \
-            --label "org.opencontainers.image.revision=$GITHUB_SHA" \
+            --label "org.opencontainers.image.revision=$RELEASE_COMMIT" \
             --label "org.opencontainers.image.version=$RELEASE_TAG" .
           bash deploy/container/smoke-test.sh "$tagged" "$RELEASE_TAG"
 
@@ -216,7 +247,7 @@ jobs:
           printf 'Published image: `%s`\n' "$ref" >> "$GITHUB_STEP_SUMMARY"
 
   verify-container:
-    needs: publish-container
+    needs: [resolve-release, publish-container]
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -225,12 +256,12 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
+          ref: ${{ needs.resolve-release.outputs.commit }}
           persist-credentials: false
       - name: Verify the published digest anonymously
         id: verify
         shell: bash
         env:
-          RELEASE_TAG: ${{ github.event.release.tag_name }}
           PUBLISHED_IMAGE: ${{ needs.publish-container.outputs.image }}
         run: |
           set -euo pipefail
@@ -258,7 +289,7 @@ jobs:
           printf 'image=%s\n' "$ref" >> "$GITHUB_OUTPUT"
 
   package-azure-marketplace:
-    needs: [validate, verify-container]
+    needs: [resolve-release, validate, verify-container]
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -266,6 +297,8 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.resolve-release.outputs.commit }}
 
       - name: Test Azure Marketplace package
         working-directory: deploy/azure-marketplace
@@ -298,7 +331,7 @@ jobs:
   publish-release:
     permissions:
       contents: write
-    needs: [package, package-azure-marketplace]
+    needs: [resolve-release, package, package-azure-marketplace]
     runs-on: ubuntu-latest
 
     steps:
@@ -310,7 +343,18 @@ jobs:
           path: release-assets
 
       - name: Attach archives to GitHub Release
-        uses: softprops/action-gh-release@v2
-        with:
-          tag_name: ${{ github.event.release.tag_name }}
-          files: release-assets/*
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EXPECTED_RELEASE_ID: ${{ needs.resolve-release.outputs.release_id }}
+          RELEASE_COMMIT: ${{ needs.resolve-release.outputs.commit }}
+        run: |
+          set -euo pipefail
+          release_id=$(gh api "repos/$GITHUB_REPOSITORY/releases/tags/$RELEASE_TAG" |
+            jq -er --arg tag "$RELEASE_TAG" 'select(.tag_name == $tag and .draft == false) | .id')
+          commit=$(gh api "repos/$GITHUB_REPOSITORY/commits/refs/tags/$RELEASE_TAG" --jq '.sha')
+          if [[ "$release_id" != "$EXPECTED_RELEASE_ID" || "$commit" != "$RELEASE_COMMIT" ]]; then
+            echo "::error::Release $RELEASE_TAG or its tagged commit changed during packaging."
+            exit 1
+          fi
+          gh release upload "$RELEASE_TAG" release-assets/* --repo "$GITHUB_REPOSITORY" --clobber

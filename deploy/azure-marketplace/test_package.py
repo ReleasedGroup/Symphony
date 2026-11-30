@@ -304,10 +304,29 @@ secret() { test "$1" = .githubWriteSecret; printf '%s' override-fixture; }
                        if line.strip().startswith('repository="ghcr.io/')]
         self.assertEqual(assignments, ['repository="ghcr.io/${GITHUB_REPOSITORY,,}-marketplace"'])
 
+    def test_release_tag_versions_for_bundles_and_container(self):
+        parser = package.ROOT.parent / 'package' / 'release-version.py'
+        for tag, prefix, suffix in (
+            ('V0.1.29', '0.1.29', ''), ('v1.2.3', '1.2.3', ''),
+            ('1.2.3', '1.2.3', ''), ('V1.2.3-RC.1', '1.2.3', 'RC.1'),
+            ('v1.2.3-' + 'a' * 121, '1.2.3', 'a' * 121),
+        ):
+            with self.subTest(tag=tag):
+                result = subprocess.run([sys.executable, parser, tag], check=True, capture_output=True, text=True)
+                version = f'{prefix}-{suffix}' if suffix else prefix
+                self.assertEqual(result.stdout.splitlines(),
+                                 [f'version={version}', f'version_prefix={prefix}', f'version_suffix={suffix}'])
+        for tag in ('', 'vv1.2.3', 'v1.2', 'v1.2.3-', '1.2.3+build', 'V1.2.3\n', 'v1.2.3-' + 'a' * 122):
+            with self.subTest(tag=tag):
+                result = subprocess.run([sys.executable, parser, tag], capture_output=True, text=True)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn('Invalid release tag', result.stderr)
+                self.assertEqual(result.stdout, '')
+
     def test_failed_anonymous_check_retries_without_publishing(self):
         workflow = (package.ROOT.parents[1] / '.github/workflows/release-packages.yml').read_text()
         verify = workflow.split('\n  verify-container:\n', 1)[1].split('\n  package-azure-marketplace:', 1)[0]
-        self.assertIn('needs: publish-container', verify)
+        self.assertIn('needs: [resolve-release, publish-container]', verify)
         self.assertIn('needs.publish-container.outputs.image', verify)
         self.assertIn('pull --platform linux/amd64 "$ref"', verify)
         self.assertNotIn(' push ', verify)

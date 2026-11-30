@@ -14,10 +14,21 @@ GitHub Releases now build versioned bundles for:
 
 Each bundle is stamped from the release tag and attached back to the published GitHub Release.
 
-The release workflow expects tags in one of these forms:
+The release workflow accepts `v1.2.3`, `V1.2.3`, or `1.2.3`, including prereleases
+such as `V1.2.3-rc.1`. The container tag and `Symphony --version` preserve the
+exact GitHub tag. Bundle filenames omit the leading `v` or `V`.
 
-- `v1.2.3`
-- `v1.2.3-rc.1`
+If a packaging workflow failed and its fix has since merged to `main`, run the
+updated workflow against the existing published release. For example, from the
+Symphony repository, run the following command for `V0.1.29`.
+
+```sh
+gh workflow run release-packages.yml --ref main -f release_tag=V0.1.29
+```
+
+This rebuilds the installers and Marketplace image from the commit identified by
+the release tag and attaches the verified assets to the same GitHub release.
+GitHub’s **Re-run jobs** button uses the workflow from the original run.
 
 ## First-Run Setup
 
