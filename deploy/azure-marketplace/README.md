@@ -134,6 +134,7 @@ When the worker requests a merge, the publisher verifies the assigned issue, rep
 | GitHub condition | Worker behavior |
 | --- | --- |
 | Conflicting or behind the base | Continue on the existing PR. Read `github_merge_conflicts` with the PR number and both current SHAs. Inspect the merged text, common ancestor, PR head or base for each reported path. |
+| Unsupported conflict | Report the affected paths and reason. Release the worker slot at the end of the turn and revisit the PR on the polling interval. |
 | Draft | Wait for the PR to become ready for review. |
 | Failed checks | Read `github_pull_request` for the failed checks, links and available annotations at that head. Address the failure on the same PR. |
 | Pending checks, pending mergeability or required review | Finish the turn and recheck the submitted head and base on the configured polling interval. |

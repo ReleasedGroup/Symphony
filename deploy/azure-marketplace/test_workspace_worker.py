@@ -1,5 +1,6 @@
 import base64
 import importlib.util
+import io
 import json
 import os
 from pathlib import Path
@@ -23,9 +24,23 @@ def load(name, file):
 
 files = load("worker_files", "workspace-files.py")
 config = load("worker_config", "workspace_config.py")
+mcp = load("worker_mcp", "workspace-mcp.py")
 
 
 class WorkspaceWorkerTests(unittest.TestCase):
+    def test_conflict_preview_only_defers_the_worker_for_unsupported_resolutions(self):
+        frame = {"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                 "params": {"name": "github_merge_conflicts", "arguments": {"number": 3, "headSha": "a"*40, "baseSha": "b"*40}}}
+        for unsupported in ([], ["protected path or non-regular file"]):
+            stdin = io.TextIOWrapper(io.BytesIO((json.dumps(frame) + "\n").encode()))
+            stdout = io.StringIO()
+            preview = {"result": {"conflicts": ["file"], "unsupported": unsupported}}
+            with patch.object(mcp.sys, "stdin", stdin), patch.object(mcp.sys, "stdout", stdout), patch.object(mcp, "call", return_value=preview):
+                mcp.serve("11")
+            result = json.loads(stdout.getvalue())["result"]
+            self.assertFalse(result["isError"])
+            self.assertEqual(result.get("structuredContent"), {"symphonyMergeState": "unsupported_conflict"} if unsupported else None)
+
     def test_upgrade_only_replaces_the_previous_stock_codex_instructions(self):
         with tempfile.TemporaryDirectory() as tmp:
             instance, baseline = Path(tmp) / 'config.toml', Path(tmp) / 'installed.toml'

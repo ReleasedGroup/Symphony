@@ -651,7 +651,8 @@ Important nuance:
 - A draft or failed head check also yields at the end of the current turn. Failed checks expose
   diagnostics for the worker to act on. Conflicts and an out-of-date branch keep the worker
   available to reconcile its existing PR against the live base. A changed head needs a new merge
-  request and fresh GitHub verification.
+  request and fresh GitHub verification. If Git reports a conflict outside the publisher's
+  supported resolution types, the worker reports that blocker and yields on the polling interval.
 
 ### 7.2 Run Attempt Lifecycle
 

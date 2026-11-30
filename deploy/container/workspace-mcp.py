@@ -120,7 +120,9 @@ def serve(worktree):
                 if "revision" in item:
                     content.append({"type": "text", "text": json.dumps({"revision": item["revision"]})})
             response["result"] = {"isError": failed, "content": content}
-            if not failed and params["name"] in {"github_propose", "github_resume_work"}:
+            if not failed and params["name"] == "github_merge_conflicts" and reply["result"].get("unsupported"):
+                response["result"]["structuredContent"] = {"symphonyMergeState": "unsupported_conflict"}
+            elif not failed and params["name"] in {"github_propose", "github_resume_work"}:
                 outcome = reply["result"]
                 if params["name"] == "github_resume_work":
                     outcome = outcome.get("merge") or {}

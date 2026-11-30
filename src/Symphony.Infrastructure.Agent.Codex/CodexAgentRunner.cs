@@ -397,6 +397,7 @@ public sealed partial class CodexAgentRunner(
                     {
                         "draft" => ("pull_request_is_draft", "GitHub marks this PR as a draft."),
                         "checks_failed" => ("pull_request_checks_failed", "GitHub checks failed on the current PR head."),
+                        "unsupported_conflict" => ("pull_request_resolution_unavailable", "The PR contains a conflict the publisher cannot resolve."),
                         _ => ("waiting_for_pull_request_checks", "GitHub merge is waiting for checks or review.")
                     };
                     await ReportUpdateAsync(onUpdate, new AgentRunUpdate(eventType,
@@ -573,11 +574,11 @@ public sealed partial class CodexAgentRunner(
                 if (request.YieldForMarketplaceMerge && eventName == "item/completed" &&
                     GetOptionalString(message, "params", "item", "type") == "mcpToolCall" &&
                     GetOptionalString(message, "params", "item", "server") == "symphony_workspace" &&
-                    GetOptionalString(message, "params", "item", "tool") is "github_propose" or "github_resume_work" &&
+                    GetOptionalString(message, "params", "item", "tool") is "github_propose" or "github_resume_work" or "github_merge_conflicts" &&
                     GetOptionalString(message, "params", "item", "status") == "completed")
                 {
                     var state = GetOptionalString(message, "params", "item", "result", "structuredContent", "symphonyMergeState");
-                    if (state is "waiting_for_checks" or "draft" or "checks_failed")
+                    if (state is "waiting_for_checks" or "draft" or "checks_failed" or "unsupported_conflict")
                     {
                         deferredMergeState = state;
                     }
