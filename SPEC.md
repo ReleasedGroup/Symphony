@@ -1459,6 +1459,9 @@ Rate-limit tracking:
 
 - Track the latest rate-limit payload seen in any agent update.
 - Any human-readable presentation of rate-limit data is implementation-defined.
+- The control room shows provider-reported windows, utilization and resets when supplied. Missing
+  quota measurements are displayed as unavailable. Recent token rates use changes in cumulative
+  counters over the elapsed interval between snapshots. Lifetime averages use cumulative agent runtime.
 
 ### 13.6 Humanized Agent Event Summaries (Optional)
 
@@ -1474,6 +1477,8 @@ If implemented:
 - Apply journal detail and exact issue filters consistently to snapshots, live updates and exports.
   Select matching records before enforcing the display limit. Resume live delivery across filtered
   records using the durable journal cursor.
+- Render ages of recorded activity against the host snapshot time. Clamp a record ahead of that
+  snapshot to just now. Scheduled retry and provider reset times can point into the future.
 
 ### 13.7 Optional HTTP Server Extension
 

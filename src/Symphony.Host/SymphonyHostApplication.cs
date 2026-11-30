@@ -394,7 +394,8 @@ internal static class SymphonyHostApplication
                 {
                     name = SymphonyProductInfo.Name,
                     version = SymphonyProductInfo.DisplayVersion,
-                    releaseTag = SymphonyProductInfo.ReleaseTag
+                    releaseTag = SymphonyProductInfo.ReleaseTag,
+                    azureMarketplace = app.Services.GetService<MarketplaceWorkflowPolicy>() is not null
                 },
                 runtimeDefaults = new
                 {

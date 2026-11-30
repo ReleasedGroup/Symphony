@@ -1,4 +1,5 @@
 using System.Text.Json;
+using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
 using Symphony.Core.Models;
 using Symphony.Infrastructure.Persistence.Sqlite;
@@ -12,8 +13,36 @@ public sealed class RuntimeStateService(
 {
     public async Task<object> GetStateAsync(CancellationToken cancellationToken)
     {
+        if (dbContext.Database.CurrentTransaction is not null)
+            return await ReadStateAsync(cancellationToken);
+
+        // A cleanup transfers tokens, runtime and the latest quota in one transaction.
+        // Read one consistent snapshot across those tables without acquiring a writer lock.
+        await dbContext.Database.OpenConnectionAsync(cancellationToken);
+        try
+        {
+            var connection = (SqliteConnection)dbContext.Database.GetDbConnection();
+            await using var read = connection.BeginTransaction(deferred: true);
+            await using var enlisted = await dbContext.Database.UseTransactionAsync(read, cancellationToken);
+            var state = await ReadStateAsync(cancellationToken);
+            await read.CommitAsync(cancellationToken);
+            return state;
+        }
+        finally { await dbContext.Database.CloseConnectionAsync(); }
+    }
+
+    private async Task<object> ReadStateAsync(CancellationToken cancellationToken)
+    {
         var generatedAt = timeProvider.GetUtcNow();
-        var retiredTotals = await dbContext.RuntimeTotals.AsNoTracking().SingleAsync(cancellationToken);
+        var totals = await dbContext.RuntimeTotals.AsNoTracking().Select(retired => new
+        {
+            InputTokens = retired.InputTokens + dbContext.Runs.Sum(run => (long)run.InputTokens),
+            OutputTokens = retired.OutputTokens + dbContext.Runs.Sum(run => (long)run.OutputTokens),
+            TotalTokens = retired.TotalTokens + dbContext.Runs.Sum(run => (long)run.TotalTokens),
+            retired.SecondsRunning,
+            retired.RateLimitsEventId,
+            retired.RateLimitsJson
+        }).SingleAsync(cancellationToken);
         var runningRuns = (await dbContext.Runs
             .AsNoTracking()
             .Where(run => run.Status == RunStatusNames.Running)
@@ -32,10 +61,9 @@ public sealed class RuntimeStateService(
             .AsNoTracking()
             .Where(entry => entry.EventName == "rate_limits_updated" && entry.DataJson != null)
             .OrderByDescending(entry => entry.Id)
+            .Select(entry => new { entry.Id, entry.DataJson, entry.OccurredAtUtc })
             .FirstOrDefaultAsync(cancellationToken);
-        var latestRateLimitsJson = latestRateLimits is not null && latestRateLimits.Id > retiredTotals.RateLimitsEventId
-            ? latestRateLimits.DataJson
-            : retiredTotals.RateLimitsJson;
+        var currentLimits = latestRateLimits?.Id > totals.RateLimitsEventId ? latestRateLimits : null;
         var issueCacheEntries = (await dbContext.IssueCache
             .AsNoTracking()
             .ToListAsync(cancellationToken))
@@ -55,7 +83,7 @@ public sealed class RuntimeStateService(
         var runningIssueIds = runningRuns.Select(run => run.IssueId).ToHashSet(StringComparer.Ordinal);
         var retryIssueIds = retryEntries.Select(entry => entry.IssueId).ToHashSet(StringComparer.Ordinal);
 
-        var secondsRunning = retiredTotals.SecondsRunning + attempts.Sum(attempt =>
+        var secondsRunning = totals.SecondsRunning + attempts.Sum(attempt =>
             RunAttemptRuntime.CalculateSeconds(attempt.StartedAtUtc, attempt.CompletedAtUtc, attempt.Status, generatedAt));
 
         return new
@@ -164,21 +192,13 @@ public sealed class RuntimeStateService(
             },
             codex_totals = new
             {
-                input_tokens = retiredTotals.InputTokens + runningRuns.Sum(run => (long)run.InputTokens) + await dbContext.Runs
-                    .AsNoTracking()
-                    .Where(run => run.Status != RunStatusNames.Running)
-                    .SumAsync(run => (long)run.InputTokens, cancellationToken),
-                output_tokens = retiredTotals.OutputTokens + runningRuns.Sum(run => (long)run.OutputTokens) + await dbContext.Runs
-                    .AsNoTracking()
-                    .Where(run => run.Status != RunStatusNames.Running)
-                    .SumAsync(run => (long)run.OutputTokens, cancellationToken),
-                total_tokens = retiredTotals.TotalTokens + runningRuns.Sum(run => (long)run.TotalTokens) + await dbContext.Runs
-                    .AsNoTracking()
-                    .Where(run => run.Status != RunStatusNames.Running)
-                    .SumAsync(run => (long)run.TotalTokens, cancellationToken),
+                input_tokens = totals.InputTokens,
+                output_tokens = totals.OutputTokens,
+                total_tokens = totals.TotalTokens,
                 seconds_running = Math.Round(secondsRunning, 3)
             },
-            rate_limits = ParseJsonValue(latestRateLimitsJson)
+            rate_limits = ParseJsonValue(currentLimits?.DataJson ?? totals.RateLimitsJson),
+            rate_limits_reported_at = currentLimits?.OccurredAtUtc
         };
     }
 

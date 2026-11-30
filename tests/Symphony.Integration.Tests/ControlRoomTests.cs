@@ -1,3 +1,4 @@
+using System.Data.Common;
 using System.Net;
 using System.Net.Http.Json;
 using System.Security.Cryptography;
@@ -8,6 +9,7 @@ using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Hosting.Server;
 using Microsoft.AspNetCore.Hosting.Server.Features;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.Extensions.DependencyInjection;
 using Symphony.Host.Services;
 using Symphony.Infrastructure.Persistence.Sqlite;
@@ -17,6 +19,71 @@ namespace Symphony.Integration.Tests;
 
 public class ControlRoomTests
 {
+    [Fact]
+    [Trait("Spec", "17.6")]
+    public async Task UsageSnapshotStaysConsistentDuringTerminalCleanup()
+    {
+        var dir = Directory.CreateTempSubdirectory();
+        try
+        {
+            var connection = $"Data Source={Path.Combine(dir.FullName, "usage.db")};Cache=Private;Pooling=False;Default Timeout=3";
+            var options = new DbContextOptionsBuilder<SymphonyDbContext>().UseSqlite(connection);
+            await using var writer = new SymphonyDbContext(options.Options);
+            await writer.Database.MigrateAsync();
+            await writer.Database.ExecuteSqlRawAsync("PRAGMA journal_mode=WAL");
+            var at = DateTimeOffset.UtcNow;
+            writer.Runs.Add(new RunEntity { Id = "r", IssueId = "i", IssueIdentifier = "#1", Status = "completed", TotalTokens = 120 });
+            writer.RunAttempts.Add(new RunAttemptEntity { Id = "a", RunId = "r", IssueId = "i", Status = "completed",
+                StartedAtUtc = at.AddMinutes(-1), CompletedAtUtc = at });
+            var quota = new EventLogEntity { EventName = "rate_limits_updated", DataJson = """{"remaining":42}""", OccurredAtUtc = at };
+            writer.EventLog.Add(quota);
+            await writer.SaveChangesAsync();
+
+            async Task Retire(CancellationToken ct)
+            {
+                await using var transaction = await writer.Database.BeginTransactionAsync(ct);
+                await writer.RuntimeTotals.ExecuteUpdateAsync(set => set.SetProperty(x => x.TotalTokens, 120L)
+                    .SetProperty(x => x.SecondsRunning, 60d).SetProperty(x => x.RateLimitsJson, quota.DataJson)
+                    .SetProperty(x => x.RateLimitsEventId, quota.Id), ct);
+                await writer.RunAttempts.ExecuteDeleteAsync(ct);
+                await writer.Runs.ExecuteDeleteAsync(ct);
+                await writer.EventLog.ExecuteDeleteAsync(ct);
+                await transaction.CommitAsync(ct);
+            }
+            var retire = new RetireBeforeAttemptRead(Retire);
+            await using var reader = new SymphonyDbContext(options.AddInterceptors(retire).Options);
+            var runtime = new RuntimeStateService(reader, TimeProvider.System);
+            var during = JsonSerializer.SerializeToElement(await runtime.GetStateAsync(default));
+            var after = JsonSerializer.SerializeToElement(await runtime.GetStateAsync(default));
+            Assert.True(retire.Retired);
+            foreach (var state in new[] { during, after })
+            {
+                Assert.Equal(120, state.GetProperty("codex_totals").GetProperty("total_tokens").GetInt64());
+                Assert.Equal(60d, state.GetProperty("codex_totals").GetProperty("seconds_running").GetDouble());
+                Assert.Equal(42, state.GetProperty("rate_limits").GetProperty("remaining").GetInt32());
+            }
+            Assert.Equal(at, during.GetProperty("rate_limits_reported_at").GetDateTimeOffset());
+            Assert.Equal(JsonValueKind.Null, after.GetProperty("rate_limits_reported_at").ValueKind);
+        }
+        finally { dir.Delete(true); }
+    }
+
+    private sealed class RetireBeforeAttemptRead(Func<CancellationToken, Task> retire) : DbCommandInterceptor
+    {
+        public bool Retired { get; private set; }
+
+        public override async ValueTask<InterceptionResult<DbDataReader>> ReaderExecutingAsync(DbCommand command,
+            CommandEventData eventData, InterceptionResult<DbDataReader> result, CancellationToken cancellationToken = default)
+        {
+            if (!Retired && command.CommandText.Contains("FROM \"run_attempts\"", StringComparison.Ordinal))
+            {
+                Retired = true;
+                await retire(cancellationToken);
+            }
+            return result;
+        }
+    }
+
     [Theory]
     [InlineData(true, "[mcp_servers.remote.http_headers]\nAuthorization = \"private-header-value\"\n")]
     [InlineData(true, "[[profiles.extra]]\napi_key = \"private-header-value\"\n")]

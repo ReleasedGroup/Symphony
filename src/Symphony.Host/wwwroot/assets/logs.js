@@ -1,4 +1,4 @@
-import { el, html, empty, clock, request } from "./ui.js";
+import { el, html, empty, clock, shortDate, dateTime, request } from "./ui.js";
 
 const maxRows = 200, preference = "symphony.followLiveLogs";
 let following = false, drawerOpen = false, fullPage = false, surface = null;
@@ -30,7 +30,8 @@ function state(label, tone = "") {
 
 function row(e, fresh = false) {
   const level = e.level.toLowerCase();
-  return `<tr${fresh ? ' class="log-new"' : ""}><td><time title="${html(e.at)}">${clock(e.at)}</time></td>
+  const at = new Date(e.at);
+  return `<tr${fresh ? ' class="log-new"' : ""}><td><time datetime="${html(e.at)}" title="${html(dateTime(at))}">${html(clock(at))} <small>${html(shortDate(at))}</small></time></td>
     <td><span class="log-level level-${["warning","error","critical"].includes(level) ? level : "info"}">${html(e.level)}</span></td>
     <td><code>${html(e.event)}</code>${e.issue ? `<a href="#issue/${encodeURIComponent(e.issue)}">${html(e.issue)}</a>` : ""}</td>
     <td>${html(e.message)}${e.session || e.run ? `<small>${html([e.run && "Run " + e.run, e.session && "Session " + e.session].filter(Boolean).join(" · "))}</small>` : ""}</td></tr>`;

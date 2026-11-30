@@ -33,6 +33,10 @@
             <button class="button" id="refresh"><i class="icon i-refresh" aria-hidden="true"></i><span>Refresh</span></button></div></div>
         <div id="dashboard-alert" role="alert"></div>
         <p id="dashboard-loading" class="loading" role="status" hidden>Loading instance data…</p>
+        <nav id="instance-navigation" aria-label="Instance pages" hidden>
+          <a href="#instance" data-instance-view="instance">Host &amp; coordination</a>
+          <a href="#instance/rates" data-instance-view="rates">Rates &amp; limits</a>
+        </nav>
         <div id="view-overview" data-view="overview">
           <section id="metric-grid" class="metrics" aria-label="Workload metrics"></section>
           <div class="overview-grid">
@@ -70,7 +74,12 @@
           </section>
         </div>
         <div id="view-config" data-view="config" hidden></div>
-        <div id="view-instance" class="issue-grid" data-view="instance" hidden><section id="instance-status" class="panel"></section><section id="rate-limits" class="panel"></section></div>
+        <div id="view-instance" class="issue-grid" data-view="instance" hidden><section id="instance-status" class="panel"></section><section id="instance-leases" class="panel"></section></div>
+        <div id="view-rates" class="rates-grid" data-view="rates" hidden>
+          <section id="recent-throughput" class="capacity"></section>
+          <section id="lifetime-throughput" class="panel"></section>
+          <section id="rate-limits" class="panel"></section>
+        </div>
       </main>
       <aside id="log-drawer" aria-labelledby="log-drawer-title" hidden>
         <div class="drawer-head"><div><h2 id="log-drawer-title"><i class="icon i-terminal-2" aria-hidden="true"></i> Log drawer</h2><span id="drawer-filters"></span></div>

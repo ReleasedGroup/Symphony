@@ -102,13 +102,13 @@ When `--port` or `server.port` is used, Symphony binds loopback on `127.0.0.1`.
 
 ![The Symphony overview with two running agents and one scheduled retry in a sample repository](docs/images/control-room.png)
 
-**Overview** shows agent capacity, the work queue and recent activity. **Issues** opens the tracker record, worktree, retries and session history. **Instance** shows coordination leases, storage and provider limits.
+**Overview** shows agent capacity, the work queue and recent activity. **Issues** opens the tracker record, worktree, retries and session history. **Instance** shows coordination leases and storage. Open **Instance → Rates & limits** for recent input and output tokens per minute, lifetime throughput per agent minute and the latest provider quotas. Each reported quota window shows its utilization and reset time when available.
 
 **Codex settings** opens `$CODEX_HOME/config.toml` directly. Edit the full TOML or choose **Add MCP server** to add an HTTPS server and its tools to the draft. **Save changes** applies the file to new Codex sessions. Codex defaults to the service account’s `.codex` directory.
 
 **Configuration** also opens the active `WORKFLOW.md` (YAML and worker instructions), the host’s `appsettings.json`, and the Marketplace tool catalog. Each editor supports validation, atomic saves and revision conflicts. Switching files preserves unsaved drafts. Leave masked credentials in place to keep their existing values. Workflow changes apply on the next access. Restart Symphony to apply host settings consumed at startup. Environment and command-line overrides keep their normal precedence.
 
-**Live logs** shows the newest 200 matching host and worker records. **Significant events** is the default. It keeps dispatches, retries, tool results, warnings and failures visible during bursts of streaming output. Choose **All events** to include message fragments, thread status changes, rate-limit updates and diagnostic records.
+**Live logs** shows the newest 200 matching host and worker records with their local dates and times. Overview and issue timelines show how long ago an event happened using the host’s snapshot clock. **Significant events** is the default. It keeps dispatches, retries, tool results, warnings and failures visible during bursts of streaming output. Choose **All events** to include message fragments, thread status changes, rate-limit updates and diagnostic records.
 
 Use **Issue** on the log page or in the **Log drawer** to follow one exact identifier. For a GitHub issue, enter its number or select it from the suggestions. Turn on **Follow live** to stream matching records while the viewer is open. The browser remembers this choice. **Refresh logs** takes a new snapshot. The full log page also offers search, a level filter and **Export NDJSON**, which downloads all matching retained records in arrival order with available issue, run and session identifiers.
 

@@ -361,6 +361,8 @@ public sealed class ApiSmokeTests
 
             Assert.DoesNotContain(activity, entry => entry.Event is "rate_limits_updated" or "item/agentMessage/delta");
             Assert.Equal(47, document.RootElement.GetProperty("rate_limits").GetProperty("remaining").GetInt32());
+            Assert.Equal(document.RootElement.GetProperty("running")[0].GetProperty("last_event_at").GetDateTimeOffset(),
+                document.RootElement.GetProperty("rate_limits_reported_at").GetDateTimeOffset());
             Assert.DoesNotContain(activity, entry =>
                 string.Equals(entry.Event, "other_message", StringComparison.OrdinalIgnoreCase) &&
                 string.IsNullOrWhiteSpace(entry.Message));
@@ -531,6 +533,7 @@ public sealed class ApiSmokeTests
     [InlineData("/assets/configuration.js", "text/javascript")]
     [InlineData("/assets/codex-mcp.js", "text/javascript")]
     [InlineData("/assets/logs.js", "text/javascript")]
+    [InlineData("/assets/rates.js", "text/javascript")]
     [InlineData("/assets/ui.js", "text/javascript")]
     [InlineData("/assets/fonts/dm-sans.woff2", "font/woff2")]
     [InlineData("/assets/fonts/control-icons.woff2", "font/woff2")]

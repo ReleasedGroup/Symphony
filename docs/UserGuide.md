@@ -137,7 +137,7 @@ Symphony exposes these HTTP endpoints:
 - `GET /api/v1/config` lists the instance files. `GET /api/v1/config/{kind}` returns their text and revision. Use `host`, `codex` or Marketplace `tools`.
 - `POST /api/v1/config/{kind}/validate` and `PUT /api/v1/config/{kind}` accept `{"text":"…","expectedRevision":"…"}`.
 - `GET /api/v1/logs` returns the newest 200 matching records and a cursor. `GET /api/v1/logs/stream?after=N` streams SSE and resumes from `Last-Event-ID`. `GET /api/v1/logs/export` downloads matching retained records as NDJSON. All three accept `detail=significant` (default) or `detail=all`, a search term (`q`), a log level (`level`) and an exact issue identifier (`issue`). Encode the hash in a GitHub issue identifier, for example `/api/v1/logs?issue=%2332&detail=all`.
-- `GET /api/v1/state`: running sessions, retry queue, tracked issue distribution, recent activity, lease state, token totals, runtime totals, and latest rate limits
+- `GET /api/v1/state` returns running sessions, retries, tracked issue counts, recent activity, lease state, token and runtime totals, and the latest provider payload in `rate_limits`. The nullable `rate_limits_reported_at` contains its recorded timestamp while the source event is retained.
 - `GET /api/v1/<issue_identifier>`: issue-specific runtime/debug view
 - `POST /api/v1/refresh`: queue an immediate best-effort poll/reconcile cycle
 - `GET /api/v1/management/status`: current persisted pause state, active run count, pending retry count, and quiescence
@@ -187,8 +187,17 @@ Enable **Follow live** to receive matching records as they arrive. Turning it of
 
 ![The log drawer following events for a selected issue in the sample repository](images/control-room-logs.png)
 
-Retry queue surfaces show time until the next attempt, and any overdue retry is shown as ready now instead of appearing to be scheduled in the past.
+Overview and issue activity use the host snapshot clock to show elapsed time. A newly received event ahead of that snapshot displays **Just now**. Hover over the event time for its recorded date and time. Live logs show the local date and time directly. Retry countdowns use the scheduled due time and show overdue retries as ready now.
+
 The workflow editor writes back to `WORKFLOW.md` after validating the updated YAML and prompt body, so broken edits are rejected before they replace the on-disk workflow file. Validation and management errors contain codes and generic messages so inline secret values are not returned.
+
+### Rates and limits
+
+Open **Instance → Rates & limits** or bookmark `/#instance/rates`. **Recent throughput** measures the change in total, input and output tokens between two successful dashboard snapshots. Rates are tokens per wall-clock minute across all agents. The card shows the measured interval. **Refresh** reads a new snapshot and **Auto refresh** samples every 15 seconds while the page is visible. A zero means the counters held steady. The first sample supplies a baseline.
+
+**Lifetime throughput** shows accumulated tokens and their average per agent minute. Agent runtime adds overlapping attempts and includes completed work. **Provider rate limits** shows the latest reported quota windows, usage percentages, reset times, plan and credits when supplied. Reset timestamps use the browser’s local time zone. An elapsed reset stays marked until the provider sends a newer report. Some API-key deployments report only a limit identifier. On Azure Marketplace, **OpenAI account limits** opens the provider’s configured limits.
+
+![The rates page showing measured token throughput and two provider quota windows in the sample repository](images/control-room-rates.png)
 
 ## Codex Session Behavior
 

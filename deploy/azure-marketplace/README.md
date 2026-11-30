@@ -197,6 +197,8 @@ The installer seeds `/var/lib/symphony/config/WORKFLOW.md` and `appsettings.json
 
 **Live logs** and the optional **Log drawer** show the latest 200 matching records. **Significant events** keeps dispatches, retries, tool results and alerts visible. Choose **All events** for protocol details such as message fragments or rate-limit updates. Use **Issue** to follow an exact issue number. Turn on **Follow live** to receive new matching records. Pausing or hiding the tab closes the connection. Resuming catches up from the last durable event ID. Search, level, issue and event detail also apply to the NDJSON export, which includes all matching retained rows up to its starting cursor. These routes use the same Entra operator gateway as the configuration editor.
 
+**Instance → Rates & limits** shows recent token throughput, lifetime averages and any provider-reported quota windows. With API-key authentication, Codex may supply only a limit identifier. **OpenAI account limits** opens the configured organization limits. Refreshing this page reads Symphony’s recorded telemetry.
+
 Use the Marketplace ZIP with its matching Symphony image. Earlier deployments with a single read-only workflow retain their existing editor mode. To replace installation-level settings, drain the instance, back up state and install in a fresh resource group with the revised inputs. Coordinate a restart when rotating a credential at an existing unversioned vault reference.
 
 Deployment outputs:
