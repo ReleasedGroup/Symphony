@@ -136,8 +136,8 @@ Symphony exposes these HTTP endpoints:
 - `PUT /api/v1/workflow`: validate and atomically save a draft with `expectedRevision` (or the `contentRevision` returned by GET); stale revisions return HTTP 409 with `workflow_revision_conflict`, and a missing revision returns HTTP 428
 - `GET /api/v1/config` lists the instance files. `GET /api/v1/config/{kind}` returns their text and revision. Use `host`, `codex` or Marketplace `tools`.
 - `POST /api/v1/config/{kind}/validate` and `PUT /api/v1/config/{kind}` accept `{"text":"…","expectedRevision":"…"}`.
-- `GET /api/v1/logs` returns the newest 200 matching records and a cursor. `GET /api/v1/logs/stream?after=N` streams SSE and resumes from `Last-Event-ID`. `GET /api/v1/logs/export` downloads the retained records as NDJSON. All three accept an optional search term (`q`), log level (`level`) and exact issue identifier (`issue`).
-- `GET /api/v1/state`: running sessions, retry queue, tracked issue distribution, recent activity, lease state, token totals, runtime totals, and latest rate limits
+- `GET /api/v1/logs` returns the newest 200 matching records and a cursor. `GET /api/v1/logs/stream?after=N` streams SSE and resumes from `Last-Event-ID`. `GET /api/v1/logs/export` downloads matching retained records as NDJSON. All three accept `detail=significant` (default) or `detail=all`, a search term (`q`), a log level (`level`) and an exact issue identifier (`issue`). Encode the hash in a GitHub issue identifier, for example `/api/v1/logs?issue=%2332&detail=all`.
+- `GET /api/v1/state` returns running sessions, retries, tracked issue counts, recent activity, lease state, token and runtime totals, and the latest provider payload in `rate_limits`. The nullable `rate_limits_reported_at` contains its recorded timestamp while the source event is retained.
 - `GET /api/v1/<issue_identifier>`: issue-specific runtime/debug view
 - `POST /api/v1/refresh`: queue an immediate best-effort poll/reconcile cycle
 - `GET /api/v1/management/status`: current persisted pause state, active run count, pending retry count, and quiescence
@@ -176,17 +176,28 @@ response. Resume also requires a valid lease in managed mode.
 
 The state and issue endpoints are derived from persisted orchestrator state in SQLite rather than ad hoc in-memory caches.
 Dashboard and `/api/v1/state` token totals are derived from absolute Codex usage snapshots such as `thread/tokenUsage/updated` and `total_token_usage`. Delta-only payloads like `last_token_usage`, and generic `usage` maps on ordinary notifications or turn events, are ignored to avoid double-counting, so totals only advance when Codex emits a new absolute snapshot.
-For human-readable dashboard surfaces, fallback-only `other_message` protocol entries are suppressed when Codex did not emit a useful message; the durable SQLite event log remains available for deeper debugging.
+The overview activity feed, issue timeline and default log view show significant events. These include dispatches, retries, completed checks, failed tools, warnings, errors and critical records. Choose **All events** for thread status changes, streamed output fragments, token and rate-limit notifications, automatic approvals and empty acknowledgements for routine work such as reading files. Token totals and the latest rate-limit snapshot still use the underlying agent updates.
 Tracked issue summaries refresh cached GitHub states for previously seen issues, so the dashboard and `/api/v1/state` continue showing `Closed` counts after issues leave the active set. When a tracked retrying issue becomes terminal, Symphony releases its retry reservation and runs the same terminal workspace cleanup used for closed running issues and startup sweeps.
 Per-issue worktree branch creation does not configure upstream tracking. Shared-clone Git mutations are serialized inside the host process and across processes with a `<shared_clone_path>.lock` file, and Symphony fetches the configured base branch into a private `refs/symphony/origin/<base_branch>` snapshot instead of broadly pruning `refs/remotes/origin/*`.
 On desktop, the issue list and its selected detail appear side by side. On a phone, selecting an issue opens its details with a **Back to issues** link. **View issue logs** filters the journal and export to that exact identifier.
 
-**Log drawer** in the top bar keeps recent records alongside the current view. Use **Follow live** in the drawer or on the full log page to opt into updates. Turning it off holds the current snapshot. Turning it back on catches up from the last cursor. The preference is stored in the browser. Closing the viewer or hiding the tab releases its connection. **Open full logs** gives you search, level filtering and NDJSON export. Navigation, dialogs and new records respect the system’s reduced-motion setting.
+**Log drawer** keeps recent records alongside the current view. Both the drawer and the full log page let you choose event detail and filter by **Issue**. Select a suggested issue or type an exact identifier. Entering `32` selects `#32`. Clear the field to see all issues. The full log page’s URL preserves the selected issue and event detail for sharing or reloading.
+
+Enable **Follow live** to receive matching records as they arrive. Turning it off holds the snapshot. Turning it back on catches up from the last cursor. The browser remembers this preference and releases the connection when the viewer closes or the tab is hidden. **Open full logs** adds search, level filtering and NDJSON export. The export uses your current filters. Navigation, dialogs and new records respect the system’s reduced-motion setting.
 
 ![The log drawer following events for a selected issue in the sample repository](images/control-room-logs.png)
 
-Retry queue surfaces show time until the next attempt, and any overdue retry is shown as ready now instead of appearing to be scheduled in the past.
+Overview and issue activity use the host snapshot clock to show elapsed time. A newly received event ahead of that snapshot displays **Just now**. Hover over the event time for its recorded date and time. Live logs show the local date and time directly. Retry countdowns use the scheduled due time and show overdue retries as ready now.
+
 The workflow editor writes back to `WORKFLOW.md` after validating the updated YAML and prompt body, so broken edits are rejected before they replace the on-disk workflow file. Validation and management errors contain codes and generic messages so inline secret values are not returned.
+
+### Rates and limits
+
+Open **Instance → Rates & limits** or bookmark `/#instance/rates`. **Recent throughput** measures the change in total, input and output tokens between two successful dashboard snapshots. Rates are tokens per wall-clock minute across all agents. The card shows the measured interval. **Refresh** reads a new snapshot and **Auto refresh** samples every 15 seconds while the page is visible. A zero means the counters held steady. The first sample supplies a baseline.
+
+**Lifetime throughput** shows accumulated tokens and their average per agent minute. Agent runtime adds overlapping attempts and includes completed work. **Provider rate limits** shows the latest reported quota windows, usage percentages, reset times, plan and credits when supplied. Reset timestamps use the browser’s local time zone. An elapsed reset stays marked until the provider sends a newer report. Some API-key deployments report only a limit identifier. On Azure Marketplace, **OpenAI account limits** opens the provider’s configured limits.
+
+![The rates page showing measured token throughput and two provider quota windows in the sample repository](images/control-room-rates.png)
 
 ## Codex Session Behavior
 

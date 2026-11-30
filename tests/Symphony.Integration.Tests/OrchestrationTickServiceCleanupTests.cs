@@ -529,6 +529,7 @@ public sealed partial class OrchestrationTickServiceTests
         var snapshot = JsonSerializer.SerializeToElement(await new RuntimeStateService(harness.DbContext, TimeProvider.System)
             .GetStateAsync(CancellationToken.None));
         Assert.Equal(99, snapshot.GetProperty("rate_limits").GetProperty("remaining").GetInt32());
+        Assert.Equal(JsonValueKind.Null, snapshot.GetProperty("rate_limits_reported_at").ValueKind);
         Assert.Equal("{\"remaining\":99}", (await harness.DbContext.RuntimeTotals.AsNoTracking().SingleAsync()).RateLimitsJson);
     }
 

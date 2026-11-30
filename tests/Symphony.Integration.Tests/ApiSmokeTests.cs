@@ -359,6 +359,10 @@ public sealed class ApiSmokeTests
                 })
                 .ToList();
 
+            Assert.DoesNotContain(activity, entry => entry.Event is "rate_limits_updated" or "item/agentMessage/delta");
+            Assert.Equal(47, document.RootElement.GetProperty("rate_limits").GetProperty("remaining").GetInt32());
+            Assert.Equal(document.RootElement.GetProperty("running")[0].GetProperty("last_event_at").GetDateTimeOffset(),
+                document.RootElement.GetProperty("rate_limits_reported_at").GetDateTimeOffset());
             Assert.DoesNotContain(activity, entry =>
                 string.Equals(entry.Event, "other_message", StringComparison.OrdinalIgnoreCase) &&
                 string.IsNullOrWhiteSpace(entry.Message));
@@ -507,6 +511,8 @@ public sealed class ApiSmokeTests
             Assert.Contains("Symphony Control Room", htmlContent, StringComparison.OrdinalIgnoreCase);
             Assert.Contains("dashboard-shell", htmlContent, StringComparison.OrdinalIgnoreCase);
             Assert.Contains("dashboard-rail", htmlContent, StringComparison.OrdinalIgnoreCase);
+            Assert.Contains("aria-describedby=\"brand-version\"", htmlContent);
+            Assert.Contains("id=\"brand-version\"", htmlContent);
             foreach (var view in new[] { "overview", "issues", "logs", "config", "instance" })
             {
                 Assert.Contains($"data-nav=\"{view}\"", htmlContent);
@@ -529,6 +535,7 @@ public sealed class ApiSmokeTests
     [InlineData("/assets/configuration.js", "text/javascript")]
     [InlineData("/assets/codex-mcp.js", "text/javascript")]
     [InlineData("/assets/logs.js", "text/javascript")]
+    [InlineData("/assets/rates.js", "text/javascript")]
     [InlineData("/assets/ui.js", "text/javascript")]
     [InlineData("/assets/fonts/dm-sans.woff2", "font/woff2")]
     [InlineData("/assets/fonts/control-icons.woff2", "font/woff2")]
@@ -1001,6 +1008,8 @@ public sealed class ApiSmokeTests
                     await app.StartAsync(cancellationToken);
                     using var client = app.GetTestClient();
                     content = await client.GetStringAsync("/api/v1/MT-650", cancellationToken);
+                    using var quietIssue = JsonDocument.Parse(await client.GetStringAsync("/api/v1/MT-quiet", cancellationToken));
+                    Assert.Empty(quietIssue.RootElement.GetProperty("recent_events").EnumerateArray());
                     await app.StopAsync(cancellationToken);
                 });
 
@@ -1021,6 +1030,7 @@ public sealed class ApiSmokeTests
                 })
                 .ToList();
 
+            Assert.DoesNotContain(recentEvents, entry => entry.Event is "rate_limits_updated" or "item/agentMessage/delta");
             Assert.DoesNotContain(recentEvents, entry =>
                 string.Equals(entry.Event, "other_message", StringComparison.OrdinalIgnoreCase) &&
                 string.IsNullOrWhiteSpace(entry.Message));
@@ -1244,6 +1254,13 @@ public sealed class ApiSmokeTests
 
         if (includeFallbackOtherMessageEvent)
         {
+            dbContext.EventLog.Add(new EventLogEntity { IssueIdentifier = "MT-quiet",
+                EventName = "thread/status/changed", OccurredAtUtc = now });
+            dbContext.EventLog.Add(new EventLogEntity { IssueIdentifier = issueIdentifier, EventName = "rate_limits_updated",
+                DataJson = """{"remaining":47}""", OccurredAtUtc = now });
+            for (var i = 0; i < 50; i++)
+                dbContext.EventLog.Add(new EventLogEntity { IssueIdentifier = issueIdentifier,
+                    EventName = "item/agentMessage/delta", OccurredAtUtc = now });
             dbContext.EventLog.Add(new EventLogEntity
             {
                 IssueId = "issue-1",

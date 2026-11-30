@@ -1,15 +1,18 @@
-import { el, html, icon, number, relative, duration, clock, badge, empty, head, link, facts, request } from "./ui.js";
+import { el, html, icon, number, eventAge, timeUntil, dateTime, duration, clock, badge, empty, head, link, facts, request } from "./ui.js";
 import { openConfig, hasDraft } from "./configuration.js";
 import { showLogs } from "./logs.js";
+import { intervalRates, renderRates } from "./rates.js";
 
 const pages = {
   overview: ["Overview", "Current workload and agent activity."],
   issues: ["Issues", "Tracked GitHub issues and their execution history."],
   logs: ["Live logs", "Browse recent host and worker events, or follow them as they arrive."],
   config: ["Configuration", "Edit the files that configure this instance."],
-  instance: ["Instance", "Host health, coordination leases and provider limits."]
+  instance: ["Instance", "Host health and coordination leases."],
+  rates: ["Rates & limits", "Codex token throughput and the latest provider quotas."]
 };
-let view, activeNav, snapshot, runtime, health, detail, issueError, selected, syncing = false, automatic = true;
+const refreshableViews = ["overview", "issues", "instance", "rates"];
+let view, activeNav, snapshot, recentRates, runtime, health, detail, issueError, selected, syncing = false, automatic = true;
 let loadGeneration = 0, issueGeneration = 0;
 const rendered = new WeakMap();
 const issueTones = new Map([["running", "good"], ["retrying", "warn"], ["failed", "bad"]]);
@@ -29,12 +32,13 @@ function route() {
   const [path, search] = location.hash.slice(1).split("?");
   const [page, identifier] = path.split("/");
   if (page === "main" && view) return;
-  const next = page === "issue" ? "issues" : Object.hasOwn(pages, page) ? page : "overview";
+  const next = page === "instance" && identifier === "rates" ? "rates" :
+    page === "issue" ? "issues" : Object.hasOwn(pages, page) ? page : "overview";
   const issuePage = page === "issue" && !!identifier;
   const listWasHidden = el("view-issues").classList.contains("show-detail");
   el("view-issues").classList.toggle("show-detail", issuePage);
-  const nav = next === "config" && identifier === "codex" ? "codex" : next;
-  const moved = nav !== activeNav;
+  const nav = next === "rates" ? "instance" : next === "config" && identifier === "codex" ? "codex" : next;
+  const moved = nav !== activeNav || next !== view;
   activeNav = nav;
   view = next;
   document.querySelectorAll("[data-view]").forEach(section => { section.hidden = section.dataset.view !== view; });
@@ -42,12 +46,18 @@ function route() {
     if (anchor.dataset.nav === nav) anchor.setAttribute("aria-current", "page");
     else anchor.removeAttribute("aria-current");
   });
+  el("instance-navigation").hidden = nav !== "instance";
+  document.querySelectorAll("[data-instance-view]").forEach(anchor => {
+    if (anchor.dataset.instanceView === next) anchor.setAttribute("aria-current", "page");
+    else anchor.removeAttribute("aria-current");
+  });
   const [title, subtitle] = nav === "codex" ? ["Codex settings", "Models, web search and MCP servers for new sessions."] : pages[view];
   el("page-title").textContent = title;
   el("page-subtitle").textContent = subtitle;
   document.title = title + " · Symphony Control Room";
   actions();
-  showLogs(view === "logs", new URLSearchParams(search).get("issue") || "");
+  const logParams = new URLSearchParams(search);
+  showLogs(view === "logs", logParams.get("issue") || "", logParams.get("detail"));
   if (view === "config") void openConfig(identifier);
   if (view === "issues") {
     let id;
@@ -67,7 +77,7 @@ function route() {
 }
 
 function actions() {
-  const operational = ["overview", "issues", "instance"].includes(view);
+  const operational = refreshableViews.includes(view);
   el("page-actions").hidden = !operational;
   el("dashboard-loading").hidden = !operational || !!snapshot || !syncing;
   el("refresh").setAttribute("aria-disabled", String(syncing));
@@ -83,8 +93,14 @@ async function load(refresh = false) {
     const [r, s, h] = await Promise.allSettled(["runtime", "state", "health"].map(name => request("/api/v1/" + name)));
     health = h.status === "fulfilled" && h.value.data === "Healthy";
     if (r.status === "rejected") throw r.reason;
+    runtime = r.value.data;
     if (s.status === "rejected") throw s.reason;
-    runtime = r.value.data; snapshot = s.value.data;
+    recentRates = intervalRates(snapshot, s.value.data);
+    snapshot = s.value.data;
+    const knownIssues = new Map([...snapshot.tracked.recently_updated, ...snapshot.running, ...snapshot.retrying]
+      .map(issue => [issue.issue_identifier, issue.title || ""]));
+    renderPanel("log-issue-options", [...knownIssues].map(([id, title]) =>
+      `<option value="${html(id)}">${html(title)}</option>`).join(""));
     el("dashboard-alert").textContent = "";
     if (view === "issues") {
       const id = listSelection();
@@ -96,6 +112,11 @@ async function load(refresh = false) {
 
 function paint() {
   const tracker = runtime?.workflow?.tracker;
+  const version = runtime?.application?.releaseTag || runtime?.application?.version;
+  const versionBlock = el("brand-version");
+  el("brand-version-value").textContent = version || "";
+  versionBlock.title = version || "";
+  versionBlock.hidden = !version;
   el("repository").textContent = tracker ? tracker.owner + " / " + tracker.repo : "Repository";
   el("rail-instance").textContent = runtime?.orchestration?.instanceId || runtime?.application?.name || "Connecting…";
   const status = el("health");
@@ -104,7 +125,8 @@ function paint() {
   if (!snapshot || !runtime) return;
   if (view === "overview") overview();
   if (view === "issues") issues();
-  if (view === "instance") instance();
+  if (view === "instance") instance(version);
+  if (view === "rates") renderRates(snapshot, recentRates, renderPanel, runtime.application.azureMarketplace);
 }
 
 function overview() {
@@ -112,7 +134,7 @@ function overview() {
   const limit = runtime.workflow?.agent.maxConcurrentAgents ?? runtime.runtimeDefaults.agent.maxConcurrentAgents;
   const cards = [
     ["cpu", "Running agents", counts.running, `${number(limit)} slots configured`, "mint"],
-    ["clock-hour-4", "Retry queue", counts.retrying, retrying.length ? "Next retry " + relative(retrying[0].due_at, true) : "No retries scheduled", "amber"],
+    ["clock-hour-4", "Retry queue", counts.retrying, retrying.length ? "Next retry " + timeUntil(retrying[0].due_at, snapshot.generated_at) : "No retries scheduled", "amber"],
     ["stack-2", "Tracked issues", counts.tracked, "In the tracker cache", "blue"],
     ["coins", "Total tokens", totals.total_tokens, number(totals.input_tokens) + " in · " + number(totals.output_tokens) + " out", "violet"]
   ];
@@ -132,7 +154,7 @@ function overview() {
     (snapshot.activity.length ? `<ol class="activity-list">${snapshot.activity.slice(0, 5).map(activityRow).join("")}</ol>` :
       empty("activity", "No events yet", "Host and worker activity will appear here.")));
   const runs = [...snapshot.running.map(r => ({ ...r, label: "Running", caption: r.last_message || r.last_event || "In progress" })),
-    ...retrying.map(r => ({ ...r, label: "Retrying", caption: "Next retry " + relative(r.due_at, true) }))];
+    ...retrying.map(r => ({ ...r, label: "Retrying", caption: "Next retry " + timeUntil(r.due_at, snapshot.generated_at) }))];
   renderPanel("live-runs", head("Work queue", link("Issues", "issues")) + (runs.length ?
     `<div class="rows">${runs.map(r => issueRow(r.issue_identifier, r.title || r.issue_identifier, r.caption, r.label)).join("")}</div>` :
     empty("list-details", "The queue is clear", "Active runs and scheduled retries appear here.")));
@@ -141,7 +163,7 @@ function overview() {
 function activityRow(event) {
   const warn = ["warning", "error", "critical"].includes(event.level?.toLowerCase());
   return `<li><span class="activity-marker ${warn ? "alert-marker" : ""}">${icon(warn ? "alert-triangle" : "activity")}</span>
-    <div><strong>${html(event.message || event.event)}</strong><small>${html(event.issue_identifier || event.event)}</small></div><time title="${html(event.at)}">${html(relative(event.at))}</time></li>`;
+    <div><strong>${html(event.message || event.event)}</strong><small>${html(event.issue_identifier || event.event)}</small></div><time datetime="${html(event.at)}" title="${html(dateTime(event.at))}">${html(eventAge(event.at, snapshot.generated_at))}</time></li>`;
 }
 
 function issueBadge(status) {
@@ -181,38 +203,32 @@ function issues() {
     `<div class="detail-body"><h3>${html(tracked?.title || selected)}</h3>${issueBadge(d.status || "Tracked")}</div>` + facts([
       ["Tracker state", tracked?.cache_state], ["Milestone", tracked?.milestone || "None"], ["Workspace", d.workspace?.path || "Not prepared"],
       ["Run", running?.last_event || "Idle"], ["Session", running?.session_id], ["Turns", running?.turn_count], ["Tokens", number(running?.tokens?.total_tokens)],
-      ["Retry", retry ? `Attempt ${retry.attempt} · ${relative(retry.due_at, true)}` : "None"], ["Updated", relative(tracked?.updated_at)]
+      ["Retry", retry ? `Attempt ${retry.attempt} · ${timeUntil(retry.due_at, snapshot.generated_at)}` : "None"], ["Updated", eventAge(tracked?.updated_at, snapshot.generated_at)]
     ]) + `<div class="subhead issue-events"><h3>Recent issue events</h3>${link("View issue logs", "logs?" + new URLSearchParams({ issue: selected }))}</div>` +
     (d.recent_events?.length ? `<ol class="activity-list">${d.recent_events.slice().reverse().slice(0, 8).map(activityRow).join("")}</ol>` :
       '<p class="panel-note">No events recorded for this issue.</p>'));
   renderPanel("issue-detail", detailHtml);
 }
 
-function instance() {
+function instance(version) {
   const leases = snapshot.coordination.leases;
   renderPanel("instance-status", head("Host and coordination", link("View logs", "logs")) + facts([
-    ["Instance ID", runtime.orchestration.instanceId || "Automatic"], ["Version", runtime.application.releaseTag || runtime.application.version],
+    ["Instance ID", runtime.orchestration.instanceId || "Automatic"], ["Version", version],
     ["Issue dispatch", { standalone: "Standalone", managed: "Managed by a signing controller" }[runtime.orchestration.dispatchMode] ?? "Unknown"],
     ["Storage", runtime.persistence.isConfigured ? "SQLite" : "Unconfigured"], ["Coordination lease", runtime.orchestration.leaseName],
     ["Lease TTL", duration(runtime.orchestration.leaseTtlSeconds)], ["HTTP port", runtime.workflow?.server.port ?? "Deployment default"],
     ["Workflow", runtime.workflow?.sourcePath]
-  ]) + `<div class="subhead">Coordination leases</div>` + (leases.length ? facts(leases.map(l => [l.lease_name,
-    (l.is_expired ? "Expired" : "Active") + " · " + l.owner_instance_id + " · " + relative(l.updated_at)])) : '<p class="panel-note">No coordination leases recorded.</p>'));
-  const limits = [];
-  function flatten(value, key) {
-    if (value !== null && typeof value === "object") Object.entries(value).forEach(([k, v]) => flatten(v, key ? key + "." + k : k));
-    else if (value != null) limits.push([key, String(value)]);
-  }
-  flatten(snapshot.rate_limits, "");
-  renderPanel("rate-limits", head("Provider limits") + (limits.length ? facts(limits) :
-    empty("chart-bar", "No rate limits reported", "Codex reports provider limits during a session.")));
+  ]));
+  renderPanel("instance-leases", head("Coordination leases") + (leases.length ? facts(leases.map(l => [l.lease_name,
+    (l.is_expired ? "Expired" : "Active") + " · " + l.owner_instance_id + " · " + eventAge(l.updated_at, snapshot.generated_at)])) :
+    empty("server-2", "No coordination leases recorded")));
 }
 
-document.addEventListener("click", event => { if (event.target.closest("#refresh")) void load(true); });
+document.addEventListener("click", event => { if (event.target.closest("#refresh")) void load(view !== "rates"); });
 document.querySelector(".skip").addEventListener("click", event => { event.preventDefault(); el("main").focus(); });
 document.addEventListener("change", event => { if (event.target.id === "auto-refresh") automatic = event.target.checked; });
 window.addEventListener("hashchange", route);
 window.addEventListener("beforeunload", event => { if (hasDraft()) { event.preventDefault(); event.returnValue = ""; } });
 route();
 void load();
-setInterval(() => { if (automatic && !document.hidden && ["overview", "issues", "instance"].includes(view)) void load(); }, 15000);
+setInterval(() => { if (automatic && !document.hidden && refreshableViews.includes(view)) void load(); }, 15000);

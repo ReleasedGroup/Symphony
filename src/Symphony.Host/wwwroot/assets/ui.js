@@ -4,15 +4,24 @@ export function html(value) {
     .replaceAll('"', "&quot;").replaceAll("'", "&#39;");
 }
 export const icon = name => `<i class="icon i-${name}" aria-hidden="true"></i>`;
-export const number = value => new Intl.NumberFormat().format(value ?? 0);
-export function relative(value, clamp = false) {
-  if (!value) return "—";
-  let seconds = Math.round((new Date(value).getTime() - Date.now()) / 1000);
+const numbers = new Intl.NumberFormat();
+const relativeTimes = new Intl.RelativeTimeFormat(undefined, { numeric: "auto" });
+const times = new Intl.DateTimeFormat(undefined, { hour: "2-digit", minute: "2-digit", second: "2-digit", hour12: false });
+const dates = new Intl.DateTimeFormat(undefined, { month: "short", day: "numeric" });
+const timestamps = new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "medium" });
+export const number = value => numbers.format(value ?? 0);
+function relativeSeconds(seconds) {
   if (!Number.isFinite(seconds)) return "—";
-  if (clamp) seconds = Math.max(seconds, 0);
   for (const [unit, size] of [["day", 86400], ["hour", 3600], ["minute", 60], ["second", 1]])
     if (Math.abs(seconds) >= size || size === 1)
-      return new Intl.RelativeTimeFormat(undefined, { numeric: "auto" }).format(Math.round(seconds / size), unit);
+      return relativeTimes.format(Math.round(seconds / size), unit);
+}
+export function eventAge(value, asOf) {
+  const age = Math.floor((Date.parse(asOf) - Date.parse(value)) / 1000);
+  return age <= 0 ? "Just now" : relativeSeconds(-age);
+}
+export function timeUntil(value, asOf) {
+  return relativeSeconds(Math.max(0, Math.ceil((Date.parse(value) - Date.parse(asOf)) / 1000)));
 }
 export function duration(seconds) {
   if (!Number.isFinite(seconds)) return "—";
@@ -20,7 +29,14 @@ export function duration(seconds) {
   if (seconds < 3600) return Math.round(seconds / 60) + "m";
   return +(seconds / 3600).toFixed(1) + "h";
 }
-export const clock = value => value ? new Date(value).toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit", second: "2-digit", hour12: false }) : "—";
+function formatTimestamp(value, formatter) {
+  if (value == null || value === "") return "—";
+  const date = value instanceof Date ? value : new Date(value);
+  return Number.isFinite(date.getTime()) ? formatter.format(date) : "—";
+}
+export const clock = value => formatTimestamp(value, times);
+export const shortDate = value => formatTimestamp(value, dates);
+export const dateTime = value => formatTimestamp(value, timestamps);
 export const badge = (label, tone = "") => `<span class="badge ${tone}"><span class="dot"></span>${html(label)}</span>`;
 export const empty = (glyph, title, text = "") => `<div class="empty"><span class="empty-glyph">${icon(glyph)}</span><strong>${html(title)}</strong>${text ? `<p>${html(text)}</p>` : ""}</div>`;
 export const head = (title, extra = "") => `<div class="panel-head"><h2>${html(title)}</h2>${extra}</div>`;

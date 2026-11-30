@@ -1,4 +1,4 @@
-import { el, html, empty, clock, request } from "./ui.js";
+import { el, html, empty, clock, shortDate, dateTime, request } from "./ui.js";
 
 const maxRows = 200, preference = "symphony.followLiveLogs";
 let following = false, drawerOpen = false, fullPage = false, surface = null;
@@ -6,12 +6,18 @@ let source, snapshotRequest, ready = false, cursor = 0, issue = "", timer, frame
 try { following = localStorage.getItem(preference) === "true"; } catch { /* Storage is optional. */ }
 el("log-follow").checked = following;
 
-function filters() {
+function scopeParams() {
   const params = new URLSearchParams();
+  if (issue) params.set("issue", issue);
+  if (el("log-detail").value === "all") params.set("detail", "all");
+  return params;
+}
+
+function filters() {
+  const params = scopeParams();
   const query = el("log-query").value.trim(), level = el("log-level").value;
   if (query) params.set("q", query);
   if (level) params.set("level", level);
-  if (issue) params.set("issue", issue);
   return params;
 }
 
@@ -24,7 +30,8 @@ function state(label, tone = "") {
 
 function row(e, fresh = false) {
   const level = e.level.toLowerCase();
-  return `<tr${fresh ? ' class="log-new"' : ""}><td><time title="${html(e.at)}">${clock(e.at)}</time></td>
+  const at = new Date(e.at);
+  return `<tr${fresh ? ' class="log-new"' : ""}><td><time datetime="${html(e.at)}" title="${html(dateTime(at))}">${html(clock(at))} <small>${html(shortDate(at))}</small></time></td>
     <td><span class="log-level level-${["warning","error","critical"].includes(level) ? level : "info"}">${html(e.level)}</span></td>
     <td><code>${html(e.event)}</code>${e.issue ? `<a href="#issue/${encodeURIComponent(e.issue)}">${html(e.issue)}</a>` : ""}</td>
     <td>${html(e.message)}${e.session || e.run ? `<small>${html([e.run && "Run " + e.run, e.session && "Session " + e.session].filter(Boolean).join(" · "))}</small>` : ""}</td></tr>`;
@@ -36,10 +43,12 @@ function counts(loading = false) {
   el("log-table").hidden = !count;
   el("log-empty").hidden = !!count;
   if (!count) {
-    const filtered = filters().size > 0;
+    const filtered = !!(issue || el("log-level").value || el("log-query").value.trim());
+    const significant = el("log-detail").value === "significant";
     el("log-empty").innerHTML = loading ? '<p class="loading">Loading records…</p>' :
-      empty("terminal-2", filtered ? "No matching records" : "No log records yet",
-        filtered ? "Change the filters to see other events." : "Refresh the snapshot or turn on Follow live.");
+      empty("terminal-2", filtered ? "No matching records" : significant ? "No significant events yet" : "No log records yet",
+        filtered ? "Change the filters to see other events." :
+          significant ? "Choose All events to include progress updates." : "Refresh the snapshot or turn on Follow live.");
   }
 }
 
@@ -99,7 +108,6 @@ function follow() {
 }
 
 async function loadSnapshot() {
-  timer = undefined;
   if (!surface) return;
   stop(); ready = false;
   const controller = new AbortController();
@@ -117,24 +125,38 @@ async function loadSnapshot() {
   } finally { if (snapshotRequest === controller) snapshotRequest = null; }
 }
 
+function logLink() {
+  const params = scopeParams();
+  return params.size ? "#logs?" + params : "#logs";
+}
+
+function issueIdentifier(value) {
+  const id = value.trim();
+  return /^\d+$/.test(id) ? "#" + id : id;
+}
+
 function updateFilters(delay = 0) {
   stop(); ready = false; cursor = 0;
   const params = filters();
   el("log-export").href = "/api/v1/logs/export?" + params;
   el("drawer-filters").textContent = [params.get("level"), params.get("q")].filter(Boolean).join(" · ");
   el("drawer-filters").title = el("drawer-filters").textContent;
-  const chip = el("log-issue"); chip.hidden = !issue;
-  chip.textContent = issue + " ×"; chip.setAttribute("aria-label", "Clear issue filter " + issue);
-  el("log-expand").href = issue ? "#logs?" + new URLSearchParams({ issue }) : "#logs";
+  el("log-expand").href = logLink();
   el("log-body").replaceChildren(); counts(true); state("Loading");
   if (delay) timer = setTimeout(loadSnapshot, delay); else void loadSnapshot();
 }
 
-export function showLogs(page, pageIssue = "") {
+export function showLogs(page, pageIssue = "", pageDetail = "significant") {
   fullPage = page;
   const target = page ? "view-logs" : drawerOpen ? "drawer-content" : null;
-  const changedFilter = page && issue !== pageIssue;
-  if (changedFilter) issue = pageIssue;
+  const nextDetail = pageDetail === "all" ? "all" : "significant";
+  const nextIssue = issueIdentifier(pageIssue);
+  const changedFilter = page && (issue !== nextIssue || el("log-detail").value !== nextDetail);
+  if (page) {
+    issue = nextIssue;
+    el("log-issue").value = issue;
+    el("log-detail").value = nextDetail;
+  }
   const toggle = el("log-drawer-toggle"), docked = target === "drawer-content";
   toggle.hidden = page; toggle.setAttribute("aria-expanded", String(docked));
   const main = el("main"), shell = document.querySelector(".dashboard-shell");
@@ -159,7 +181,7 @@ export function showLogs(page, pageIssue = "") {
 
 function toggleDrawer(open) {
   drawerOpen = open;
-  showLogs(fullPage, issue);
+  showLogs(fullPage, issue, el("log-detail").value);
   (open ? el("log-follow") : el("log-drawer-toggle")).focus({ preventScroll: true });
 }
 
@@ -170,10 +192,18 @@ el("log-drawer").addEventListener("keydown", event => {
 });
 el("log-query").addEventListener("input", () => updateFilters(220));
 el("log-level").addEventListener("change", () => updateFilters());
-el("log-issue").addEventListener("click", () => {
-  if (fullPage) location.hash = "logs"; else { issue = ""; updateFilters(); }
-  el("log-follow").focus();
+el("log-detail").addEventListener("change", () => {
+  if (fullPage) history.replaceState(history.state, "", logLink());
+  updateFilters();
 });
+el("log-issue").addEventListener("input", event => {
+  const next = issueIdentifier(event.target.value);
+  if (next === issue) return;
+  issue = next;
+  if (fullPage) history.replaceState(history.state, "", logLink());
+  updateFilters(220);
+});
+el("log-issue").addEventListener("blur", () => { el("log-issue").value = issue; });
 el("log-refresh").addEventListener("click", loadSnapshot);
 el("log-error").addEventListener("click", event => {
   if (event.target.closest("#log-retry")) { if (ready) follow(); else void loadSnapshot(); }

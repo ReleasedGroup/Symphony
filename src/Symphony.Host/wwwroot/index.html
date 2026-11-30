@@ -12,7 +12,10 @@
   <a class="skip" href="#main">Skip to content</a>
   <div class="dashboard-shell">
     <aside class="dashboard-rail">
-      <a class="brand" href="#overview"><img src="/assets/symphony.png" width="36" height="36" alt=""><span>Symphony</span></a>
+      <div class="brand-block">
+        <a class="brand" href="#overview" aria-describedby="brand-version"><img src="/assets/symphony.png" width="36" height="36" alt=""><span>Symphony</span></a>
+        <small id="brand-version" hidden><span class="sr-only">Version </span><span id="brand-version-value"></span></small>
+      </div>
       <nav aria-label="Main navigation">
         <a href="#overview" data-nav="overview"><i class="icon i-layout-dashboard" aria-hidden="true"></i>Overview</a>
         <a href="#issues" data-nav="issues"><i class="icon i-list-details" aria-hidden="true"></i>Issues</a>
@@ -33,6 +36,10 @@
             <button class="button" id="refresh"><i class="icon i-refresh" aria-hidden="true"></i><span>Refresh</span></button></div></div>
         <div id="dashboard-alert" role="alert"></div>
         <p id="dashboard-loading" class="loading" role="status" hidden>Loading instance data…</p>
+        <nav id="instance-navigation" aria-label="Instance pages" hidden>
+          <a href="#instance" data-instance-view="instance">Host &amp; coordination</a>
+          <a href="#instance/rates" data-instance-view="rates">Rates &amp; limits</a>
+        </nav>
         <div id="view-overview" data-view="overview">
           <section id="metric-grid" class="metrics" aria-label="Workload metrics"></section>
           <div class="overview-grid">
@@ -49,14 +56,16 @@
         <div id="view-logs" data-view="logs" hidden>
           <section id="log-panel" class="panel log-panel" aria-label="Log viewer">
             <div class="log-toolbar">
-              <label class="search"><i class="icon i-search" aria-hidden="true"></i><span class="sr-only">Search logs</span><input id="log-query" maxlength="160" type="search" placeholder="Search events, issues or messages"></label>
+              <label class="search"><i class="icon i-search" aria-hidden="true"></i><span class="sr-only">Search logs</span><input id="log-query" maxlength="160" type="search" placeholder="Search events or messages"></label>
+              <label class="log-detail-filter"><span class="sr-only">Event detail</span><select id="log-detail"><option value="significant">Significant events</option><option value="all">All events</option></select></label>
+              <label class="log-issue-filter"><span>Issue</span><input id="log-issue" type="search" list="log-issue-options" maxlength="200" placeholder="All issues" autocomplete="off"></label>
+              <datalist id="log-issue-options"></datalist>
               <label class="level"><span class="sr-only">Log level</span><select id="log-level"><option value="">All levels</option><option>Trace</option><option>Debug</option><option>Information</option><option>Warning</option><option>Error</option><option>Critical</option></select></label>
               <a class="button primary" id="log-export" href="/api/v1/logs/export" download><i class="icon i-download" aria-hidden="true"></i> Export NDJSON</a>
             </div>
             <div class="log-status">
               <label class="toggle"><input id="log-follow" type="checkbox" role="switch"><span aria-hidden="true"></span>Follow live</label>
               <span class="stream-badge" id="stream-state" role="status"></span>
-              <button id="log-issue" class="filter-chip" hidden></button>
               <span id="log-count"></span>
               <button class="button log-refresh" id="log-refresh" aria-label="Refresh logs" title="Refresh logs"><i class="icon i-refresh" aria-hidden="true"></i></button>
             </div>
@@ -68,7 +77,12 @@
           </section>
         </div>
         <div id="view-config" data-view="config" hidden></div>
-        <div id="view-instance" class="issue-grid" data-view="instance" hidden><section id="instance-status" class="panel"></section><section id="rate-limits" class="panel"></section></div>
+        <div id="view-instance" class="issue-grid" data-view="instance" hidden><section id="instance-status" class="panel"></section><section id="instance-leases" class="panel"></section></div>
+        <div id="view-rates" class="rates-grid" data-view="rates" hidden>
+          <section id="recent-throughput" class="capacity"></section>
+          <section id="lifetime-throughput" class="panel"></section>
+          <section id="rate-limits" class="panel"></section>
+        </div>
       </main>
       <aside id="log-drawer" aria-labelledby="log-drawer-title" hidden>
         <div class="drawer-head"><div><h2 id="log-drawer-title"><i class="icon i-terminal-2" aria-hidden="true"></i> Log drawer</h2><span id="drawer-filters"></span></div>
