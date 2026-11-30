@@ -321,11 +321,15 @@ def github_check_logs(get, window, token, args):
             raise ValueError("The PR head changed. Read github_pull_request for its current headSha.")
         return pr
 
+    def test_merge(pr):
+        sha = pr.get("merge_commit_sha")
+        if pr.get("state") == "open" and isinstance(sha, str) and sha != head and re.fullmatch(r"[0-9a-f]{40}", sha):
+            return sha
+        return None
+
     pr = current_pr()
-    merge = pr.get("merge_commit_sha") if pr.get("state") == "open" else None
-    refs = [head]
-    if isinstance(merge, str) and merge != head and re.fullmatch(r"[0-9a-f]{40}", merge):
-        refs.append(merge)
+    merge = test_merge(pr)
+    refs = [head, merge] if merge else [head]
 
     def belongs(run):
         if run["repository"]["id"] != pr["base"]["repo"]["id"] or run["head_sha"] not in refs:
@@ -335,7 +339,7 @@ def github_check_logs(get, window, token, args):
             return False
         return run["event"] != "pull_request" or not links or any(link["number"] == number for link in links)
 
-    result = {"number": number, "headSha": head, "testMergeSha": refs[1] if len(refs) > 1 else None}
+    result = {"number": number, "headSha": head}
     if run_id is None and job_id is None:
         result.update(list_actions_runs(get, refs, belongs, page))
     else:
@@ -360,10 +364,11 @@ def github_check_logs(get, window, token, args):
             result.update(job_output(job, window, token, offset))
         if get(f"/actions/runs/{run_id}")["run_attempt"] != attempt:
             raise ValueError("GitHub started a new workflow attempt. List the current jobs.")
-    latest = current_pr()
-    if len(refs) > 1 and latest.get("merge_commit_sha") != merge and (
+    latest_merge = test_merge(current_pr())
+    if merge and latest_merge != merge and (
             result.get("runHeadSha") == merge or any(row["runHeadSha"] == merge for row in result.get("runs", []))):
         raise ValueError("GitHub updated the PR test merge revision. List its current workflow runs.")
+    result["testMergeSha"] = latest_merge
     return result
 
 
