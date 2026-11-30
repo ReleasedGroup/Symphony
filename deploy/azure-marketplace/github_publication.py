@@ -15,6 +15,7 @@ from pathlib import Path
 from urllib.parse import quote
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import git_reconciliation as reconciliation
 from docs_draft_broker import GitHub
 from workspace_context import github_item
 
@@ -33,8 +34,10 @@ FIELDS = {
     "edit_pull_request": {"number", "title", "body", "headSha", "expectedUpdatedAt"},
     "comment_pull_request": {"number", "body", "headSha"},
     "update_pull_request": {"number", "message", "headSha", "files"},
+    "reconcile_pull_request": {"number", "headSha", "baseSha", "resolutions"},
     "merge_pull_request": {"number", "headSha", "baseSha"},
 }
+RESUMABLE_MERGES = ("waiting_for_checks", "conflicts", "behind", "draft", "checks_failed")
 
 
 class MergeWaiting(ValueError):
@@ -47,6 +50,26 @@ class TargetChanged(ValueError):
     pass
 
 
+class MergeBlocked(ValueError):
+    def __init__(self, state):
+        self.state = state
+        super().__init__({
+            "conflicts": "Resolve the conflicting files on this PR branch before merging.",
+            "behind": "Bring the current base into this PR branch before merging.",
+            "draft": "This PR is a draft. Wait for it to be marked ready for review.",
+            "checks_failed": "GitHub reports failed checks on this PR head. Read github_pull_request for the failing checks and annotations.",
+        }[state])
+
+
+def check_merge_blocker(draft, state, conflicting):
+    if draft or state == "draft":
+        raise MergeBlocked("draft")
+    if conflicting or state == "dirty":
+        raise MergeBlocked("conflicts")
+    if state == "behind":
+        raise MergeBlocked("behind")
+
+
 class ExistingPullRequest(ValueError):
     def __init__(self, number):
         self.number = number
@@ -55,7 +78,7 @@ class ExistingPullRequest(ValueError):
 
 MERGE_CHECKS = """query($repository: ID!, $number: Int!) {
   node(id: $repository) { ... on Repository { pullRequest(number: $number) {
-    headRefOid baseRefOid mergeStateStatus reviewDecision
+    headRefOid baseRef { target { oid } } isDraft mergeable mergeStateStatus reviewDecision
     commits(last: 1) { nodes { commit { oid statusCheckRollup { state } } } }
   } } }
 }"""
@@ -68,17 +91,23 @@ def verify_merge_checks(api, repository_id, details):
     pr = repository.get("pullRequest")
     if response.get("errors") or not pr:
         raise MergeWaiting("checks_unavailable")
-    if pr["headRefOid"] != details["headSha"] or pr["baseRefOid"] != details["baseSha"]:
+    live_base = ((pr.get("baseRef") or {}).get("target") or {}).get("oid")
+    if not live_base or not pr.get("headRefOid"):
+        raise MergeWaiting("checks_unavailable")
+    if pr["headRefOid"] != details["headSha"] or live_base != details["baseSha"]:
         raise TargetChanged("The reviewed head or base moved during verification.")
-    if pr.get("mergeStateStatus") != "CLEAN" or pr.get("reviewDecision") in {"CHANGES_REQUESTED", "REVIEW_REQUIRED"}:
-        raise MergeWaiting(pr.get("reviewDecision") or pr.get("mergeStateStatus"))
+    check_merge_blocker(pr.get("isDraft"), (pr.get("mergeStateStatus") or "").lower(), pr.get("mergeable") == "CONFLICTING")
     commits = (pr.get("commits") or {}).get("nodes") or []
     commit = commits[0]["commit"] if commits else {}
     if commit.get("oid") != details["headSha"] or "statusCheckRollup" not in commit:
         raise MergeWaiting("checks_unavailable")
     rollup = commit["statusCheckRollup"]
+    if rollup and rollup.get("state") in {"FAILURE", "ERROR"}:
+        raise MergeBlocked("checks_failed")
     if rollup is not None and rollup.get("state") != "SUCCESS":
         raise MergeWaiting(rollup.get("state") or "checks_unavailable")
+    if pr.get("mergeStateStatus") != "CLEAN" or pr.get("reviewDecision") in {"CHANGES_REQUESTED", "REVIEW_REQUIRED"}:
+        raise MergeWaiting(pr.get("reviewDecision") or pr.get("mergeStateStatus"))
 
 
 def canonical(value):
@@ -108,6 +137,8 @@ def validate(action, details):
     for key, limit in (("title", 256), ("body", 16384), ("message", 1024), ("expectedUpdatedAt", 64)):
         if key in details:
             text_value(details[key], limit)
+    if "resolutions" in details:
+        reconciliation.validate_resolutions(details["resolutions"])
     if "files" in details:
         files = details["files"]
         if not isinstance(files, list) or not 1 <= len(files) <= 32:
@@ -117,16 +148,7 @@ def validate(action, details):
             if not isinstance(entry, dict) or set(entry) != {"path", "text"}:
                 raise ValueError("Each change requires a relative path and its complete UTF-8 text.")
             path = entry["path"]
-            if (
-                not isinstance(path, str)
-                or not re.fullmatch(r"[A-Za-z0-9_. /-]{1,512}", path)
-                or any(
-                    part.casefold() in {"", ".", "..", ".git", ".codex", ".agents"}
-                    for part in path.split("/")
-                )
-                or path.casefold().startswith(".github/workflows/")
-                or path in paths
-            ):
+            if not reconciliation.editable_path(path) or path in paths:
                 raise ValueError("Invalid, duplicate or protected publication path.")
             if not isinstance(entry["text"], str) or len(entry["text"].encode()) > 262144:
                 raise ValueError("File text exceeds 256 KiB.")
@@ -157,7 +179,9 @@ def view(row, full=False):
         recorded = json.loads(row["receipt"])
         if row["state"] == "existing_pull_request":
             result.update(existingPullRequest=recorded["number"], nextTool="github_pull_request")
-        else:
+        elif row["state"] in RESUMABLE_MERGES:
+            result.update(recorded)
+        elif row["state"] == "applied":
             result["receipt"] = recorded
     return result
 
@@ -227,7 +251,7 @@ def transition(db, identifier, fingerprint, expected, desired, workspace=None, r
             raise ValueError("Review digest does not match the stored action.")
         if row["state"] != expected or int(time.time()) >= manifest["expires"]:
             raise ValueError("Action is expired or has not reached the required approval state.")
-        if desired in {"applying", "requested"} and manifest["action"] in {"publish_pull_request", "merge_pull_request"}:
+        if desired in {"applying", "requested"} and manifest["action"] in {"publish_pull_request", "merge_pull_request", "reconcile_pull_request"}:
             for active in issue_actions(db, manifest, manifest["action"], ("applying", "requested")):
                 if active["id"] != identifier and active["target_number"] == manifest["details"].get("number"):
                     raise ValueError("Another publication for this issue and target is in progress. Resume the existing work.")
@@ -257,13 +281,24 @@ def complete(db, identifier, fingerprint, receipt):
             return view(row)
         if row["state"] != "applying":
             raise ValueError("This action is not awaiting a receipt.")
+        action = manifest["action"]
+        if action in {"merge_pull_request", "reconcile_pull_request", "update_pull_request"}:
+            if (receipt.get("number") != manifest["details"]["number"] or not reconciliation.SHA.fullmatch(receipt.get("headSha") or "")
+                    or (action == "merge_pull_request" and receipt["headSha"] != manifest["details"]["headSha"])
+                    or (action == "reconcile_pull_request" and receipt.get("baseSha") != manifest["details"]["baseSha"])):
+                raise ValueError("The receipt belongs to a different PR revision.")
         db.execute(
             "UPDATE proposals SET state='applied', receipt=? WHERE id=?", (canonical(receipt), identifier)
         )
+        if action in {"merge_pull_request", "reconcile_pull_request", "update_pull_request"}:
+            for previous in issue_actions(db, manifest, "merge_pull_request", RESUMABLE_MERGES):
+                superseded = previous["head_sha"] == manifest["details"]["headSha"] and previous["head_sha"] != receipt["headSha"]
+                if previous["target_number"] == receipt["number"] and (action == "merge_pull_request" or superseded):
+                    db.execute("UPDATE proposals SET state='stale',receipt=NULL WHERE id=?", (previous["id"],))
         return view(lookup(db, identifier))
 
 
-def execute(api, manifest, fingerprint, repository, repository_id, base, check_api=None):
+def execute(api, manifest, fingerprint, repository, repository_id, base, check_api=None, *, git_token=None, before_push=None):
     if (
         digest(manifest) != fingerprint
         or manifest["repository"] != repository
@@ -294,15 +329,10 @@ def execute(api, manifest, fingerprint, repository, repository_id, base, check_a
 
     def reviewed_pr():
         item = api("GET", root + f"/pulls/{d['number']}")
-        if (
-            item["state"] != "open"
-            or item["base"]["ref"] != base
-            or item["head"]["repo"]["node_id"] != repository_id
-            or item["base"]["repo"]["node_id"] != repository_id
-            or not re.fullmatch(re.escape(prefix) + r"[0-9a-f]{32}", item["head"]["ref"])
-            or item["head"]["sha"] != d["headSha"]
-        ):
-            raise TargetChanged("Pull request scope or reviewed head changed.")
+        try:
+            reconciliation.owned_branch(item, repository_id, base, issue, d["headSha"])
+        except ValueError as exc:
+            raise TargetChanged(str(exc)) from exc
         return item
 
     def make_commit(parent):
@@ -403,14 +433,26 @@ def execute(api, manifest, fingerprint, repository, repository_id, base, check_a
                 {"sha": sha, "force": False},
             )
             return {**receipt, "number": d["number"], "headSha": sha, "url": pr["html_url"]}
+        elif action == "reconcile_pull_request":
+            verify_base()
+            branch = pr["head"]["ref"]
+            with reconciliation.open_plan(repository, branch, base, d["headSha"], d["baseSha"], git_token) as plan:
+                sha = plan.resolve(d["resolutions"], d["number"], base, manifest["created"])
+                repaired = {**receipt, "number": d["number"], "headSha": sha, "baseSha": d["baseSha"], "url": pr["html_url"]}
+                reviewed_pr()
+                verify_base()
+                if sha != d["headSha"]:
+                    if before_push:
+                        before_push(repaired)
+                    plan.push(branch, sha)
+                return repaired
         elif action == "merge_pull_request":
             verify_base()
-            if pr["draft"] or pr.get("mergeable") is False or pr.get("mergeable_state") in {"dirty", "draft"}:
-                raise TargetChanged("The pull request is a draft or has merge conflicts.")
+            check_merge_blocker(pr["draft"], pr.get("mergeable_state"), pr.get("mergeable") is False)
+            if check_api is not None and pr.get("mergeable") is True:
+                verify_merge_checks(check_api, repository_id, d)
             if pr.get("mergeable") is not True or pr.get("mergeable_state") != "clean":
                 raise MergeWaiting(pr.get("mergeable_state"))
-            if check_api is not None:
-                verify_merge_checks(check_api, repository_id, d)
             method = next(
                 (
                     name
@@ -425,6 +467,8 @@ def execute(api, manifest, fingerprint, repository, repository_id, base, check_a
             )
             if method is None:
                 raise ValueError("The repository has no enabled merge method.")
+            if check_api is not None:
+                verify_base()
             result = api("PUT", path + "/merge", {"sha": d["headSha"], "merge_method": method})
             if result.get("merged") is not True:
                 raise ValueError("GitHub declined the merge.")
@@ -460,23 +504,53 @@ def bind_repository(db, api, manifest):
     return db.execute(query, scope).fetchone()["node_id"]
 
 
+def recover_reconciliation(db, row, manifest, config, api):
+    if (manifest["repository"] != config["githubOwner"] + "/" + config["githubRepo"] or manifest["base"] != config["baseBranch"]
+            or digest(manifest) != row["digest"]):
+        raise ValueError("The stored reconciliation scope changed.")
+    root = "/repos/" + manifest["repository"]
+    if api("GET", root)["node_id"] != row["repository_id"]:
+        raise TargetChanged("GitHub repository identity changed.")
+    details = manifest["details"]
+    pr = api("GET", root + f"/pulls/{details['number']}")
+    head = (pr.get("head") or {}).get("sha")
+    try:
+        reconciliation.owned_branch(pr, row["repository_id"], manifest["base"], manifest["issue"], head, allow_closed=True)
+    except ValueError:
+        head = None  # A deleted fork or retargeted PR cannot confirm the original write.
+    candidate = json.loads(row["receipt"]) if row["receipt"] else None
+    if candidate and candidate["headSha"] == head:
+        return complete(db, row["id"], row["digest"], candidate)
+    if head != details["headSha"] or pr["state"] != "open" or manifest["expires"] <= int(time.time()):
+        with db:
+            db.execute("UPDATE proposals SET state='stale',receipt=NULL WHERE id=? AND state='applying'", (row["id"],))
+        return view(lookup(db, row["id"]))
+    # The original parent is still current. A retry can only push the original deterministic commit.
+    return None
+
+
 def execute_approved(db, identifier, fingerprint, workspace, config, writer, api_factory=GitHub, *, automatic=False):
     desired = "applying" if writer else "requested"
     row = lookup(db, identifier, workspace)
     if row["digest"] != fingerprint:
         raise ValueError("Digest does not match the stored action.")
-    if row["state"] in {"requested", "applying", "applied", "existing_pull_request"}:
-        return view(row)
     manifest = json.loads(row["manifest"])
+    recovering = row["state"] == "applying" and manifest["action"] == "reconcile_pull_request" and writer
+    if not recovering and row["state"] in {"requested", "applying", "applied", "existing_pull_request", "stale"}:
+        return view(row)
     expected = "pending" if automatic else "approved"
-    if automatic and manifest["action"] == "merge_pull_request" and row["state"] == "waiting_for_checks":
-        expected = "waiting_for_checks"
+    if recovering or (automatic and manifest["action"] == "merge_pull_request" and row["state"] in RESUMABLE_MERGES):
+        expected = row["state"]
     if row["state"] != expected:
         raise ValueError("Action has not reached the required publication state.")
     if automatic and not writer:
         raise ValueError("The installed GitHub publication credential is unavailable.")
     api = api_factory(writer) if writer else None
     repository_id = bind_repository(db, api, manifest) if automatic else None
+    if recovering:
+        recovered = recover_reconciliation(db, row, manifest, config, api)
+        if recovered is not None:
+            return recovered
     try:
         claimed = transition(db, identifier, fingerprint, expected, desired, workspace, repository_id)
     except ValueError:
@@ -493,6 +567,16 @@ def execute_approved(db, identifier, fingerprint, workspace, config, writer, api
         if method != "GET":
             attempted_write = True
         return api(method, *args)
+
+    def record_candidate(receipt):
+        nonlocal attempted_write
+        with db:
+            saved = canonical(receipt)
+            changed = db.execute("""UPDATE proposals SET receipt=? WHERE id=? AND state='applying'
+                AND (receipt IS NULL OR receipt=?)""", (saved, identifier, saved))
+            if changed.rowcount != 1:
+                raise ValueError("The recorded reconciliation changed. Recover its receipt before continuing.")
+        attempted_write = True
 
     try:
         if automatic and manifest["action"] not in {"read_issue", "read_pull_request"}:
@@ -512,10 +596,19 @@ def execute_approved(db, identifier, fingerprint, workspace, config, writer, api
                             or pr["head"]["ref"] != expected_branch):
                         raise TargetChanged(f"Previously published PR #{number} changed repository or source branch.")
                     raise ExistingPullRequest(number)
-        # This fixed check query is read-only. Only execute's mutation transport can mark a write as uncertain.
+        # The GraphQL check query is read-only. Only GitHub mutations and Git pushes can have an uncertain outcome.
         receipt = execute(send, manifest, fingerprint, config["githubOwner"] + "/" + config["githubRepo"],
-                          claimed["repositoryId"], config["baseBranch"], check_api=api if automatic else None)
+                          claimed["repositoryId"], config["baseBranch"], check_api=api,
+                          git_token=writer, before_push=record_candidate)
     except Exception as exc:
+        if isinstance(exc, reconciliation.RefRejected):
+            recovered = recover_reconciliation(db, lookup(db, identifier), manifest, config, api)
+            if recovered is not None:
+                return recovered
+            with db:
+                db.execute("UPDATE proposals SET state=?,receipt=NULL WHERE id=? AND state='applying'",
+                           ("pending" if automatic else "approved", identifier))
+            raise
         # A GitHub precondition (including pending checks) can be retried. A lost
         # response to a mutation must never cause a second publication.
         if not attempted_write:
@@ -525,15 +618,27 @@ def execute_approved(db, identifier, fingerprint, workspace, config, writer, api
                                (canonical({"number": exc.number}), identifier))
                 return view(lookup(db, identifier))
             state = expected
-            if automatic and isinstance(exc, MergeWaiting):
-                state = "waiting_for_checks"
-            elif expected == "waiting_for_checks" and isinstance(exc, TargetChanged):
+            if automatic and isinstance(exc, (MergeBlocked, MergeWaiting)):
+                state = exc.state if isinstance(exc, MergeBlocked) else "waiting_for_checks"
+                details = manifest["details"]
+                next_tool = {"waiting_for_checks": "github_resume_work", "conflicts": "github_merge_conflicts",
+                             "behind": "github_merge_conflicts", "draft": "github_pull_request", "checks_failed": "github_pull_request"}
+                guidance = {**details, "mergeState": exc.state, "reason": str(exc), "nextTool": next_tool[state]}
+                if isinstance(exc, MergeBlocked):
+                    scope = [manifest[k] for k in ("repository", "generation", "base", "issue")]
+                    guidance["statusRequestKey"] = "merge-status-" + digest([*scope, details, state])[:40]
+                    comment = db.execute("SELECT state FROM proposals WHERE workspace=? AND request_key=?",
+                                         (workspace, guidance["statusRequestKey"])).fetchone()
+                    if comment:
+                        guidance["statusCommentState"] = comment["state"]
+                with db:
+                    db.execute("UPDATE proposals SET state=?,receipt=? WHERE id=? AND state='applying'",
+                               (state, canonical(guidance), identifier))
+                return view(lookup(db, identifier))
+            if (expected in RESUMABLE_MERGES or recovering) and isinstance(exc, TargetChanged):
                 state = "stale"
             with db:
                 db.execute("UPDATE proposals SET state=? WHERE id=? AND state='applying'", (state, identifier))
-            if state == "waiting_for_checks" and isinstance(exc, MergeWaiting):
-                return {**view(lookup(db, identifier)), "number": manifest["details"]["number"],
-                        "mergeState": exc.state, "nextTool": "github_resume_work"}
         raise
     return complete(db, identifier, fingerprint, receipt)
 
@@ -555,12 +660,37 @@ def resume_work(db, workspace, config, generation, writer, api_factory=GitHub):
     result = {"publishedPullRequests": [row["published_number"] for row in published if row["published_number"]]}
     if config.get("githubPublicationMode") != "vm":
         return result
-    waiting = [r for r in issue_actions(db, scope, "merge_pull_request", ("waiting_for_checks",))
+    repairs = issue_actions(db, scope, "reconcile_pull_request", ("applying",))
+    if repairs:
+        result["reconciliation"] = execute_approved(db, repairs[0]["id"], repairs[0]["digest"], workspace,
+                                                    config, writer, api_factory, automatic=True)
+    waiting = [r for r in issue_actions(db, scope, "merge_pull_request", RESUMABLE_MERGES)
                if r["expires"] > int(time.time())]
     if waiting:
-        targets = {(r["target_number"], r["head_sha"], r["base_sha"]) for r in waiting}
-        if len(targets) != 1:
-            return {**result, "merge": {"state": "different_targets", "numbers": sorted({t[0] for t in targets})}}
+        numbers = {r["target_number"] for r in waiting}
+        if len(numbers) != 1:
+            return {**result, "merge": {"state": "different_targets", "numbers": sorted(numbers)}}
+        if len({(r["head_sha"], r["base_sha"]) for r in waiting}) > 1:
+            # Several attempts on one PR may survive a restart or an out-of-band branch update.
+            # Only the request whose two revisions are currently on GitHub can authorize a merge.
+            number = waiting[0]["target_number"]
+            api = api_factory(writer)
+            root = "/repos/" + scope["repository"]
+            if api("GET", root)["node_id"] != bind_repository(db, api, scope):
+                raise TargetChanged("GitHub repository identity changed.")
+            pr = api("GET", root + f"/pulls/{number}")
+            head = (pr.get("head") or {}).get("sha")
+            current_base = api("GET", root + "/git/ref/heads/" + quote(scope["base"], safe="/"))["object"]["sha"]
+            current = []
+            with db:
+                for row in waiting:
+                    if row["head_sha"] == head and row["base_sha"] == current_base:
+                        current.append(row)
+                    else:
+                        db.execute("UPDATE proposals SET state='stale',receipt=NULL WHERE id=? AND state=?", (row["id"], row["state"]))
+            if not current:
+                return {**result, "merge": {"state": "stale", "number": number, "reason": "The reviewed head or base moved."}}
+            waiting = current
         request = waiting[0]
         try:
             result["merge"] = execute_approved(db, request["id"], request["digest"], workspace, config, writer,
@@ -637,7 +767,8 @@ def publish_once(exported, fingerprint, repository, repository_id, base, api, jo
                     "Publication was already attempted. Reconcile its effect on GitHub before recording a receipt."
                 )
             db.execute("INSERT INTO attempts VALUES(?,NULL)", (fingerprint,))
-        result = execute(api, exported["manifest"], fingerprint, repository, repository_id, base)
+        result = execute(api, exported["manifest"], fingerprint, repository, repository_id, base, check_api=api,
+                         git_token=getattr(api, "token", None))
         with db:
             db.execute("UPDATE attempts SET receipt=? WHERE digest=?", (canonical(result), fingerprint))
         return result

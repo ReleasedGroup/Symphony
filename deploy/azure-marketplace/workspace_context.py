@@ -10,13 +10,18 @@ import re
 import socket
 import ssl
 import struct
+import sys
 from urllib.parse import quote, urljoin, urlsplit, urlunsplit
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import git_reconciliation
+from docs_draft_broker import GitHub
 
 MAX_BODY = 512 * 1024
 SOCKET = "/run/symphony-workspace/context.sock"
 
 PR_FIELDS = """fragment Progress on PullRequest {
-  number url state isDraft baseRefName headRefName headRefOid mergeStateStatus reviewDecision repository { id }
+  number url state isDraft baseRefName baseRef { target { oid } } headRefName headRefOid mergeStateStatus reviewDecision repository { id }
   commits(last: 1) { nodes { commit { oid statusCheckRollup { state } } } }
 }"""
 ISSUE_PROGRESS = """query($owner: String!, $repo: String!, $number: Int!) {
@@ -24,6 +29,17 @@ ISSUE_PROGRESS = """query($owner: String!, $repo: String!, $number: Int!) {
     closedByPullRequestsReferences(first: 100) { nodes { ...Progress } pageInfo { hasNextPage } }
   } }
 }""" + PR_FIELDS
+
+CHECK_DIAGNOSTICS = """query($owner: String!, $repo: String!, $head: GitObjectID!) {
+  repository(owner: $owner, name: $repo) { object(oid: $head) { ... on Commit { oid statusCheckRollup {
+    contexts(first: 40) { pageInfo { hasNextPage } nodes {
+      ... on CheckRun { name conclusion detailsUrl annotations(first: 5) {
+        nodes { annotationLevel path message } pageInfo { hasNextPage }
+      } }
+      ... on StatusContext { context state description targetUrl }
+    } }
+  } } } }
+}"""
 PULL_PROGRESS = """query($owner: String!, $repo: String!, $number: Int!) {
   repository(owner: $owner, name: $repo) { pullRequest(number: $number) {
     ...Progress
@@ -126,6 +142,11 @@ def github_context(action, number, config, token, page=1):
     def get(path):
         return json.loads(fetch(base + path, {"api.github.com"}, headers)[2])
 
+    def graphql(query, variables):
+        payload = json.dumps({"query": query, "variables": variables}).encode()
+        response = fetch("https://api.github.com/graphql", {"api.github.com"}, {**headers, "Content-Type": "application/json"}, payload)
+        return json.loads(response[2])
+
     if action == "github_base_branch":
         branch = config["baseBranch"]
         return {"repositoryId": get("")["node_id"], "base": branch,
@@ -134,10 +155,7 @@ def github_context(action, number, config, token, page=1):
     query = ISSUE_PROGRESS if action == "github_issue" else PULL_PROGRESS
     variables = {"owner": config["githubOwner"], "repo": config["githubRepo"], "number": number}
     try:
-        payload = json.dumps({"query": query, "variables": variables}).encode()
-        response = fetch("https://api.github.com/graphql", {"api.github.com"},
-                         {**headers, "Content-Type": "application/json"}, payload)
-        document = json.loads(response[2])
+        document = graphql(query, variables)
         repository = document["data"]["repository"]
         if document.get("errors"):
             result["progressUnavailable"] = True
@@ -151,6 +169,8 @@ def github_context(action, number, config, token, page=1):
             if pr["headRefOid"] != result["headSha"]:
                 raise ValueError("Pull request head changed during the read.")
             result["progress"] = pr_progress(pr)
+            if result["progress"]["baseSha"]:
+                result["baseSha"] = result["progress"]["baseSha"]
             threads = pr.get("reviewThreads")
             if threads is not None:
                 result["reviewThreads"] = {
@@ -161,7 +181,33 @@ def github_context(action, number, config, token, page=1):
                 }
     except (KeyError, TypeError, ValueError, OSError, http.client.HTTPException):
         result["progressUnavailable"] = True
+    if (result.get("progress") or {}).get("checksState") in {"FAILURE", "ERROR"}:
+        try:
+            head = result["headSha"]
+            document = graphql(CHECK_DIAGNOSTICS, {"owner": config["githubOwner"], "repo": config["githubRepo"], "head": head})
+            commit = document["data"]["repository"]["object"]
+            if commit["oid"] != head:
+                raise ValueError("Check diagnostics belong to a different commit.")
+            checks = commit["statusCheckRollup"]["contexts"]
+            result["failedChecks"] = [failed_check(item) for item in checks["nodes"] if item and
+                                      (item.get("conclusion") or item.get("state")) in
+                                      {"FAILURE", "ERROR", "TIMED_OUT", "ACTION_REQUIRED", "CANCELLED", "STARTUP_FAILURE", "STALE"}]
+            result["moreChecks"] = checks["pageInfo"]["hasNextPage"]
+            if document.get("errors"):
+                result["checkDiagnosticsUnavailable"] = True
+        except (KeyError, TypeError, ValueError, OSError, http.client.HTTPException):
+            result["checkDiagnosticsUnavailable"] = True
     return result
+
+
+def failed_check(item):
+    if "context" in item:
+        return {"name": item["context"], "state": item["state"], "url": item["targetUrl"], "description": item["description"]}
+    annotations = item.get("annotations") or {}
+    return {"name": item["name"], "state": item["conclusion"], "url": item["detailsUrl"],
+            "annotations": [{"level": row["annotationLevel"], "path": row["path"], "message": row["message"][:1500]}
+                            for row in annotations.get("nodes", []) if row],
+            "moreAnnotations": (annotations.get("pageInfo") or {}).get("hasNextPage")}
 
 
 def pr_progress(pr):
@@ -170,7 +216,8 @@ def pr_progress(pr):
     commit = ((commits[0] or {}).get("commit") or {}) if commits else {}
     checks = (commit.get("statusCheckRollup") or {}).get("state") if commit.get("oid") == head else None
     return {"number": pr["number"], "url": pr["url"], "state": pr["state"], "draft": pr["isDraft"],
-            "baseRef": pr["baseRefName"], "headRef": pr["headRefName"], "headSha": head,
+            "baseRef": pr["baseRefName"], "baseSha": ((pr.get("baseRef") or {}).get("target") or {}).get("oid"),
+            "headRef": pr["headRefName"], "headSha": head,
             "mergeState": pr.get("mergeStateStatus"), "reviewDecision": pr.get("reviewDecision"),
             "checksState": checks}
 
@@ -190,7 +237,14 @@ def github_item(get, action, number, page=1):
                  "state": row.get("state"), "url": row.get("html_url")} for row in rows]
     result["comments"] = notes(f"/issues/{number}/comments")
     if action == "github_pull_request":
-        result.update(headSha=issue["head"]["sha"], baseSha=issue["base"]["sha"], merged=issue["merged"],
+        base_branch = issue["base"].get("ref")
+        base_sha = None
+        if base_branch:
+            try:
+                base_sha = get("/git/ref/heads/" + quote(base_branch, safe="/"))["object"]["sha"]
+            except (KeyError, TypeError, ValueError, OSError, http.client.HTTPException):
+                pass  # GitHub may have deleted the base of a closed PR.
+        result.update(headSha=issue["head"]["sha"], baseSha=base_sha, merged=issue["merged"],
                       draft=issue.get("draft"), mergeable=issue.get("mergeable"), mergeState=issue.get("mergeable_state"))
         result["reviews"] = notes(f"/pulls/{number}/reviews")
         result["reviewComments"] = notes(f"/pulls/{number}/comments")
@@ -215,6 +269,9 @@ def main():
         creds = Path(os.environ["CREDENTIALS_DIRECTORY"])
         if action == "read_web" and set(args) == {"url"} and isinstance(args["url"], str):
             result = read_web(args["url"], set(json.loads((creds / "catalog").read_text())["webHosts"]))
+        elif action == "github_merge_conflicts" and {"number", "headSha", "baseSha"} <= set(args) <= {"number", "headSha", "baseSha", "path", "side"}:
+            token = (creds / "github").read_text().strip()
+            result = git_reconciliation.preview(GitHub(token), token, json.loads((creds / "config").read_text()), request["workspace"], args)
         elif (action == "github_base_branch" and not args or
               action in {"github_issue", "github_pull_request"} and {"number"} <= set(args) <= {"number", "page"}):
             result = github_context(action, args.get("number"), json.loads((creds / "config").read_text()),

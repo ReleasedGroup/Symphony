@@ -2,7 +2,7 @@ You are working on a GitHub issue for this repository.
 
 - Read the issue details, labels, milestone, and linked pull request context, including comments, embedded images, and attachments.
 - If the issue depends on an unfinished change, wait for that change to complete before starting.
-- Add a comment to the issue to let others know you are working on it.
+- Announce work once on the issue. On continuation, post an update when the blocker, revisions, or outcome changes.
 - Implement the requested change in the current worktree.
 - Run the relevant build and tests before completion.
 - Keep changes minimal, correct, and safe.

@@ -129,7 +129,18 @@ With **From this VM**, Codex submits the exact action through `github_propose` w
 
 At the start of each issue attempt, `github_resume_work` returns the PR numbers published by earlier attempts. A second publication for the same issue is blocked while its PR is open or its first publication is in progress. `github_issue` also lists PRs linked through GitHub closing references. `github_pull_request` reports the observed head, aggregate CI result, merge state, review decision and unresolved thread counts. A missing check result means verification is unavailable.
 
-When the worker explicitly requests a merge before GitHub is ready, the publisher records `waiting_for_checks`. Symphony lets the current turn finish, releases the worker slot and checks again on the configured polling interval. On continuation, `github_resume_work` retries the submitted request while it is valid. It rechecks the assigned issue, repository identity, head, base, head check result, review decision and GitHub merge state before writing. Changed revisions need a fresh worker decision. A completed merge has a durable receipt, and an uncertain write is excluded from automatic retries.
+When the worker requests a merge, the publisher verifies the assigned issue, repository, reviewed head, live base branch, head checks, review decision and GitHub merge state. Each blocker has a next step.
+
+| GitHub condition | Worker behavior |
+| --- | --- |
+| Conflicting or behind the base | Continue on the existing PR. Read `github_merge_conflicts` with the PR number and both current SHAs. Inspect the merged text, common ancestor, PR head or base for each reported path. |
+| Draft | Wait for the PR to become ready for review. |
+| Failed checks | Read `github_pull_request` for the failed checks, links and available annotations at that head. Address the failure on the same PR. |
+| Pending checks, pending mergeability or required review | Finish the turn and recheck the submitted head and base on the configured polling interval. |
+
+To update a conflicting branch, the worker submits `reconcile_pull_request` with `number`, `headSha`, `baseSha` and `resolutions`. Each conflicting path takes complete UTF-8 `text` or a `take` value of `head` or `base`. Selecting a deleted side removes that file. An empty list brings in a base that merges cleanly. Git preserves the other files from both branches and publishes a two-parent commit to the reviewed PR branch. Protected paths, structural conflicts and non-regular files are reported for separate resolution. Publication accepts up to 32 resolved paths and up to 256 KiB per edited file within the existing proposal size limit.
+
+Continuation recovers a recorded repair by its expected commit SHA. If the PR branch still points to the reviewed parent, the same request can publish that exact commit using a Git ref lease. An advanced branch requires fresh revisions. The worker verifies the repaired head and submits a fresh merge request. A blocker that requires a status comment supplies a stable `statusRequestKey` and reports the state of any earlier comment using that key.
 
 **External publication** is available for installations that keep their writer in an operator environment. An installation record created before this setting retains its existing publication policy until migrated. For this mode:
 

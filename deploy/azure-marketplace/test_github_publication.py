@@ -1,6 +1,7 @@
 import json
 import tempfile
 import unittest
+from contextlib import nullcontext
 from pathlib import Path
 from unittest.mock import Mock, patch
 
@@ -244,6 +245,7 @@ class GithubPublicationTests(unittest.TestCase):
               "base": {"ref": "main", "repo": {"node_id": REPO_ID}},
               "head": {"ref": BRANCH, "sha": HEAD, "repo": {"node_id": REPO_ID}}, "html_url": "https://example.test/9"}
         writes = []
+        check_state = "PENDING"
 
         def api(method, path, body=None):
             if method == "PUT":
@@ -252,7 +254,7 @@ class GithubPublicationTests(unittest.TestCase):
             if path == "/graphql":
                 self.assertEqual(body["query"], publication.MERGE_CHECKS)
                 self.assertEqual(body["variables"], {"repository": REPO_ID, "number": 9})
-                return {"data": {"node": {"pullRequest": {"headRefOid": pr["head"]["sha"], "baseRefOid": BASE,
+                return {"data": {"node": {"pullRequest": {"headRefOid": pr["head"]["sha"], "baseRef": {"target": {"oid": BASE}},
                         "mergeStateStatus": "CLEAN", "reviewDecision": None, "commits": {"nodes": [{"commit": {
                             "oid": pr["head"]["sha"], "statusCheckRollup": {"state": check_state}}}]}}}}}
             return {root: {"node_id": REPO_ID, "full_name": REPO, "allow_squash_merge": True},
@@ -279,12 +281,105 @@ class GithubPublicationTests(unittest.TestCase):
         publication.submit(self.db, "11", request, config, "generation-one", "writer", lambda _: api)
         pr["mergeable_state"] = "clean"
         check_state = "FAILURE"
-        self.assertEqual(resume()["merge"]["state"], "waiting_for_checks")
+        self.assertEqual(resume()["merge"]["state"], "checks_failed")
         self.assertEqual(writes, [])
         check_state = "SUCCESS"
         self.assertEqual(resume()["merge"]["receipt"]["mergeSha"], MERGE)
         self.assertNotIn("merge", resume())
         self.assertEqual(writes, [(root + "/pulls/9/merge", {"sha": "d" * 40, "merge_method": "squash"})])
+
+    def test_conflicts_behind_and_drafts_have_distinct_durable_recovery_and_comment_keys(self):
+        config = {**CONFIG, "githubPublicationMode": "vm"}
+        root = "/repos/" + REPO
+        meta = {"node_id": REPO_ID, "full_name": REPO}
+        pr = {"state": "open", "draft": False, "mergeable": False, "mergeable_state": "dirty",
+              "head": {"sha": HEAD, "ref": BRANCH, "repo": meta}, "base": {"ref": "main", "repo": meta}}
+        base = BASE
+        comments = []
+        def api(method, path, body=None):
+            if method == "POST" and path == root + "/issues/9/comments":
+                comments.append(body)
+                return {"html_url": "https://example.test/9#comment"}
+            self.assertEqual(method, "GET")
+            return {root: meta, root + "/issues/11": {"number": 11, "state": "open"},
+                    root + "/pulls/9": pr, root + "/git/ref/heads/main": {"object": {"sha": base}}}[path]
+        def submit(key, operation, details):
+            return publication.submit(self.db, "11", {"requestKey": key, "operation": operation, "details": details},
+                                      config, "generation-one", "writer", lambda _: api)
+        def resume():
+            return publication.resume_work(self.db, "11", config, "generation-one", "writer", lambda _: api)["merge"]
+        first = submit("first-merge", "merge_pull_request", {"number": 9, "headSha": HEAD, "baseSha": BASE})
+        self.assertEqual((first["state"], first["nextTool"]), ("conflicts", "github_merge_conflicts"))
+        self.assertEqual(resume(), first)
+        key = first["statusRequestKey"]
+        comment = {"number": 9, "body": "A file requires resolution.", "headSha": HEAD}
+        self.assertEqual(submit(key, "comment_pull_request", comment), submit(resume()["statusRequestKey"], "comment_pull_request", comment))
+        self.assertEqual(len(comments), 1)
+        self.assertEqual(resume()["statusCommentState"], "applied")
+        pr.update(draft=True)
+        draft = resume()
+        self.assertEqual((draft["state"], draft["nextTool"]), ("draft", "github_pull_request"))
+        self.assertNotEqual(draft["statusRequestKey"], key)
+        pr.update(draft=False, mergeable=True, mergeable_state="behind")
+        self.assertEqual(resume()["state"], "behind")
+        pr.update(mergeable=None, mergeable_state="unknown")
+        self.assertEqual(resume()["state"], "waiting_for_checks")
+        base = MERGE
+        self.assertEqual(resume()["state"], "stale")
+
+    def test_check_gate_uses_the_live_base_branch_and_the_exact_head_rollup(self):
+        details = {"number": 9, "headSha": HEAD, "baseSha": BASE}
+        pr = {"headRefOid": HEAD, "baseRefOid": MERGE, "baseRef": {"target": {"oid": BASE}}, "mergeStateStatus": "CLEAN",
+              "reviewDecision": None, "commits": {"nodes": [{"commit": {"oid": HEAD, "statusCheckRollup": None}}]}}
+        api = Mock(return_value={"data": {"node": {"pullRequest": pr}}})
+        publication.verify_merge_checks(api, REPO_ID, details)
+        pr["baseRef"]["target"]["oid"] = MERGE
+        with self.assertRaises(publication.TargetChanged):
+            publication.verify_merge_checks(api, REPO_ID, details)
+        pr["baseRef"] = None
+        with self.assertRaises(publication.MergeWaiting):
+            publication.verify_merge_checks(api, REPO_ID, details)
+        pr.update(baseRef={"target": {"oid": BASE}}, mergeable="CONFLICTING")
+        with self.assertRaises(publication.MergeBlocked):
+            publication.verify_merge_checks(api, REPO_ID, details)
+
+    def test_uncertain_reconciliation_recovers_its_journaled_head_without_republishing(self):
+        root = "/repos/" + REPO
+        config = {**CONFIG, "githubPublicationMode": "vm"}
+        meta = {"full_name": REPO, "node_id": REPO_ID}
+        pr = {"state": "open", "draft": False, "mergeable": False, "mergeable_state": "dirty", "html_url": "https://example.test/9",
+              "head": {"repo": meta, "sha": HEAD, "ref": BRANCH}, "base": {"repo": meta, "ref": "main"}}
+        def api(method, path, body=None):
+            self.assertEqual(method, "GET")
+            return {root: meta, root + "/issues/11": {"number": 11, "state": "open"}, root + "/pulls/9": pr,
+                    root + "/git/ref/heads/main": {"object": {"sha": BASE}}}[path]
+        def submit(key, operation, details):
+            return publication.submit(self.db, "11", {"requestKey": key, "operation": operation, "details": details},
+                                      config, "generation-one", "writer", lambda _: api)
+        details = {"headSha": HEAD, "baseSha": BASE, "number": 9}
+        old = submit("merge-before-repair", "merge_pull_request", details)
+        plan = Mock()
+        plan.resolve.return_value = MERGE
+        def lost_reply(branch, sha):
+            self.assertEqual((branch, sha), (BRANCH, MERGE))
+            row = self.db.execute("SELECT * FROM proposals WHERE request_key='repair-head'").fetchone()
+            self.assertEqual(json.loads(row["receipt"])["headSha"], sha)
+            self.assertNotIn("receipt", publication.view(row))
+            pr["head"]["sha"] = sha
+            raise OSError("simulated disconnect after push")
+        plan.push.side_effect = lost_reply
+        with patch.object(publication.reconciliation, "open_plan", return_value=nullcontext(plan)) as opened:
+            rows = {**details, "resolutions": [{"path": "fixture.txt", "text": "both changes"}]}
+            with self.assertRaises(OSError):
+                submit("repair-head", "reconcile_pull_request", rows)
+            resumed = publication.resume_work(self.db, "11", config, "generation-one", "writer", lambda _: api)
+            self.assertNotIn("merge", resumed)
+            repaired = resumed["reconciliation"]
+            self.assertEqual(repaired, submit("repair-head", "reconcile_pull_request", rows))
+            self.assertEqual((repaired["state"], repaired["receipt"]["headSha"]), ("applied", MERGE))
+            self.assertEqual(publication.lookup(self.db, old["id"])["state"], "stale")
+            opened.assert_called_once_with(REPO, BRANCH, "main", HEAD, BASE, "writer")
+            plan.push.assert_called_once()
 
     def test_competing_publish_keys_cannot_create_another_open_issue_pr(self):
         changes = {"title": "Work", "body": "Closes #11", "message": "Work", "baseSha": BASE,
@@ -321,6 +416,26 @@ class GithubPublicationTests(unittest.TestCase):
         with patch.object(publication.time, "time", return_value=2**40):
             self.assertNotIn("merge", resume())
         factory.assert_not_called()
+
+    def test_resume_on_one_pr_discards_older_revisions_without_losing_the_current_blocker(self):
+        config = {**CONFIG, "githubPublicationMode": "vm"}
+        root = "/repos/" + REPO
+        meta = {"node_id": REPO_ID, "full_name": REPO}
+        pr = {"state": "open", "draft": True, "head": {"repo": meta, "sha": HEAD, "ref": BRANCH},
+              "base": {"repo": meta, "ref": "main"}}
+        requests = []
+        for key, head in (("older-revisions", MERGE), ("current-revisions", HEAD)):
+            proposal = self.propose("merge_pull_request", {"number": 9, "headSha": head, "baseSha": BASE}, key)
+            with self.db:
+                self.db.execute("UPDATE proposals SET state='waiting_for_checks' WHERE id=?", (proposal["id"],))
+            requests.append(proposal)
+        def api(method, path, body=None):
+            self.assertEqual(method, "GET")
+            return {root: meta, root + "/pulls/9": pr, root + "/git/ref/heads/main": {"object": {"sha": BASE}},
+                    root + "/issues/11": {"number": 11, "state": "open"}}[path]
+        result = publication.resume_work(self.db, "11", config, "generation-one", "writer", lambda _: api)
+        self.assertEqual((result["merge"]["id"], result["merge"]["state"]), (requests[1]["id"], "draft"))
+        self.assertEqual(publication.lookup(self.db, requests[0]["id"])["state"], "stale")
 
     def test_followup_commit_preserves_executable_mode_and_only_fast_forwards(self):
         changes = [

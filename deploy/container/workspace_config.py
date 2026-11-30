@@ -240,7 +240,17 @@ if __name__ == "__main__":
     if re.fullmatch(r"[1-9][0-9]{0,9}", key):
         recovery = ("Start each issue attempt with github_resume_work. Read previously published PRs with "
                     "github_pull_request and continue the existing PR. When a merge is waiting for checks, "
-                    "call github_resume_work on continuation to recheck the submitted head and base.")
+                    "call github_resume_work on continuation to recheck the submitted head and base. "
+                    "If the PR has conflicts or is behind, read its head and github_base_branch, then call "
+                    "github_merge_conflicts with number, headSha and baseSha. Read each conflicting path. "
+                    "Preserve both sets of intended changes and propose reconcile_pull_request on this same PR "
+                    "with those revisions and resolutions, one {path,text} or {path,take:'head'|'base'} per path. "
+                    "Use [] for a clean branch update. Read the resulting PR head and verify its GitHub checks "
+                    "before submitting a new merge. "
+                    "For checks_failed, use github_pull_request to inspect failed checks and annotations on that head, "
+                    "fix the cause on the same PR when possible, and recheck the new head. A draft waits for readiness. "
+                    "If a blocker update is required, post it once using its statusRequestKey. Skip it when statusCommentState is applied or applying. "
+                    "Reuse the earlier test results and status receipts while the relevant revisions and blocker are unchanged.")
         instructions = settings.get("developer_instructions", "") + "\n" + recovery
         args.extend(["-c", "developer_instructions=" + json.dumps(instructions)])
     os.execvp("codex", ["codex", *args, "app-server"])

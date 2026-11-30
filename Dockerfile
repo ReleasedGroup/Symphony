@@ -29,7 +29,7 @@ COPY --from=build /app/docs-worker /opt/symphony-docs-worker/
 COPY deploy/container/entrypoint.sh /entrypoint.sh
 COPY deploy/container/marketplace-appsettings.json deploy/container/marketplace-storage.sh deploy/container/check-codex-worktree.sh deploy/container/marketplace-codex /opt/symphony/
 COPY deploy/container/dotnet-check.cjs deploy/container/workspace-files.py deploy/container/workspace_config.py deploy/container/workspace-mcp.py deploy/container/check-workspace-tools.py /opt/symphony/
-COPY deploy/azure-marketplace/workspace-checks.sh deploy/azure-marketplace/bootstrap.sh deploy/azure-marketplace/docs_*.py deploy/azure-marketplace/markdown_drafts.py deploy/azure-marketplace/workspace_broker.py deploy/azure-marketplace/workspace_context.py deploy/azure-marketplace/github_publication.py deploy/azure-marketplace/tool-catalog.json /opt/symphony/marketplace-host/
+COPY deploy/azure-marketplace/workspace-checks.sh deploy/azure-marketplace/bootstrap.sh deploy/azure-marketplace/docs_*.py deploy/azure-marketplace/markdown_drafts.py deploy/azure-marketplace/workspace_broker.py deploy/azure-marketplace/workspace_context.py deploy/azure-marketplace/github_publication.py deploy/azure-marketplace/git_reconciliation.py deploy/azure-marketplace/tool-catalog.json /opt/symphony/marketplace-host/
 RUN chmod 0555 /entrypoint.sh /opt/symphony/*.sh /opt/symphony/marketplace-codex \
     && chmod 0444 /opt/symphony/*.py /opt/symphony/*.cjs /opt/symphony/marketplace-appsettings.json \
     && chmod 0444 /opt/symphony/marketplace-host/* \

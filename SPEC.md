@@ -648,6 +648,10 @@ Important nuance:
 - A Marketplace worker that submits a merge and receives `waiting_for_checks` finishes its current
   turn and releases its slot. If the issue remains eligible, schedule its continuation at the configured
   polling interval. The next worker resumes the submitted head and base through the publication tool.
+- A draft or failed head check also yields at the end of the current turn. Failed checks expose
+  diagnostics for the worker to act on. Conflicts and an out-of-date branch keep the worker
+  available to reconcile its existing PR against the live base. A changed head needs a new merge
+  request and fresh GitHub verification.
 
 ### 7.2 Run Attempt Lifecycle
 
@@ -2183,6 +2187,9 @@ Unless otherwise noted, Sections 17.1 through 17.7 are `Core Conformance`. Bulle
 - Closed issues leave the polling set, dashboard activity, and per-issue status; reopened eligible issues can dispatch afresh
 - Reconciliation with no running issues is a no-op
 - Normal worker exit schedules a short continuation retry (attempt 1)
+- Marketplace merge recovery distinguishes conflicts, an outdated branch, drafts, pending checks,
+  and failed checks. Reconciliation preserves both parents and unrelated files, compares the
+  reviewed branch head atomically, and retires a deferred merge of the superseded head.
 - Loss of a configured execution label or milestone stops live continuation and running-issue reconciliation with cleanup after finalization; successful filter-ineligible runs schedule no retry, and persisted retries cannot redispatch absent candidates
 - Abnormal worker exit increments retries with 10s-based exponential backoff
 - Retry backoff cap uses configured `agent.max_retry_backoff_ms`

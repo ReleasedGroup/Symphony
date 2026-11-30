@@ -489,6 +489,8 @@ cp -- "$2" "$SIMULATED_VAULT"
             publisher.write_bytes((package.ROOT / 'github_publication.py').read_bytes())
             context = path / 'workspace_context.py'
             context.write_bytes((package.ROOT / 'workspace_context.py').read_bytes())
+            helper = path / 'git_reconciliation.py'
+            release_helper = (package.ROOT / helper.name).read_bytes()
             config = path / 'config.json'
             original = {**self.config(), 'dispatchMode': 'managed'}
             original_bytes = json.dumps(original).encode()
@@ -506,12 +508,17 @@ cp -- "$2" "$SIMULATED_VAULT"
             launcher.write_text(source)
             for _ in range(2):
                 self.assertEqual(run('apply').returncode, 0)
+                self.assertEqual(helper.read_bytes(), release_helper)
                 self.assertEqual(json.loads(config.read_bytes()), {**original, 'dispatchMode': 'standalone',
                                  'leaseSecret': '', 'githubPublicationMode': 'vm', 'symphonyImage': release})
                 self.assertEqual(config.stat().st_mode & 0o777, 0o600)
             standalone = config.read_bytes()
             installed_publisher = publisher.read_bytes()
             installed_context = context.read_bytes()
+            helper.write_bytes(release_helper + b'# local edit\n')
+            self.assertNotEqual(run('rollback').returncode, 0)
+            self.assertEqual(config.read_bytes(), standalone)
+            helper.write_bytes(release_helper)
             context.write_bytes(installed_context + b'# local edit\n')
             self.assertNotEqual(run('rollback').returncode, 0)
             self.assertEqual(config.read_bytes(), standalone)
@@ -531,6 +538,7 @@ cp -- "$2" "$SIMULATED_VAULT"
                 self.assertEqual(config.read_bytes(), original_bytes)
                 self.assertEqual(launcher.read_text(), source)
                 self.assertEqual(context.read_bytes(), installed_context)
+                self.assertFalse(helper.exists())
             # A stopped service interrupted between the two replacements can retry.
             self.assertEqual(run('apply').returncode, 0)
             self.assertEqual(config.read_bytes(), standalone)
