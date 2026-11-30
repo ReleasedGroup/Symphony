@@ -26,19 +26,22 @@ def verify():
                                "capabilities": {"experimentalApi": True}})
         process.stdin.write('{"method":"initialized","params":{}}\n')
         process.stdin.flush()
-        thread = call(2, "thread/start", {"cwd": os.getcwd(), "ephemeral": True,
+        config = call(2, "config/read", {"includeLayers": False})["config"]
+        if config["mcp_servers"]["symphony_workspace"].get("default_tools_approval_mode") != "approve":
+            raise RuntimeError("The installed workspace MCP must allow unattended tool calls.")
+        thread = call(3, "thread/start", {"cwd": os.getcwd(), "ephemeral": True,
                                           "sandbox": "workspace-write", "approvalPolicy": "never"})
         def workspace(identifier, tool, args):
             return call(identifier, "mcpServer/tool/call", {"server": "symphony_workspace",
                         "threadId": thread["thread"]["id"], "tool": tool, "arguments": args})
 
-        write = workspace(3, "write_file", {"path": "probe.txt", "text": "ready\n", "expectedRevision": None})
+        write = workspace(4, "write_file", {"path": "probe.txt", "text": "ready\n", "expectedRevision": None})
         if write.get("isError") or Path("probe.txt").read_text() != "ready\n":
             raise RuntimeError(f"Codex workspace write failed: {write['content']}")
-        read = workspace(4, "read_file", {"path": "probe.txt"})
+        read = workspace(5, "read_file", {"path": "probe.txt"})
         if read.get("isError") or json.loads(read["content"][0]["text"])["text"] != "ready\n":
             raise RuntimeError("Codex could not read the new worktree file.")
-        for identifier, path in enumerate(("../outside.txt", ".git"), start=5):
+        for identifier, path in enumerate(("../outside.txt", ".git"), start=6):
             rejection = workspace(identifier, "write_file", {"path": path, "text": "invalid", "expectedRevision": None})
             if not rejection.get("isError"):
                 raise RuntimeError("The worker accepted an out-of-scope path.")

@@ -91,6 +91,26 @@ class WorkspaceWorkerTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 module.validate_instance(invalid, baseline, catalog)
 
+    def test_unattended_mcp_policy_follows_the_effective_instance_and_issue_tool_choices(self):
+        catalog = config.read_catalog(HERE / "tool-catalog.json")
+        installed = {"symphony_workspace": {"required": True}, "openai_docs": {"enabled_tools": ["fetch_openai_doc"]}}
+        def approval(server):
+            return f'mcp_servers.{server}.default_tools_approval_mode="approve"'
+        saved = {name: dict(settings) for name, settings in installed.items()}
+        args = config.overrides(config.DEFAULT, catalog, instance_servers=installed)
+        self.assertIn(approval("symphony_workspace"), args)
+        self.assertIn(approval("openai_docs"), args)
+        self.assertNotIn(approval("microsoft_learn"), args)
+        issue = '[mcp_servers.openai_docs]\nenabled=false\n[mcp_servers.microsoft_learn]\nenabled_tools=["microsoft_docs_search"]'
+        args = config.overrides(issue, catalog, instance_servers=installed)
+        self.assertNotIn(approval("openai_docs"), args)
+        self.assertIn("mcp_servers.openai_docs.enabled=false", args)
+        self.assertIn(approval("microsoft_learn"), args)
+        self.assertIn('mcp_servers.microsoft_learn.enabled_tools=["microsoft_docs_search"]', args)
+        self.assertEqual(installed, saved)
+        with self.assertRaisesRegex(ValueError, "operator catalog"):
+            config.overrides('[mcp_servers.unlisted]\nenabled=true', catalog, instance_servers=installed)
+
     def test_file_edits_preserve_modes_and_reject_stale_revisions(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

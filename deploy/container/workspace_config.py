@@ -79,7 +79,7 @@ def validate_catalog(catalog):
     return catalog
 
 
-def overrides(text, catalog, default_web="live"):
+def overrides(text, catalog, default_web="live", instance_servers=None):
     if not isinstance(text, str) or len(text.encode()) > 32768:
         raise ValueError("Tool configuration must be TOML up to 32 KiB.")
     config = tomllib.loads(text)
@@ -106,6 +106,11 @@ def overrides(text, catalog, default_web="live"):
         args.extend(["-c", f"mcp_servers.{name}.url=" + json.dumps(approved["url"]),
                      "-c", f"mcp_servers.{name}.enabled_tools=" + json.dumps(tools),
                      "-c", f"mcp_servers.{name}.enabled=" + json.dumps(options.get("enabled", True))])
+    # Codex's "never" policy disallows prompts. Authorize the tools exposed by the
+    # validated instance and issue configurations so model-initiated MCP calls can run.
+    for name, server in {**(instance_servers or {}), **selected}.items():
+        if server.get("enabled", True):
+            args.extend(["-c", f'mcp_servers.{name}.default_tools_approval_mode="approve"'])
     return args
 
 
@@ -225,10 +230,10 @@ if __name__ == "__main__":
         sys.exit("Invalid instance config.toml.")
     settings = validate_instance(instance.read_text(), tomllib.loads(BASELINE.read_text()), catalog)
     try:
-        args = overrides(tool_config(key)["text"], catalog, settings.get("web_search", "live"))
+        args = overrides(tool_config(key)["text"], catalog, settings.get("web_search", "live"), settings["mcp_servers"])
     except ValueError:
         print("Issue config.toml needs review. Starting with the installed tool defaults.", file=sys.stderr)
-        args = overrides(DEFAULT, catalog, settings.get("web_search", "live"))
+        args = overrides(DEFAULT, catalog, settings.get("web_search", "live"), settings["mcp_servers"])
     # The CLI automatically records project trust after a writable thread/start if
     # none was supplied. Resolve both Git worktree lookup keys at session precedence:
     # repository-local config stays disabled and Codex does not rewrite operator TOML.

@@ -89,6 +89,9 @@ def run(image):
                 verifier = root / "verify.py"
                 verifier.write_bytes((Path(__file__).parent / "verify.py").read_bytes())
                 verifier.chmod(0o444)
+                unattended = root / "verify-unattended.py"
+                unattended.write_bytes((Path(__file__).parent / unattended.name).read_bytes())
+                unattended.chmod(0o444)
                 dashboard_verifier = root / "dashboard.py"
                 dashboard_verifier.write_bytes((Path(__file__).parent / "verify-dashboard.py").read_bytes())
                 dashboard_verifier.chmod(0o444)
@@ -102,7 +105,7 @@ def run(image):
                 extra = [*state, "-e", "CODEX_HOME=/home/symphony/.codex"]
                 for source, target in ((config, "/config/installed-codex.toml"), (policy, "/config/installed-WORKFLOW.md"),
                                        (dashboard_verifier, "/opt/fixture-dashboard.py"), (socket_dir, "/run/symphony-workspace"),
-                                       (verifier, "/opt/fixture-verify.py")):
+                                       (verifier, "/opt/fixture-verify.py"), (unattended, "/opt/fixture-unattended.py")):
                     extra.extend(["--mount", f"type=bind,source={source},target={target},readonly"])
                 extra.extend(["--mount", f"type=bind,source={tools},target=/config/tools"])
                 docker(*offline, *extra, "--entrypoint", "/bin/sh", image, "-ec", """
@@ -117,6 +120,7 @@ mkdir worktrees/sibling
 echo sibling > worktrees/sibling/proof.txt
 /opt/symphony/check-codex-worktree.sh /var/lib/symphony/workspaces/worktrees
 cd worktrees/issue-106
+python3 -I -B /opt/fixture-unattended.py
 python3 -I -B /opt/fixture-verify.py --check-instance --check-nuget
 test "$(cat ../sibling/proof.txt)" = sibling
 test "$revision" = "$(sha256sum "$CODEX_HOME/config.toml")"
