@@ -477,6 +477,67 @@ public sealed class CodexAgentRunnerTests
         Assert.True(tracker.RefreshCount > 0);
     }
 
+    [Fact]
+    [Trait("Spec", "17.4")]
+    public async Task MarketplaceIssue_CanRefreshItsAssignedWorktreeWithoutSupplyingGitArguments()
+    {
+        var workspace = Directory.CreateTempSubdirectory("symphony-workspace-tool-").FullName;
+        var python = OperatingSystem.IsWindows() ? "python" : "python3";
+        using var harness = new AppServerHarness(workspace, $"{python} -u refresh-app-server.py");
+        await File.WriteAllTextAsync(Path.Combine(workspace, "refresh-app-server.py"), """
+            import json, sys
+            def send(message):
+                print(json.dumps(message), flush=True)
+            def refresh(arguments):
+                send({"id": "refresh", "method": "item/tool/call", "params": {
+                    "threadId": "thread", "turnId": "turn", "tool": "workspace_refresh_base", "arguments": arguments}})
+                return json.loads(sys.stdin.readline())["result"]
+            for line in sys.stdin:
+                request = json.loads(line)
+                method = request["method"]
+                if method == "initialize":
+                    assert request["params"]["capabilities"]["experimentalApi"]
+                    send({"id": request["id"], "result": {}})
+                elif method == "thread/start":
+                    tools = request["params"]["dynamicTools"]
+                    assert [tool["name"] for tool in tools] == ["workspace_refresh_base"]
+                    assert tools[0]["inputSchema"]["additionalProperties"] is False
+                    assert not request["params"]["tools"]
+                    send({"id": request["id"], "result": {"thread": {"id": "thread"}}})
+                elif method == "turn/start":
+                    send({"id": request["id"], "result": {"turn": {"id": "turn"}}})
+                    assert refresh({"ref": "another-branch", "path": "../other"})["success"] is False
+                    current = refresh({})
+                    assert current["success"] and current["contentItems"][0]["text"] == "Base is current."
+                    preserved = refresh({})
+                    assert not preserved["success"] and "overlap" in preserved["contentItems"][0]["text"]
+                    failed = refresh({})
+                    assert not failed["success"] and "private-remote" not in json.dumps(failed)
+                    send({"method": "turn/completed", "params": {"turn": {"id": "turn", "status": "completed"}}})
+                elif method == "shutdown":
+                    send({"id": request["id"], "result": {}})
+                    break
+            """);
+        var calls = 0;
+        var request = CreateRequest("refresh", "#36", workspace, harness.Command, 30_000, maxTurns: 1) with
+        {
+            AllowGitHubGraphQlTool = false,
+            RefreshWorkspaceBaseAsync = token =>
+            {
+                token.ThrowIfCancellationRequested();
+                return ++calls switch
+                {
+                    1 => Task.FromResult(new WorkspaceBaseRefreshResult(true, "Base is current.")),
+                    2 => Task.FromResult(new WorkspaceBaseRefreshResult(false, "Local files overlap.")),
+                    _ => throw new InvalidOperationException("could not fetch private-remote")
+                };
+            }
+        };
+        var result = await CreateRunner().RunIssueAsync(request);
+        Assert.True(result.Success, result.Stderr);
+        Assert.Equal(3, calls);
+    }
+
     [Theory]
     [InlineData(true, "symphony_workspace", "waiting_for_checks", 1)]
     [InlineData(true, "symphony_workspace", "draft", 1)]

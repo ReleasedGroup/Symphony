@@ -6,7 +6,7 @@ using Symphony.Infrastructure.Workspaces;
 
 namespace Symphony.Integration.Tests;
 
-public sealed class WorkspaceManagerTests
+public sealed partial class WorkspaceManagerTests
 {
     [Theory]
     [InlineData("clean")]

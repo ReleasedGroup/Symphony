@@ -270,6 +270,8 @@ public sealed partial class CodexAgentRunner(
             };
             if (request.CleanupReview is not null)
                 threadStartParameters["dynamicTools"] = (object[])[..BuildAdvertisedTools(request), CleanupEvidenceTool];
+            else if (request.RefreshWorkspaceBaseAsync is not null)
+                threadStartParameters["dynamicTools"] = new[] { WorkspaceRefreshBaseTool };
             await SendRequestAsync(
                 process.StandardInput,
                 requestId: 2,
@@ -755,6 +757,9 @@ public sealed partial class CodexAgentRunner(
         ToolCallRequest toolCall,
         CancellationToken cancellationToken)
     {
+        if (toolCall.Name == "workspace_refresh_base" && request.CleanupReview is null && request.RefreshWorkspaceBaseAsync is { } refresh)
+            return await RefreshWorkspaceBaseAsync(refresh, toolCall.InputJson, cancellationToken);
+
         if (toolCall.Name == "workspace_cleanup_evidence" && request.CleanupReview is { } review)
             return ReadCleanupEvidence(review, toolCall.InputJson);
         if (!request.AllowGitHubGraphQlTool || !toolCall.Name.Equals("github_graphql", StringComparison.OrdinalIgnoreCase))
@@ -931,7 +936,7 @@ public sealed partial class CodexAgentRunner(
 
     private static object BuildCapabilities(AgentRunRequest request)
     {
-        if (request.CleanupReview is not null)
+        if (request.CleanupReview is not null || request.RefreshWorkspaceBaseAsync is not null)
             return new { experimentalApi = true, tools = BuildAdvertisedTools(request) };
         return !request.AllowGitHubGraphQlTool || request.TrackerQuery is null
             ? new { }

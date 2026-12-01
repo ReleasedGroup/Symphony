@@ -249,7 +249,9 @@ if __name__ == "__main__":
     args.extend(["-c", "projects={" + projects + "}"])
     if re.fullmatch(r"[1-9][0-9]{0,9}", key):
         recovery = ("Start each issue attempt with github_resume_work. Read previously published PRs with "
-                    "github_pull_request and continue the existing PR. When a merge is waiting for checks, "
+                    "github_pull_request and continue the existing PR. When a dependency has merged into the configured "
+                    "base and is missing on disk, call workspace_refresh_base, then re-read the changed files before "
+                    "reporting a blocker. When a merge is waiting for checks, "
                     "call github_resume_work on continuation to recheck the submitted head and base. "
                     "If the PR has conflicts or is behind, read its head and github_base_branch, then call "
                     "github_merge_conflicts with number, headSha and baseSha. Read each conflicting path. "

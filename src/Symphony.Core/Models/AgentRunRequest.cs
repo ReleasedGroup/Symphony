@@ -17,5 +17,6 @@ public sealed record AgentRunRequest(
     bool AllowGitHubGraphQlTool = true,
     bool YieldForMarketplaceMerge = false)
 {
+    public Func<CancellationToken, Task<WorkspaceBaseRefreshResult>>? RefreshWorkspaceBaseAsync { get; init; }
     public WorkspaceCleanupReview? CleanupReview { get; init; }
 }
