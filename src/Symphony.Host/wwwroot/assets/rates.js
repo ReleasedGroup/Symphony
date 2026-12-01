@@ -1,8 +1,8 @@
-import { html, icon, head, facts, empty, number, duration, dateTime, timeUntil } from "./ui.js";
+import { html, icon, head, facts, empty, number, numberMarkup, duration, dateTime, timeUntil } from "./ui.js";
 
 const tokenFields = [["Total", "total_tokens"], ["Input", "input_tokens"], ["Output", "output_tokens"]];
 const decimal = new Intl.NumberFormat(undefined, { maximumFractionDigits: 1 });
-const formatRate = rate => !Number.isFinite(rate) ? "—" : rate > 0 && rate < 0.1 ? "<0.1" : decimal.format(rate);
+const rateMarkup = rate => !Number.isFinite(rate) ? "—" : rate > 0 && rate < 0.1 ? "&lt;0.1" : numberMarkup(rate, decimal);
 
 export function intervalRates(previous, current) {
   if (!previous?.codex_totals || !current?.codex_totals) return null;
@@ -93,15 +93,15 @@ export function renderRates(snapshot, interval, renderPanel, azureMarketplace) {
   const totals = snapshot.codex_totals;
   const measured = interval && (interval.seconds < 1 ? "less than one second" : duration(interval.seconds));
   renderPanel("recent-throughput", head("Recent throughput", icon("activity")) +
-    `<div class="throughput-value"><strong>${html(formatRate(interval?.total_tokens))}</strong><span>tokens / min</span></div>
+    `<div class="throughput-value"><strong>${rateMarkup(interval?.total_tokens)}</strong><span>tokens / min</span></div>
     <dl class="throughput-split">${tokenFields.slice(1).map(([label, field]) =>
-      `<div><dt>${label} / min</dt><dd>${html(formatRate(interval?.[field]))}</dd></div>`).join("")}</dl>
+      `<div><dt>${label} / min</dt><dd>${rateMarkup(interval?.[field])}</dd></div>`).join("")}</dl>
     <p class="throughput-caption">${interval ? "Measured over " + html(measured) + " across all agents." :
       "The next refresh supplies a second sample."}</p>`);
   const rows = tokenFields.map(([label, field]) => {
     const value = totals[field];
     const average = Number.isFinite(value) && totals.seconds_running > 0 ? value * 60 / totals.seconds_running : null;
-    return `<tr><th scope="row">${label}</th><td>${html(Number.isFinite(value) ? number(value) : "—")}</td><td>${html(formatRate(average))}</td></tr>`;
+    return `<tr><th scope="row">${label}</th><td>${Number.isFinite(value) ? numberMarkup(value) : "—"}</td><td>${rateMarkup(average)}</td></tr>`;
   });
   renderPanel("lifetime-throughput", head("Lifetime throughput") +
     `<table class="rate-table" aria-label="Lifetime token throughput"><thead><tr><th scope="col">Tokens</th><th scope="col">Recorded</th><th scope="col">Per agent minute</th></tr></thead><tbody>${rows.join("")}</tbody></table>

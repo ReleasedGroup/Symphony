@@ -8,7 +8,19 @@ const ratesUrl = moduleUrl(fs.readFileSync(resolve(assets, "rates.js"), "utf8").
 
 (async () => {
   const { intervalRates, renderRates } = await import(ratesUrl);
-  const { eventAge, timeUntil } = await import(uiUrl);
+  const { compactNumber, number, numberMarkup, eventAge, timeUntil } = await import(uiUrl);
+  for (const value of [0, 999_999]) assert.equal(compactNumber(value), number(value));
+  const compact = new Intl.NumberFormat(undefined, { notation: "compact", maximumFractionDigits: 1 });
+  for (const value of [1_000_000, 18_450_002]) assert.equal(compactNumber(value), compact.format(value));
+  for (const locale of ["en-US", "en-IN", "fr-FR"]) {
+    const formatter = new Intl.NumberFormat(locale);
+    const parts = formatter.formatToParts(123_456_789.5);
+    const groups = parts.filter(part => part.type === "group");
+    const markup = numberMarkup(123_456_789.5, formatter);
+    assert.equal(markup.split("<wbr>").length - 1, groups.length);
+    assert.ok(markup.includes(groups[0].value + "<wbr>"));
+    assert.equal(markup.replaceAll("<wbr>", ""), formatter.format(123_456_789.5));
+  }
   const snapshot = (stamp, input, output) => ({
     generated_at: stamp, codex_totals: { input_tokens: input, output_tokens: output, total_tokens: input + output, seconds_running: 120 }
   });
@@ -41,6 +53,7 @@ const ratesUrl = moduleUrl(fs.readFileSync(resolve(assets, "rates.js"), "utf8").
     secondary: { used_percent: 100, window_duration_mins: 10080, resets_at: past } });
   assert.match(full["recent-throughput"], /90<\/strong>/);
   assert.match(full["lifetime-throughput"], /72.5<\/td>/);
+  assert.match(panels(null, { ...interval, total_tokens: 0.01 })["recent-throughput"], /&lt;0\.1<\/strong>/);
   const limits = full["rate-limits"];
   for (const expected of ["5-hour window", "7-day window", 'aria-valuenow="0"', 'aria-valuenow="100"',
     "Reported reset time has passed", "Credit balance", ">0</dd>", "Plus"])

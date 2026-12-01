@@ -1,4 +1,4 @@
-import { el, html, icon, number, eventAge, timeUntil, dateTime, duration, clock, badge, empty, head, link, facts, request } from "./ui.js";
+import { el, html, icon, number, compactNumber, numberMarkup, eventAge, timeUntil, dateTime, duration, clock, badge, empty, head, link, facts, request } from "./ui.js";
 import { refreshProjectColour } from "./project-colour.js";
 import { openConfig, hasDraft } from "./configuration.js";
 import { showLogs } from "./logs.js";
@@ -143,11 +143,15 @@ function overview() {
   const cards = [
     ["cpu", "Running agents", counts.running, `${number(limit)} slots configured`],
     ["clock-hour-4", "Retry queue", counts.retrying, retrying.length ? "Next retry " + timeUntil(retrying[0].due_at, snapshot.generated_at) : "No retries scheduled"],
-    ["stack-2", "Tracked issues", counts.tracked, "In the tracker cache"],
-    ["coins", "Total tokens", totals.total_tokens, number(totals.input_tokens) + " in · " + number(totals.output_tokens) + " out"]
+    ["stack-2", "Tracked issues", counts.tracked, "In the tracker cache"]
   ];
+  const tokenDescription = `${number(totals.total_tokens)} total tokens · ${number(totals.input_tokens)} input · ${number(totals.output_tokens)} output`;
   renderPanel("metric-grid", cards.map(([glyph, label, value, note]) =>
-    `<article class="metric"><div class="metric-label"><span class="metric-icon">${icon(glyph)}</span>${html(label)}</div><strong>${number(value)}</strong><small>${html(note)}</small></article>`).join(""));
+    `<article class="metric"><div class="metric-label"><span class="metric-icon">${icon(glyph)}</span>${html(label)}</div><strong>${numberMarkup(value)}</strong><small>${html(note)}</small></article>`).join("") +
+    `<a class="metric token-metric" href="#instance/rates" title="${html(tokenDescription)}" aria-label="View rates and limits for ${html(tokenDescription)}">
+      <div class="metric-label"><span class="metric-icon">${icon("coins")}</span><span>Total tokens</span></div>
+      <strong>${html(compactNumber(totals.total_tokens))}</strong>
+      <small>${html(compactNumber(totals.input_tokens))} in · ${html(compactNumber(totals.output_tokens))} out</small></a>`);
   const utilization = limit ? Math.min(100, Math.round(counts.running * 100 / limit)) : 0;
   renderPanel("capacity", `${head("Agent capacity", '<span class="capacity-icon">' + icon("activity") + '</span>')}
     <div class="capacity-data"><div class="capacity-value">${number(utilization)}<span>%</span></div><div class="capacity-note">of available slots in use</div></div>
