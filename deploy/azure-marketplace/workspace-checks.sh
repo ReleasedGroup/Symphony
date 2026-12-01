@@ -14,7 +14,9 @@ replace_worker() {
 }
 check_worker() {
   if [[ -f $worker ]] && ! cmp -s -- "$worker" "$bundle/workspace_broker.py"; then
-    [[ $(sha256sum "$worker" | cut -d' ' -f1) == "$legacy" ]] ||
+    local installed
+    installed=$(sha256sum "$worker" | cut -d' ' -f1)
+    [[ $installed == "$legacy" || $installed == "${SYMPHONY_PREVIOUS_WORKSPACE_BROKER_SHA256:-}" ]] ||
       { echo 'The installed workspace broker has local changes. Inspect it before upgrading.' >&2; exit 1; }
   fi
 }

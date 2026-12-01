@@ -1,0 +1,42 @@
+#!/usr/bin/env bash
+# One-time enrollment on an existing official Symphony Marketplace VM.
+set -euo pipefail
+umask 077
+if [[ $# -ne 3 || $EUID != 0 ]]; then
+  echo 'Run as root with CHANNEL START_UTC DURATION_MINUTES. Example: latest 02:00 120' >&2
+  exit 2
+fi
+[[ $1 == latest || $1 == patch || $1 == manual ]]
+image='@@IMAGE@@'
+release='@@VERSION@@'
+exec 9>/run/symphony-release-upgrade.lock
+flock -n 9 || { echo 'An update is in progress. Retry enrollment after it finishes.' >&2; exit 1; }
+systemctl is-active --quiet symphony-marketplace.service
+installed=$(docker exec symphony-mp-engine /entrypoint.sh --version)
+record=$(jq -er .symphonyImage /etc/symphony-marketplace/config.json)
+[[ $record =~ ^ghcr\.io/releasedgroup/symphony-marketplace@sha256:[0-9a-f]{64}$ ]]
+[[ $(docker inspect --format '{{.Config.Image}}' symphony-mp-engine) == "$record" ]]
+python3 - "$installed" "$release" <<'VERSION'
+import re, sys
+def numbers(value):
+    match = re.fullmatch(r'(?:Symphony )?[vV]?(\d+)\.(\d+)\.(\d+)',value, re.ASCII)
+    if not match: sys.exit('Expected an official stable Symphony release.')
+    return tuple(map(int, match.groups()))
+if numbers(sys.argv[1]) > numbers(sys.argv[2]):
+    sys.exit('Use an enrollment package at least as new as the installed engine.')
+VERSION
+stage=$(mktemp -d)
+container=''
+cleanup() {
+  [[ -z $container ]] || docker rm -v "$container" >/dev/null
+  rm -rf -- "$stage"
+}
+trap cleanup EXIT
+docker pull "$image" >/dev/null
+container=$(docker create --network none --read-only --cap-drop ALL "$image")
+docker cp "$container:/opt/symphony/marketplace-host/." "$stage/"
+cd "$stage"
+[[ -z $(find . ! -type f ! -type d -print -quit) ]]
+printf '%s' '@@FILES@@' | base64 -d | sha256sum --strict --quiet --check -
+bash ./install-updater.sh enroll "$1" "$2" "$3"
+echo "Enrolled this VM using Symphony $release. The timer will use the selected maintenance window."

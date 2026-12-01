@@ -30,6 +30,10 @@ jq -e '
   ((has("maxTurns")|not) or (.maxTurns|interval(1;2147483647))) and
   ((has("workflowInstructions")|not) or (.workflowInstructions|type == "string" and test("\\S"))) and
   ([.symphonyImage,.caddyImage,.oauthImage]|all(.[];image)) and
+  ((.updateChannel // "manual") as $c | (["manual","latest","patch"] | index($c)) != null and
+    ($c == "manual" or (.symphonyImage | startswith("ghcr.io/releasedgroup/symphony-marketplace@sha256:")))) and
+  ((.maintenanceStartUtc // "02:00") | test("^([01][0-9]|2[0-3]):[0-5][0-9]$")) and
+  ((.maintenanceDurationMinutes // 120) as $minutes | ([60,120,240,360] | index($minutes)) != null) and
   ([.githubSecret,.oidcSecret]|all(.[];secret)) and
   (if (.codexAuthentication // "apiKey") == "apiKey" then (.codexSecret|secret)
    elif .codexAuthentication == "chatgpt" then ((.codexSecret // "") == "" and (.publisherSecret // "") == "")
@@ -205,6 +209,7 @@ codex_state="type=volume,source=symphony-marketplace-codex,target=$codex_home"
 offline=(docker run --rm --network none --cap-drop ALL --security-opt no-new-privileges)
 worker_uid=$("${offline[@]}" --entrypoint /usr/bin/id "$symphony" -u)
 [[ $worker_uid =~ ^[1-9][0-9]*$ ]] || exit 9
+chown "$worker_uid" "$state/updates/preferences"
 systemctl start symphony-workspace.socket symphony-context.socket symphony-publication.socket
 chown "$worker_uid" /run/symphony-workspace/{broker,context,publication}.sock
 install -d -m 0700 -o "$worker_uid" "$state/tools"
@@ -302,6 +307,9 @@ GIT_CONFIG_VALUE_0=true
 GIT_CONFIG_KEY_1=http.followRedirects
 GIT_CONFIG_VALUE_1=false
 EOF
+if [[ $symphony == ghcr.io/releasedgroup/symphony-marketplace@sha256:* ]]; then
+  echo 'MarketplaceUpdates__Directory=/run/symphony-updates' >> "$tmp/engine.env"
+fi
 cat > "$tmp/oauth.env" <<EOF
 OAUTH2_PROXY_CLIENT_SECRET=$oidc
 OAUTH2_PROXY_COOKIE_SECRET=$(cat oauth-cookie)
@@ -311,10 +319,12 @@ unset gh codex oidc
 docker network inspect symphony-edge >/dev/null 2>&1 || docker network create --subnet 172.29.111.0/28 symphony-edge >/dev/null
 docker network inspect symphony-engine >/dev/null 2>&1 || docker network create symphony-engine >/dev/null
 for name in symphony-mp-edge symphony-mp-auth symphony-mp-engine; do
-  if docker container inspect "$name" >/dev/null 2>&1; then docker rm -f "$name" >/dev/null; fi
+  if docker container inspect "$name" >/dev/null 2>&1; then docker rm -fv "$name" >/dev/null; fi
 done
 docker run -d --name symphony-mp-engine --network symphony-engine --cap-drop ALL \
   --security-opt no-new-privileges --pids-limit 512 --env-file "$tmp/engine.env" --env-file "$tmp/dispatch.env" \
+  --mount "type=bind,source=$state/updates/preferences,target=/run/symphony-updates/preferences" \
+  --mount "type=bind,source=$state/updates/public,target=/run/symphony-updates/public,readonly" \
   --mount "$data_mount" --mount "$codex_state" --mount "$codex_mount" --mount "$policy_mount" --mount "$worker_mount" --mount "$catalog_mount" \
   -v "$state/git-askpass":/opt/git-askpass:ro "$symphony" >/dev/null
 docker create --name symphony-mp-auth --network symphony-edge --ip 172.29.111.3 \
@@ -340,7 +350,7 @@ $fqdn {
     }
     route {
         request_header -X-Symphony-Options-Proof
-        @operatorSettings path /api/v1/workflow /api/v1/workflow/validate /api/v1/reporting-options /api/v1/config /api/v1/config/* /api/v1/logs /api/v1/logs/* /api/v1/appearance
+        @operatorSettings path /api/v1/workflow /api/v1/workflow/validate /api/v1/reporting-options /api/v1/config /api/v1/config/* /api/v1/logs /api/v1/logs/* /api/v1/appearance /api/v1/updates
         request_header @operatorSettings X-Symphony-Options-Proof {env.SYMPHONY_OPTIONS_PROOF}
         @crossOrigin {
             not method GET HEAD OPTIONS
@@ -615,6 +625,8 @@ WantedBy=timers.target
 PROFILE
 stage='register service'
 bash "$release_bundle/workspace-checks.sh" install
+bash "$release_bundle/install-updater.sh" bootstrap "$(jq -r '.updateChannel // "manual"' config.json)" \
+  "$(jq -r '.maintenanceStartUtc // "02:00"' config.json)" "$(jq -r '.maintenanceDurationMinutes // 120' config.json)"
 stage='start service'
 systemctl enable --now symphony-marketplace.service >/dev/null || exit 1
 systemctl is-active --quiet symphony-marketplace.service || exit 1

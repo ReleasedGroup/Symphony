@@ -50,6 +50,7 @@
         <nav id="instance-navigation" aria-label="Instance pages" hidden>
           <a href="#instance" data-instance-view="instance">Host &amp; coordination</a>
           <a href="#instance/rates" data-instance-view="rates">Rates &amp; limits</a>
+          <a href="#instance/updates" data-instance-view="updates">Updates</a>
         </nav>
         <div id="view-overview" data-view="overview">
           <section id="metric-grid" class="metrics" aria-label="Workload metrics"></section>
@@ -89,6 +90,25 @@
         </div>
         <div id="view-config" data-view="config" hidden></div>
         <div id="view-instance" class="issue-grid" data-view="instance" hidden><section id="instance-status" class="panel"></section><section id="instance-leases" class="panel"></section></div>
+        <div id="view-updates" data-view="updates" hidden>
+          <p id="updates-feedback" role="status" hidden></p>
+          <div class="issue-grid" id="updates-panels" hidden>
+            <section class="panel"><div class="panel-head"><h2>Release status</h2><span id="updates-phase" class="badge"></span></div>
+              <div id="updates-status" aria-live="polite"></div></section>
+            <section class="panel" id="updates-policy-panel"><div class="panel-head"><h2>Automatic updates</h2></div>
+              <form id="updates-policy" class="updates-form">
+                <label>Release channel<select name="channel"><option value="manual">Manual</option><option value="latest">Latest stable release</option><option value="patch">Current patch line</option></select></label>
+                <p id="updates-channel-help" class="panel-note"></p>
+                <div id="updates-window-fields" class="updates-window">
+                  <label>Window start (UTC)<input type="time" name="startUtc" required></label>
+                  <label>Window length<select name="durationMinutes"><option value="60">1 hour</option><option value="120">2 hours</option><option value="240">4 hours</option><option value="360">6 hours</option></select></label>
+                </div>
+                <div class="editor-actions"><button type="submit" class="button primary" id="updates-save" disabled>Save settings</button>
+                  <button type="button" class="button" id="updates-reload">Reload settings</button></div>
+              </form>
+            </section>
+          </div>
+        </div>
         <div id="view-rates" class="rates-grid" data-view="rates" hidden>
           <section id="recent-throughput" class="capacity"></section>
           <section id="lifetime-throughput" class="panel"></section>
