@@ -3,6 +3,7 @@ import { openConfig, hasDraft } from "./configuration.js";
 import { showLogs } from "./logs.js";
 import { intervalRates, renderRates } from "./rates.js";
 import { refreshDispatchStatus } from "./dispatch.js";
+import { renderLeases } from "./leases.js";
 
 const pages = {
   overview: ["Overview", "Current workload and agent activity."],
@@ -213,17 +214,16 @@ function issues() {
 }
 
 function instance(version) {
-  const leases = snapshot.coordination.leases;
+  const { instanceId, dispatchMode, leaseName, leaseTtlSeconds } = runtime.orchestration;
+  const dispatchLease = leaseName?.trim() ? leaseName : "poll-dispatch";
   renderPanel("instance-status", head("Host and coordination", link("View logs", "logs")) + facts([
-    ["Instance ID", runtime.orchestration.instanceId || "Automatic"], ["Version", version],
-    ["Issue dispatch", { standalone: "Standalone", managed: "Managed by a signing controller" }[runtime.orchestration.dispatchMode] ?? "Unknown"],
-    ["Storage", runtime.persistence.isConfigured ? "SQLite" : "Unconfigured"], ["Coordination lease", runtime.orchestration.leaseName],
-    ["Lease TTL", duration(runtime.orchestration.leaseTtlSeconds)], ["HTTP port", runtime.workflow?.server.port ?? "Deployment default"],
+    ["Instance ID", instanceId || "Automatic"], ["Version", version],
+    ["Issue dispatch", { standalone: "Standalone", managed: "Managed by a signing controller" }[dispatchMode] ?? "Unknown"],
+    ["Storage", runtime.persistence.isConfigured ? "SQLite" : "Unconfigured"], ["Coordination lease", dispatchLease],
+    ["Lease TTL", duration(leaseTtlSeconds)], ["HTTP port", runtime.workflow?.server.port ?? "Deployment default"],
     ["Workflow", runtime.workflow?.sourcePath]
   ]));
-  renderPanel("instance-leases", head("Coordination leases") + (leases.length ? facts(leases.map(l => [l.lease_name,
-    (l.is_expired ? "Expired" : "Active") + " · " + l.owner_instance_id + " · " + eventAge(l.updated_at, snapshot.generated_at)])) :
-    empty("server-2", "No coordination leases recorded")));
+  renderLeases(snapshot, dispatchLease, instanceId);
 }
 
 document.addEventListener("click", event => { if (event.target.closest("#refresh")) void load(view !== "rates"); });

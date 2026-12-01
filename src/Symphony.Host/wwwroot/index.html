@@ -85,7 +85,14 @@
           </section>
         </div>
         <div id="view-config" data-view="config" hidden></div>
-        <div id="view-instance" class="issue-grid" data-view="instance" hidden><section id="instance-status" class="panel"></section><section id="instance-leases" class="panel"></section></div>
+        <div id="view-instance" class="issue-grid" data-view="instance" hidden>
+          <section id="instance-status" class="panel"></section>
+          <section id="instance-leases" class="panel" aria-labelledby="lease-heading">
+            <div class="panel-head"><h2 id="lease-heading" tabindex="-1">Coordination leases</h2></div>
+            <div id="lease-list"></div>
+            <div id="lease-empty" class="empty" hidden><span class="empty-glyph"><i class="icon i-server-2" aria-hidden="true"></i></span><strong>No coordination leases recorded</strong></div>
+          </section>
+        </div>
         <div id="view-rates" class="rates-grid" data-view="rates" hidden>
           <section id="recent-throughput" class="capacity"></section>
           <section id="lifetime-throughput" class="panel"></section>

@@ -123,6 +123,38 @@ dialog input { accent-color: var(--green); }
 #instance-navigation a { display: inline-flex; align-items: center; min-height: 34px; border-radius: 6px; padding: 4px 12px; font-weight: 610; font-size: 13px; color: var(--muted); }
 #instance-navigation a:hover, #instance-navigation a[aria-current] { color: var(--green); background: white; }
 #instance-navigation a[aria-current] { box-shadow: 0 1px 3px #183f2b1d; }
+#view-instance { grid-template-columns: repeat(auto-fit, minmax(min(100%, 28rem), 1fr)); }
+#instance-leases { container-type: inline-size; }
+.lease-row + .lease-row { border-top: 1px solid #e5ece4; }
+.lease-row summary { display: grid; grid-template-columns: 30px minmax(0,1fr) auto 14px; gap: 3px 11px; align-items: center; padding: 12px 18px; cursor: pointer; list-style: none; }
+.lease-row summary::-webkit-details-marker { display: none; }
+.lease-row summary:hover, .lease-row[open] summary { background: #f4f8f3; }
+.lease-row summary:focus-visible { outline-offset: -3px; }
+.lease-symbol { grid-area: 1 / 1 / 3 / 2; display: grid; place-items: center; height: 30px; border-radius: 8px; background: #eaf2ec; color: #426b54; }
+.lease-symbol .icon { font-size: 17px; }
+.lease-title { grid-area: 1 / 2; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 14px; font-weight: 650; }
+.lease-ref { margin-left: 3px; color: #496456; font: 560 12px/1.4 var(--mono); }
+.lease-row summary > .badge { grid-area: 1 / 3; justify-self: end; }
+.lease-row summary > .i-chevron-right { grid-area: 1 / 4 / 3 / 5; color: var(--muted); font-size: 14px; }
+.lease-row[open] summary > .i-chevron-right { transform: rotate(90deg); }
+.lease-meta { grid-area: 2 / 2 / 3 / 4; display: flex; align-items: baseline; min-width: 0; gap: 8px; font-size: 12px; color: var(--muted); }
+.lease-owner { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.lease-meta time { flex: none; }
+.lease-meta time::before { content: "·"; margin-right: 8px; }
+.lease-details { padding: 8px 18px 12px; background: #f4f8f3; }
+.lease-details > div { display: grid; grid-template-columns: 6.3rem minmax(0,1fr); gap: 10px; padding: 3px 0; font-size: 12px; }
+.lease-details dt { color: var(--muted); }
+.lease-details dd, .lease-details code { overflow-wrap: anywhere; }
+.lease-details code { font-size: 12px; user-select: all; }
+@container (max-width: 26rem) {
+  .lease-row summary { gap: 3px 8px; padding-inline: 12px; }
+  .lease-meta { display: grid; gap: 1px; }
+  .lease-meta time::before { content: none; }
+  .lease-details { padding-inline: 12px; }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .lease-row summary > .i-chevron-right { transition: transform 140ms ease; }
+}
 .rates-grid { display: grid; grid-template-columns: repeat(2, minmax(0,1fr)); gap: 18px; }
 #rate-limits { grid-column: 1 / -1; }
 #rate-limits .panel-head, .quota-window > div:first-child { flex-wrap: wrap; }

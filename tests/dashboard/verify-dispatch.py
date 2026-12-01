@@ -15,7 +15,7 @@ from playwright.async_api import async_playwright, expect
 
 
 @contextmanager
-def host(extra_env=None):
+def host(extra_env=None, *, database_path=None):
     repo = Path(__file__).resolve().parents[2]
     dll = repo / "src/Symphony.Host/bin/Release/net10.0/Symphony.dll"
     with tempfile.TemporaryDirectory() as tmp:
@@ -38,7 +38,7 @@ workspace:
 Disposable dashboard test.
 """)
         env = {**os.environ, "CODEX_HOME": str(root / "codex"), **(extra_env or {}), "ManagedLease__Enabled": "false",
-               "Persistence__ConnectionString": f"Data Source={root / 'test.db'}"}
+               "Persistence__ConnectionString": f"Data Source={database_path or root / 'test.db'}"}
         with (root / "host.log").open("w+") as log:
             proc = subprocess.Popen(["dotnet", str(dll), str(workflow), "--port", str(port)],
                                     cwd=root, env=env, stdout=log, stderr=subprocess.STDOUT)

@@ -167,6 +167,10 @@ Pause, drain, resume, and status are idempotent. A paused host still reconciles 
 
 The Azure Marketplace installer defaults to standalone dispatch. Symphony polls the configured repository on startup, claims eligible issues in SQLite and maintains worker heartbeats on the VM. The pause state survives a restart. To confirm the selected mode, open **Instance** in the dashboard or read the `dispatchMode` field from `GET /api/v1/management/status`. The Marketplace guide includes the procedure for converting a managed preview. [Azure Marketplace setup](../deploy/azure-marketplace/README.md#switch-a-running-preview-to-standalone)
 
+Under **Instance → Host & coordination**, each lease shows its owner, active or expired status, and last update. A worker shows its issue number when the snapshot includes the corresponding run. Expand a lease to inspect its full name, owner ID, and exact acquisition, update, and expiry times.
+
+![Coordination leases with the worker for issue 37 expanded to show its full lease name, owner and timestamps](images/control-room-leases.png)
+
 ### Managed dispatch lease
 
 For backplane-managed instances, set `ManagedLease:Enabled=true` in host configuration and
