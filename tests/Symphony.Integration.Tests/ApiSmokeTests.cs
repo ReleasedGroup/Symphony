@@ -401,6 +401,7 @@ public sealed class ApiSmokeTests
                 .ToList();
 
             Assert.DoesNotContain(activity, entry => entry.Event is "rate_limits_updated" or "item/agentMessage/delta");
+            Assert.DoesNotContain(activity, entry => (entry.Event is "item/completed" or "turn/started") && entry.Message == entry.Event);
             Assert.Equal(47, document.RootElement.GetProperty("rate_limits").GetProperty("remaining").GetInt32());
             Assert.Equal(document.RootElement.GetProperty("running")[0].GetProperty("last_event_at").GetDateTimeOffset(),
                 document.RootElement.GetProperty("rate_limits_reported_at").GetDateTimeOffset());
@@ -1077,6 +1078,7 @@ public sealed class ApiSmokeTests
                 .ToList();
 
             Assert.DoesNotContain(recentEvents, entry => entry.Event is "rate_limits_updated" or "item/agentMessage/delta");
+            Assert.DoesNotContain(recentEvents, entry => (entry.Event is "item/completed" or "turn/started") && entry.Message == entry.Event);
             Assert.DoesNotContain(recentEvents, entry =>
                 string.Equals(entry.Event, "other_message", StringComparison.OrdinalIgnoreCase) &&
                 string.IsNullOrWhiteSpace(entry.Message));
@@ -1304,6 +1306,9 @@ public sealed class ApiSmokeTests
                 EventName = "thread/status/changed", OccurredAtUtc = now });
             dbContext.EventLog.Add(new EventLogEntity { IssueIdentifier = issueIdentifier, EventName = "rate_limits_updated",
                 DataJson = """{"remaining":47}""", OccurredAtUtc = now });
+            foreach (var name in new[] { "item/completed", "turn/started" })
+                dbContext.EventLog.Add(new EventLogEntity { IssueIdentifier = issueIdentifier,
+                    EventName = name, Message = name, OccurredAtUtc = now });
             for (var i = 0; i < 50; i++)
                 dbContext.EventLog.Add(new EventLogEntity { IssueIdentifier = issueIdentifier,
                     EventName = "item/agentMessage/delta", OccurredAtUtc = now });
