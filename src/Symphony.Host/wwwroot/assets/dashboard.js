@@ -6,6 +6,7 @@ import { showLogs } from "./logs.js";
 import { intervalRates, renderRates } from "./rates.js";
 import { refreshDispatchStatus } from "./dispatch.js";
 import { renderLeases } from "./leases.js";
+import { showCredentials } from "./credentials.js";
 import { showUpdates, refreshUpdates } from "./updates.js";
 
 const pages = {
@@ -16,6 +17,7 @@ const pages = {
   config: ["Configuration", "Edit the files that configure this instance."],
   instance: ["Instance", "Host health and coordination leases."],
   rates: ["Rates & limits", "Codex token throughput and the latest provider quotas."],
+  credentials: ["Credentials", "Rotate the credentials used by this Marketplace instance."],
   updates: ["Updates", "Symphony releases and the maintenance window for this instance."]
 };
 const refreshableViews = ["overview", "issues", "instance", "rates"];
@@ -39,12 +41,12 @@ function route() {
   const [path, search] = location.hash.slice(1).split("?");
   const [page, identifier] = path.split("/");
   if (page === "main" && view) return;
-  const next = page === "instance" && ["rates", "updates"].includes(identifier) ? identifier :
+  const next = page === "instance" && ["rates", "updates", "credentials"].includes(identifier) ? identifier :
     page === "issue" ? "issues" : Object.hasOwn(pages, page) ? page : "overview";
   const issuePage = page === "issue" && !!identifier;
   const listWasHidden = el("view-issues").classList.contains("show-detail");
   el("view-issues").classList.toggle("show-detail", issuePage);
-  const nav = ["rates", "updates"].includes(next) ? "instance" : next === "config" && identifier === "codex" ? "codex" : next;
+  const nav = ["rates", "updates", "credentials"].includes(next) ? "instance" : next === "config" && identifier === "codex" ? "codex" : next;
   const moved = nav !== activeNav || next !== view;
   activeNav = nav;
   view = next;
@@ -66,6 +68,7 @@ function route() {
   const logParams = new URLSearchParams(search);
   showLogs(view === "logs", logParams.get("issue") || "", logParams.get("detail"));
   showUpdates(view === "updates");
+  showCredentials(view === "credentials");
   void showEnvironments(view === "environments");
   if (view === "config") void openConfig(identifier);
   if (view === "issues") {

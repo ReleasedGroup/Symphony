@@ -10,8 +10,9 @@ import stat
 import sys
 from urllib.error import HTTPError
 
-from update_feed import PendingPromotion, authenticate, discover, version
-from update_host import MarketplaceHost, save_json
+from credential_rotation import CredentialRotation
+from update_feed import REGISTRY, PendingPromotion, authenticate, discover, version
+from update_host import RECORD, MarketplaceHost, save_json
 
 BASE = Path("/var/lib/symphony-marketplace/updates")
 LOCK = "/run/symphony-release-upgrade.lock"
@@ -253,7 +254,16 @@ def main():
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
             return 0
-        app = Updater(BASE, MarketplaceHost(BASE / "private/stage"))
+        host = MarketplaceHost(BASE / "private/stage")
+        try:
+            if CredentialRotation().advance(host):
+                return 0
+        except Exception:
+            print("Credential maintenance will retry from its recorded state.", file=sys.stderr)
+            return 1
+        if not load(RECORD, {}).get("symphonyImage", "").startswith(REGISTRY + "@sha256:"):
+            return 0
+        app = Updater(BASE, host)
         try:
             app.tick()
         except Exception as error:

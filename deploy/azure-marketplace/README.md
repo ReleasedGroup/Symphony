@@ -40,9 +40,9 @@ flowchart LR
 3. Create a small security group of **trusted Symphony operators**, assign it to the Enterprise Application and set **Assignment required**. Configure the app to [emit group object IDs in both ID and access tokens](https://learn.microsoft.com/en-us/entra/identity/hybrid/connect/how-to-connect-fed-group-claims). Prefer groups assigned to the application (`ApplicationGroup`); put operators directly in the group. If Entra omits that group claim, the gateway refuses access rather than querying Graph or falling back to broad tenant access. The group object ID is a required deployment input. All group members can use the operator APIs; this is not a separate viewer/admin RBAC system.
 4. If using the API from a client, expose a delegated scope on the Symphony registration and configure an approved client to request it, following [Microsoft’s API registration guide](https://learn.microsoft.com/en-us/entra/identity-platform/quickstart-configure-app-expose-web-apis). Set the resource's requested access-token version to 2. The gateway checks issuer, audience, expiry, signature and operator group membership; it does not implement separate permission per OAuth scope. Do not enable an app-only client-credentials path for this plan. Use the existing browser session for the same-origin dashboard APIs.
 5. Choose one credential mode in **Entra and Key Vault**:
-   - **Create dedicated identity and vault** creates a new user-assigned managed identity, a dedicated RBAC-enabled Key Vault, three provider secret records and a Key Vault Secrets User grant scoped to that vault. Azure requires permission to deploy the resources and assign that role. Enter provider-issued values in the masked fields; they are ARM `secureString` inputs to the secret resources, not VM configuration or deployment outputs. Do not enable ARM request/response debugging. Use a fresh resource group; redeploying this mode can create new secret versions. The vault has soft delete and purge protection.
+   - **Create dedicated identity and vault** creates a user-assigned managed identity, an RBAC-enabled Key Vault and the configured provider secrets. The VM identity receives **Key Vault Secrets User** at the vault and **Key Vault Secrets Officer** on each installed provider secret so operators can rotate it from the dashboard. Azure requires permission to deploy these resources and assign roles. Enter provider-issued values in the masked fields; they are ARM `secureString` inputs to the secret resources, not VM configuration or deployment outputs. Do not enable ARM request/response debugging. Use a fresh resource group; redeploying this mode can create new secret versions. The vault has soft delete and purge protection.
    - **Use existing identity and vault references** accepts the identity resource ID and three provider secret URIs. Grant the identity read access to the selected secrets. The deploying principal needs permission to attach it, and the VM must reach the vault's data endpoint. This is the default for direct ARM callers omitting `credentialMode`.
-   - Both credential modes use three provider credentials.
+   - Both credential modes support the following providers.
    - One fine-grained GitHub PAT scoped to the configured repository. Grant **Issues**, **Contents** and **Pull requests** read and write access for unattended issue edits, branch creation, PRs and merges. For external publication, the setup PAT needs read access to those resources. [Create a fine-grained GitHub token](https://github.com/settings/personal-access-tokens/new)
    - For **Codex authentication**, choose **OpenAI API key** to supply a project key, or **ChatGPT subscription** to connect your account after deployment. The subscription option starts the dashboard immediately and holds new issue dispatch until sign-in. The optional README draft-publisher profile requires an API key. [OpenAI Platform project keys](https://platform.openai.com/api-keys)
    - The Entra web application client secret.
@@ -107,6 +107,27 @@ Updates use public GitHub API and release asset endpoints, GHCR and Sigstore’s
 The tagged release workflow verifies the anonymously pullable GHCR digest and Marketplace ZIP, rehearses a real engine upgrade and rollback from a previous stable image, and signs the manifest and enrollment script with GitHub Actions OIDC. It uploads the signature bundle before the manifest. The VM verifies the workflow identity for the exact release tag. Drafts, prereleases, downgrades and unpromoted images are ineligible.
 
 To recover an interrupted promotion, run `gh workflow run release-packages.yml --repo ReleasedGroup/Symphony --ref "$tag" -f release_tag="$tag"`. Publish a new tag to change an already promoted image.
+
+## Rotate provider credentials
+
+Sign in to **Instance → Credentials** and choose **Rotate** beside the GitHub token, OpenAI API key or Microsoft Entra client secret. Each row shows the Key Vault secret name and the version currently loaded by this VM.
+
+1. Obtain a replacement from the provider. Give the GitHub PAT the repository access configured at setup. Use an OpenAI project key with access to the selected model. For Entra, add a client secret to the existing app registration and copy its **Value**. Keep the previous credential valid through activation. [GitHub personal access tokens](https://github.com/settings/personal-access-tokens) · [OpenAI project keys](https://platform.openai.com/api-keys) · [Entra app registrations](https://entra.microsoft.com/)
+2. Choose **New credential value** and paste it into the masked field, or choose **Existing Key Vault version** and enter a 32-character version ID. Leave the version blank to activate the vault’s latest version. **Verify and rotate** checks the replacement with the provider.
+3. Follow **Latest rotation**. Symphony pauses new dispatch, lets active workers and cleanup finish, then restarts with the verified version. The dashboard may briefly reconnect. If health checks fail, Symphony restores the exact previous version. Dispatch returns to its prior state.
+4. Wait for **Active**. Confirm the operation that uses this credential, such as operator sign-in in a fresh browser session for Entra. You can then retire the previous credential at its provider.
+
+An existing identity with read access can activate a version already in the vault. Instances upgraded from a release that granted only read access can use this option immediately. To paste replacements into the dashboard for a customer-managed vault, grant the VM identity permission to set versions on the specific provider secret. For an Azure RBAC vault, run the following command for each credential you intend to rotate this way.
+
+```bash
+az role assignment create \
+  --assignee-object-id "<vm-identity-principal-id>" \
+  --assignee-principal-type ServicePrincipal \
+  --role "Key Vault Secrets Officer" \
+  --scope "<vault-resource-id>/secrets/<provider-secret-name>"
+```
+
+The instance pins an activated version across restarts. Other consumers of a shared versionless vault reference may pick up a newly stored version on their next read. GitHub tracking and publication use the rotated setup PAT by default. An independently configured publisher token keeps its own reference. ChatGPT-only installations manage their subscription under **Codex settings → Codex account**.
 
 ## Issue dispatch
 
@@ -277,7 +298,7 @@ enabled_tools = ["search_openai_docs", "fetch_openai_doc"]
 
 The initial catalog includes the OpenAI documentation and Microsoft Learn HTTPS MCPs. In **Configuration → tool-catalog.json**, register a reviewed HTTPS endpoint, its allowed tool names and any public web hosts. Open **Codex settings → Add MCP server**, choose the catalog entry and tools, then select **Add to draft** and **Save changes**. You can also edit the full TOML source there. The issue-local TOML can select approved tools and override the instance web search mode. Remove an instance MCP from its TOML before revoking its catalog entry. Previously saved issue selections are rechecked when the next session starts. The context service reads the current catalog on each new connection.
 
-Marketplace readiness exercises the file tools without model credentials. An API-key-backed model turn and provider-managed web search require valid model access and quota. Key Vault references are fetched before service startup. For rotation, point at a new version using the approved maintenance plan, or rotate an unversioned reference and perform a controlled restart.
+Marketplace readiness exercises the file tools without model credentials. An API-key-backed model turn and provider-managed web search require valid model access and quota. The launcher fetches Key Vault credentials before service startup. Open **Instance → Credentials** to rotate a configured provider credential.
 
 ## Configure and package
 
@@ -321,7 +342,7 @@ The installer seeds `/var/lib/symphony/config/WORKFLOW.md` and `appsettings.json
 
 **Instance → Rates & limits** shows recent token throughput, lifetime averages and any provider-reported quota windows. With API-key authentication, Codex may supply only a limit identifier. **OpenAI account limits** opens the configured organization limits. Refreshing this page reads Symphony’s recorded telemetry.
 
-Use the Marketplace ZIP with its matching Symphony image. Earlier deployments with a single read-only workflow retain their existing editor mode. To replace installation-level settings, drain the instance, back up state and install in a fresh resource group with the revised inputs. Coordinate a restart when rotating a credential at an existing unversioned vault reference.
+Use the Marketplace ZIP with its matching Symphony image. Earlier deployments with a single read-only workflow retain their existing editor mode. To replace installation-level settings, drain the instance, back up state and install in a fresh resource group with the revised inputs.
 
 Deployment outputs:
 

@@ -16,10 +16,20 @@ internal sealed class MarketplaceUpdates(IConfiguration configuration, TimeProvi
 
     internal IResult? CheckResume()
     {
-        if (string.IsNullOrWhiteSpace(directory)) return null;
+        string? root = directory ?? (configuration["MarketplaceCredentials:SocketPath"] is null ? null : "/run/symphony-updates");
+        if (string.IsNullOrWhiteSpace(root)) return null;
         try
         {
-            File.GetAttributes(Path.Combine(directory, "public", "switch-in-progress"));
+            if (configuration["MarketplaceCredentials:SocketPath"] is not null)
+            {
+                try
+                {
+                    File.GetAttributes(Path.Combine(root, "public", "credential-switch-in-progress"));
+                    return Error(409, "Credential rotation is verifying the instance. Dispatch can resume after verification.");
+                }
+                catch (FileNotFoundException) { }
+            }
+            File.GetAttributes(Path.Combine(root, "public", "switch-in-progress"));
             return Results.Conflict(new { error = new { code = "update_in_progress",
                 message = "The Marketplace updater is verifying the installation. Dispatch can resume after verification." } });
         }

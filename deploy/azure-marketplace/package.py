@@ -12,7 +12,7 @@ ROOT = Path(__file__).resolve().parent
 HOST_COMPONENTS = ("bootstrap.sh", "docs_draft_broker.py", "docs_intake.py", "docs_isolation.py",
                    "docs_service.py", "github_publication.py", "git_reconciliation.py", "markdown_drafts.py", "tool-catalog.json",
                    "workspace_broker.py", "workspace_policy.py", "workspace_context.py", "workspace-checks.sh",
-                   "install-updater.sh", "marketplace_update.py", "update_feed.py", "update_host.py", "update_volume.py")
+                   "install-updater.sh", "marketplace_update.py", "credential_rotation.py", "credential_vault.py", "update_feed.py", "update_host.py", "update_volume.py")
 DEFAULT_INSTRUCTIONS = (ROOT.parent / 'package' / 'default-instructions.md').read_text(encoding='utf-8').strip()
 NETWORK = '2024-05-01'
 COMPUTE = '2024-11-01'
@@ -21,7 +21,7 @@ VAULT = '2025-05-01'
 IDENTITY_TYPE = 'Microsoft.ManagedIdentity/userAssignedIdentities'
 VAULT_TYPE = 'Microsoft.KeyVault/vaults'
 VAULT_ACCESS_ROLE = '4633458b-17de-408a-b874-0445c86b69e6'
-LEASE_WRITER_ROLE = 'b86a8fe4-44ce-4948-aee5-eccb2c155cd7'
+SECRETS_OFFICER_ROLE = 'b86a8fe4-44ce-4948-aee5-eccb2c155cd7'
 SCRIPT_TYPE = 'Microsoft.Resources/deploymentScripts'
 # Official upstream Linux/amd64 manifests, verified in their registries.
 CADDY_IMAGE = 'docker.io/library/caddy@sha256:fc9cbc100585871d18d4e451cca7021785c90a7006087427ae5ceb3e4efe6424'
@@ -148,19 +148,30 @@ def resources():
         yield dict(type=typ, apiVersion=VAULT, condition=expr(condition),
             name=expr(f"concat({v('vault')}, '/{name}')"), dependsOn=[expr(vault)],
             properties=dict(value=expr(p(value))))
-        vault_ready.append(f"resourceId('{typ}', {v('vault')}, '{name}')")
+        slot = f"resourceId('{typ}', {v('vault')}, '{name}')"
+        vault_ready.append(slot)
+        if key != 'leaseSecret':
+            # Dashboard writes are limited to this installed provider secret.
+            grant = f"guid({slot}, {identity}, '{SECRETS_OFFICER_ROLE}')"
+            yield dict(type='Microsoft.Authorization/roleAssignments', apiVersion='2022-04-01',
+                name=expr(grant), condition=expr(condition), scope=expr(f"concat('{VAULT_TYPE}/', {v('vault')}, '/secrets/{name}')"),
+                dependsOn=[expr(slot), expr(identity)], properties=dict(
+                    roleDefinitionId=expr(f"subscriptionResourceId('Microsoft.Authorization/roleDefinitions', '{SECRETS_OFFICER_ROLE}')"),
+                    principalType='ServicePrincipal',
+                    principalId=expr(f"if({new}, reference({identity}, '{IDENTITY}').principalId, null())")))
+            vault_ready.append(f"extensionResourceId({slot}, 'Microsoft.Authorization/roleAssignments', {grant})")
     # Azure accepts a role assignment at the named secret scope before its first version exists.
     slot_name = 'generated-lease-signing-key'
     slot = f"resourceId('{VAULT_TYPE}/secrets', {v('vault')}, '{slot_name}')"
     writer = rid(IDENTITY_TYPE, 'leaseWriter')
     yield res(IDENTITY_TYPE, IDENTITY, v('leaseWriter'), {}, condition=expr(generate))
-    role_name = f"guid({slot}, {writer}, '{LEASE_WRITER_ROLE}')"
+    role_name = f"guid({slot}, {writer}, '{SECRETS_OFFICER_ROLE}')"
     writer_grant = f"extensionResourceId({slot}, 'Microsoft.Authorization/roleAssignments', {role_name})"
     yield dict(type='Microsoft.Authorization/roleAssignments', apiVersion='2022-04-01',
         name=expr(role_name), condition=expr(generate),
         scope=expr(f"concat('{VAULT_TYPE}/', {v('vault')}, '/secrets/{slot_name}')"),
         dependsOn=[expr(vault), expr(writer)], properties=dict(
-            roleDefinitionId=expr(f"subscriptionResourceId('Microsoft.Authorization/roleDefinitions', '{LEASE_WRITER_ROLE}')"),
+            roleDefinitionId=expr(f"subscriptionResourceId('Microsoft.Authorization/roleDefinitions', '{SECRETS_OFFICER_ROLE}')"),
             principalType='ServicePrincipal',
             principalId=expr(f"if({generate}, reference({writer}, '{IDENTITY}').principalId, null())")))
     yield res(SCRIPT_TYPE, '2023-08-01', v('leaseScript'), dict(
