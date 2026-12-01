@@ -12,6 +12,10 @@ const files = {
 const entries = new Map();
 let active = "workflow", available = ["workflow", "codex", "host"], workflowPart = "frontMatterText";
 const endpoint = key => key === "workflow" ? "/api/v1/workflow" : "/api/v1/config/" + key;
+export function invalidateToolCatalog() {
+  const entry = entries.get("tools");
+  if (!entry?.dirty && !entry?.busy) entries.delete("tools");
+}
 export const hasDraft = () => [...entries.values()].some(entry => entry.dirty);
 
 export async function openConfig(key) {
@@ -83,7 +87,7 @@ function draw() {
     ${entry?.original ? `<div class="${["codex", "tools"].includes(active) ? "source-toolbar" : "sr-only"}"><label for="config-source">${label}</label>
       ${active === "codex" && !entry.readOnly ? `<div class="source-actions"><button class="button" data-edit="model" ${entry.busy ? "disabled" : ""}>${icon("adjustments-horizontal")} Model and reasoning</button>
         <button class="button" data-edit="mcp" ${entry.busy ? "disabled" : ""}>${icon("plug")} Add MCP server</button></div>` : ""}
-      ${active === "tools" && !entry.readOnly ? `<button class="button" data-edit="trust-workflows" aria-haspopup="dialog" ${entry.busy ? "disabled" : ""}>${icon("git-branch")} Trusted workflows</button>` : ""}</div>
+      ${active === "tools" && !entry.readOnly ? `<button class="button" data-edit="trust-workflows" aria-haspopup="dialog" ${entry.busy ? "disabled" : ""}>${icon("git-branch")} Trusted workflows</button><a class="button" href="#environments">${icon("stack-2")} Environments</a>` : ""}</div>
       <textarea id="config-source" class="source" spellcheck="false" autocapitalize="off" autocomplete="off" ${entry.busy || entry.readOnly ? "readonly" : ""}>
 ${html(entry.draft[field])}</textarea>
       <div class="editor-meta"><span>${icon("git-branch")} Revision <code>${html(revision?.slice(0, 9).toLowerCase() || "unknown")}</code></span>

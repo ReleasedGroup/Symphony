@@ -29,6 +29,10 @@ public class MarketplaceWorkspaceChecksTests
         Assert.False(checks.IsPending(start.AddMinutes(16)));
         Report("third", "playwright_test", minutes: 17);
         Assert.True(checks.IsPending(start.AddMinutes(31)));
+        Report("unit", "npm_script", minutes: 20);
+        Assert.True(checks.IsPending(start.AddMinutes(34)));
+        Report("unit", "npm_script", method: "item/completed", minutes: 34);
+        Assert.False(checks.IsPending(start.AddMinutes(34)));
         checks.Observe(new AgentRunUpdate("turn_completed", start.AddMinutes(18)));
         Assert.False(checks.IsPending(start.AddMinutes(18)));
     }

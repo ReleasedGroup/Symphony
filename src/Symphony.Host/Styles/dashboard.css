@@ -383,7 +383,7 @@ dialog input { margin-top: 4px; }
   .issue-back { display: inline-flex; min-height: 36px; margin-bottom: 6px; }
 }
 @media (max-width: 570px) {
-  .dashboard-rail nav { justify-content: space-between; gap: 1px; }
+  .dashboard-rail nav { display: grid; grid-template-columns: repeat(4, minmax(0,1fr)); gap: 2px; }
   .dashboard-rail nav a { flex-direction: column; gap: 3px; min-height: 44px; padding: 6px 3px; font-size: 10.5px; }
   .page-heading { align-items: start; }.page-heading p { font-size: 12px; }
   #page-actions { gap: 7px; }.button { min-height: 38px; }
@@ -479,3 +479,41 @@ dialog input { margin-top: 4px; }
 .device-code { display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:12px; border:1px solid var(--line); border-radius:10px; padding:12px 16px; }
 .device-code small { display:block; color:var(--muted); }
 .device-code strong { font:600 1.4rem var(--mono, monospace); letter-spacing:.08em; overflow-wrap:anywhere; user-select:all; }
+.env-panels { display: grid; gap: 16px; grid-template-columns: repeat(auto-fit, minmax(min(100%, 360px), 1fr)); align-items: start; }
+.env-panel .panel-head { flex-wrap: wrap; }
+.env-panel .panel-note { padding-bottom: 12px; }
+.env-empty, .env-foot { padding: 0 20px 18px; }
+.env-empty { color: var(--muted); font-size: 13px; }
+.env-list { padding: 0 20px 8px; }
+.env-list li { display: grid; grid-template-columns: 34px minmax(0,1fr); gap: 9px 12px; align-items: start; padding: 15px 0; border-top: 1px solid var(--fine-line); }
+.env-mark { display: grid; width: 34px; height: 34px; place-items: center; background: var(--soft); color: var(--accent); border-radius: 8px; }
+.env-summary > div, .env-actions, .env-task-head { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.env-summary code, .env-summary small, .env-task-list small { display: block; color: var(--muted); font-size: 12px; overflow-wrap: anywhere; }
+.env-summary code { margin: 3px 0; font-family: var(--mono); }
+.env-actions { grid-column: 2; }
+.env-actions .button { min-height: 30px; padding: 4px 10px; }
+.env-feedback { color: var(--accent); margin-block: 10px; font-size: 13px; overflow-wrap: anywhere; }
+.env-feedback:empty { margin: 0; }
+.env-dialog { width: min(530px, calc(100% - 24px)); }
+.env-dialog h2 { font-size: 20px; }
+.env-dialog .mcp-fields { margin-top: 12px; }
+.env-dialog .env-toggle { align-items: center; font-size: 13px; margin-top: 6px; }
+.env-toggle input { margin: 0; }
+.env-dialog fieldset legend, .env-task-head h3 { color: var(--ink); font-weight: 650; font-size: 14px; }
+.env-dialog fieldset p, .env-task-target, .env-task-list { color: var(--muted); font-size: 13px; margin-block: 4px 8px; }
+.env-check { display: grid; grid-template-columns: repeat(2, minmax(0,1fr)); gap: 4px 10px; background: var(--soft); border-radius: 8px; padding: 10px; margin-bottom: 9px; }
+.env-check label { display: grid; font-size: 12px; padding: 0; gap: 3px; }
+.env-check label:nth-child(3) { grid-column: 1 / -1; }
+.env-check input { width: 100%; padding: 6px 8px; margin: 0; border: 1px solid var(--control-line); border-radius: 5px; background: var(--surface); }
+.env-check button { justify-self: start; margin-top: 3px; }
+.env-task-head,.env-task-list li { display: flex; justify-content: space-between; gap: 12px; align-items: center; }
+.env-task-head { margin-top: 16px; }
+.env-task-list { max-height: 26vh; overflow: auto; padding-block: 5px; }
+.env-task-list li { padding-block: 7px; border-bottom: 1px solid var(--fine-line); }
+.env-task-list li > div { min-width: 0; }
+.env-dialog .editor-actions { margin-top: 12px; }
+@media (max-width: 450px) {
+  .env-check { grid-template-columns: minmax(0,1fr); }
+  .env-dialog { padding: 16px; }
+  .env-list,.env-empty,.env-foot { padding-inline: 15px; }
+}

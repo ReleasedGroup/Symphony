@@ -131,7 +131,7 @@ Marketplace install records from v0.1.23 use managed dispatch. Restarting that r
 
 1. Review the open issues carrying every execution label. Stop renewals from any controller and retire any other dispatcher for this execution scope. A standalone instance can claim eligible work as soon as you resume it.
 2. Call `POST /api/v1/management/drain?timeout_ms=30000` through the operator gateway. Wait for HTTP 200 and `quiescent=true`. Back up the disk using your normal recovery procedure.
-3. Place `migrate-standalone.sh`, `bootstrap.sh`, `github_publication.py`, `workspace_context.py`, `workspace-checks.sh` and `workspace_broker.py` from the same release checkout in a root-owned directory on the VM. Set `SYMPHONY_RELEASE_IMAGE` to its full image reference from `symphony-container-image.txt`. Preload private preview images using an identity with pull access to that registry. Run the following from the reviewed directory.
+3. Place `migrate-standalone.sh`, `bootstrap.sh`, `github_publication.py`, `workspace_context.py`, `git_reconciliation.py`, `workspace_policy.py`, `workspace-checks.sh` and `workspace_broker.py` from the same release checkout in a root-owned directory on the VM. Set `SYMPHONY_RELEASE_IMAGE` to its full image reference from `symphony-container-image.txt`. Preload private preview images using an identity with pull access to that registry. Run the following from the reviewed directory.
 
 ```sh
 sudo systemctl stop symphony-marketplace.service
@@ -162,7 +162,7 @@ Use an Azure CLI user with delegated app registration, group and enterprise app 
 
 The release image pins Codex CLI. With API-key authentication, the protected model process uses the Responses API and reads its model key directly. To use a personal subscription, open **Codex settings → Connect ChatGPT**, request a code, then enter it on OpenAI’s device sign-in page. Codex keeps the credentials in a separate private profile on the persistent Codex volume. An operator can disconnect the account and restore the instance’s configured provider. [Sign-in instructions](../../docs/UserGuide.md#connect-a-chatgpt-subscription) The operator-installed base configuration at `/home/symphony/.codex/config.toml` sets workspace-write, turns off shell networking and registers the Symphony workspace MCP. The Marketplace launcher removes the tracker token, lease key and Git askpass from the Codex process environment.
 
-**Issue files and checks.** Codex uses `symphony_workspace` to list, read, create, edit and remove worktree files. The host broker starts an unprivileged container with only the assigned worktree mounted. Each worker has a read-only root, a private temporary directory, dropped capabilities and no network. File edits verify the last-read revision and replace the file atomically. The tools reject symlinks, hardlinks, traversal and protected Git and Codex metadata. Each file can contain up to 256 KiB. Use UTF-8 or base64 to read and write files. The image read mode displays PNG, JPEG, GIF and WebP files to Codex.
+**Issue files and checks.** Codex uses `symphony_workspace` to list, read, create, edit and remove worktree files. The host broker starts an unprivileged container with only the assigned worktree mounted. Each worker has a read-only root, a private temporary directory, dropped capabilities and no network. File edits verify the last-read revision and replace the file atomically. The tools reject symlinks, hardlinks, traversal and protected Git and Codex metadata. Regular files can contain up to 8 MiB. `read_file` returns a SHA-256 `revision`. Large files and explicit page requests also return the byte `size` and `nextOffset`. Continue with `offset` and `expectedRevision`. Each UTF-8 or base64 page contains up to 256 KiB of source bytes. `write_file` replaces a file or, when given `offset` and `deleteBytes`, edits a byte range at the expected revision. The image read mode displays PNG, JPEG, GIF and WebP files up to 256 KiB.
 
 The `run_check` tool supports .NET build and test, Playwright, Node’s test runner, npm test and Python unittest. The Symphony image includes the full .NET 10 SDK. For `dotnet_test` or `dotnet_build`, set the optional `target` to a relative project or solution path. A single root solution is selected automatically, followed by a single root project. The tool reports the phase, exit code and up to 32 KiB of output, preserving the end of long build and test logs.
 
@@ -176,9 +176,41 @@ The deployment preflight calls the installed Codex app-server to write and read 
 
 **GitHub and web.** Symphony uses the repository-scoped tracker token for polling and cloning. The context service sends it to the GitHub API to read issues, pull requests and paginated reviews and comments for Codex. Codex can fetch HTTPS text pages and small images from approved public hosts and use provider-backed live web search. File and test workers run without deployment credentials.
 
+### Development environments
+
+Open **Environments → Add image**. Choose Web tools, Python, Node.js, Go or Custom image. Give the environment a display name, enter its tagged image or SHA-256 digest, and add each check with a name, command and repository-relative working directory. A dot selects the repository root. Choose **Use as the default image** if workers should use this environment when they omit the image ID. Add another image for a service that needs a different toolchain. Saved settings apply to the next check.
+
+For example, create an image named **Python** with `python:3.13-slim`. Add **Unit tests** with directory `services/api` and command `python -m unittest discover -v`. A worker discovers the saved ID in `list_tool_catalog` and calls `run_check` with `{"check":"environment_check","environment":"python","task":"Unit tests"}`. The broker runs the configured executable and arguments directly. For multi-step work, register a project script such as `./scripts/check.sh` as the command.
+
+Use Linux/amd64 images that run as a numeric, non-root user and contain the tools and dependencies your check needs. For a private registry, have the VM administrator run `sudo docker --config /etc/symphony-marketplace/registry login registry.example` with a pull-only credential for the image. Substitute the registry’s hostname. Verify access with `sudo docker --config /etc/symphony-marketplace/registry pull registry.example/team/toolchain:1.0`. The broker reads that root-owned directory when pulling an image. Check containers receive a disposable writable copy, a private home and loopback networking. The broker resolves tags at each check and runs the resolved image ID. A digest selects an exact build and can use the local cache.
+
+**Web tools** selects a release-matched image containing PHP, Composer, Node.js, Python and PyYAML. It includes the checks below without extra setup. The standard Symphony .NET SDK and Playwright checks remain available on installations with an empty image catalog.
+
+| Check | Example arguments to `run_check` |
+| --- | --- |
+| Run a package script | `{"check":"npm_script","environment":"web-tools","workingDirectory":"frontend","script":"test"}` |
+| Lint PHP source | `{"check":"php_lint","environment":"web-tools","target":"src"}` |
+| Run a PHP entry point | `{"check":"php_test","environment":"web-tools","target":"tests/smoke.php"}` |
+| Discover Python tests | `{"check":"python_tests","environment":"web-tools","target":"tests","pattern":"test_*.py"}` |
+| Validate Composer files | `{"check":"composer_validate","environment":"web-tools","workingDirectory":"backend"}` |
+| Update an npm lockfile | `{"check":"npm_lock","environment":"web-tools","workingDirectory":"frontend","expectedRevision":null}` |
+
+Use the ID from your catalog if you renamed the environment when adding it. npm restore uses the fixed public registry relay with lifecycle scripts disabled. The broker runs the selected script offline. For an existing lockfile supply its current SHA-256 revision. The trusted importer rechecks the manifest and original lock, saves the generated lock and returns its revision. Publish it with `{"path":"frontend/package-lock.json","worktreeSha256":"<returned revision>"}` in `github_propose`.
+
+### Codex Cloud
+
+1. Connect a ChatGPT account in **Codex settings**. In Codex, connect the GitHub repository, configure its setup and publish the cloud environment. [OpenAI cloud setup guide](https://help.openai.com/en/articles/20001545-using-codex-cloud)
+2. Open **Environments → Connect environment**. Enter a display name, the published environment ID or its unique name, and a branch that exists on the connected remote. Prefer the ID if names can change.
+3. Choose **View tasks** to see recent work, send instructions and open the result in Codex. Cloud tasks use the connected account's allowance and start with the selected remote branch. Commit any required local edits to that branch before delegating them.
+4. To permit unattended delegation, edit the connection and select **Allow issue workers to submit tasks**. Through `codex_cloud_task`, a worker submits a prompt and a stable request key and reads the status or diff of its own task. Repeating a submission with the same instructions and key returns its existing receipt. If the service loses the response, check recent tasks before creating another request.
+
+Symphony uses `codex cloud exec --env … --branch …` and the CLI's list, status and diff commands. OpenAI manages the hosted image, setup, secrets and environment lifecycle. The Azure worker continues to own the issue worktree and GitHub publication. [Codex CLI reference](https://developers.openai.com/codex/cli/reference/)
+
 ### Publishing GitHub changes
 
 **From this VM** uses the setup GitHub PAT for issue edits, branches, PRs and merges specified by the Worker instructions. Leave **Override the GitHub publication token** blank. To use a dedicated writer identity, enter its Key Vault secret URI in the override field. The publisher receives the token through a private systemd credential. Codex reads repository context through the workspace MCP and receives publication receipts. The raw `github_graphql` tool is disabled for Marketplace agent sessions.
+
+For large files, a `files` entry can name its `path` and `worktreeSha256`. The publisher verifies and snapshots the bytes from the assigned issue before any GitHub write. The PR contains the complete Git blob. Each reference supports 8 MiB, with 16 MiB total per proposal. Retrying the same request key uses the captured bytes. In external mode, the VM’s operator review and claim include the verified file contents alongside the compact manifest.
 
 GitHub Actions workflows are protected by default. To allow this instance to publish a specific workflow, open **Configuration → tool-catalog.json → Trusted workflows**, enter its full repository path, choose **Apply to draft**, then **Save changes**. Each entry must name a single `.yml` or `.yaml` file directly under `.github/workflows/`. For example, the catalog can contain `"trustedWorkflowPaths": [".github/workflows/cd-release.yml"]`. Omitting the property or saving an empty list protects every workflow. The VM uses the saved list on its next publisher request, including when it executes previously queued work.
 

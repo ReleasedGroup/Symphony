@@ -39,7 +39,8 @@ internal sealed class MarketplaceWorkspaceChecks
             deadlines.TryRemove(id, out _);
         }
         else if (item.TryGetProperty("arguments", out var arguments) && arguments.ValueKind == JsonValueKind.Object &&
-                 Field(arguments, "check") is "dotnet_test" or "dotnet_build" or "playwright_test")
+                 Field(arguments, "check") is "dotnet_test" or "dotnet_build" or "playwright_test" or
+                     "npm_script" or "npm_lock" or "php_lint" or "php_test" or "composer_validate" or "python_tests" or "environment_check")
         {
             deadlines.TryAdd(id, update.Timestamp.AddMinutes(15));
         }

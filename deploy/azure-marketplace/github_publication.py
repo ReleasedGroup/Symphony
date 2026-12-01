@@ -22,9 +22,11 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import git_reconciliation as reconciliation
 from docs_draft_broker import GitHub
 from workspace_context import github_item
+from workspace_policy import MAX_FILE, MAX_PROPOSAL_BYTES, revision
 
 STATE = Path("/var/lib/symphony-publications/actions.sqlite")
 SOCKET = "/run/symphony-workspace/publication.sock"
+WORKSPACE_SOCKET = "/run/symphony-workspace/broker.sock"
 LIMIT = 768 * 1024
 FIELDS = {
     "read_issue": {"page"},
@@ -199,13 +201,16 @@ def validate(action, details, trusted=()):
             raise ValueError("Submit one to 32 individually reviewable file changes.")
         paths = set()
         for entry in files:
-            if not isinstance(entry, dict) or set(entry) not in ({"path", "text"}, {"path", "base64"}):
-                raise ValueError("Each change requires a relative path and either text or base64 content.")
+            if not isinstance(entry, dict) or set(entry) not in ({"path", "text"}, {"path", "base64"}, {"path", "worktreeSha256"}):
+                raise ValueError("Each change requires a relative path and text, base64 or worktreeSha256.")
             path = entry["path"]
             reconciliation.require_trusted_workflow(path, trusted)
             if not reconciliation.editable_path(path, trusted) or path in paths:
                 raise ValueError("Invalid, duplicate or protected publication path.")
-            if "base64" in entry:
+            if "worktreeSha256" in entry:
+                if not isinstance(entry["worktreeSha256"], str) or not re.fullmatch(r"[0-9a-f]{64}", entry["worktreeSha256"]):
+                    raise ValueError("Supply the complete worktree SHA-256 revision.")
+            elif "base64" in entry:
                 if not isinstance(entry["base64"], str) or len(base64.b64decode(entry["base64"], validate=True)) > 262144:
                     raise ValueError("Binary file exceeds 256 KiB or contains invalid base64.")
             elif entry["text"] is not None and (not isinstance(entry["text"], str) or len(entry["text"].encode()) > 262144):
@@ -213,6 +218,70 @@ def validate(action, details, trusted=()):
             paths.add(path)
     if len(canonical(details).encode()) > LIMIT // 2:
         raise ValueError("Publication proposal is too large.")
+
+
+def fetch_worktree_blob(workspace, path, fingerprint):
+    request = {"action": "publication_blob", "workspace": workspace, "path": path, "worktreeSha256": fingerprint}
+    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as connection:
+        connection.settimeout(30)
+        connection.connect(WORKSPACE_SOCKET)
+        connection.sendall(json.dumps(request).encode() + b"\n")
+        with connection.makefile("rb") as stream:
+            header = json.loads(stream.readline(4096))
+            if "error" in header:
+                raise ValueError(header["error"])
+            size = header.get("size")
+            if type(size) is not int or not 0 <= size <= MAX_FILE:
+                raise ValueError("Invalid publication file length from the workspace broker.")
+            content = stream.read(size)
+            if len(content) != size:
+                raise ValueError("The workspace file transfer was incomplete.")
+            return content
+
+
+def worktree_refs(details):
+    return [entry for entry in details.get("files", []) if "worktreeSha256" in entry]
+
+
+def verified_blobs(details, read):
+    blobs = {}
+    total = 0
+    for entry in worktree_refs(details):
+        fingerprint = entry["worktreeSha256"]
+        content = read(entry["path"], fingerprint)
+        if not isinstance(content, bytes) or len(content) > MAX_FILE or revision(content) != fingerprint:
+            raise ValueError("The publication file does not match its worktree SHA-256 revision.")
+        total += len(content)
+        if total > MAX_PROPOSAL_BYTES:
+            raise ValueError("Worktree files in a proposal exceed 16 MiB.")
+        blobs[fingerprint] = content
+    return blobs
+
+
+def stored_blobs(db, identifier):
+    return dict(db.execute("SELECT sha256,content FROM worktree_blobs WHERE proposal=?", (identifier,)))
+
+
+def export_proposal(db, proposal):
+    blobs = stored_blobs(db, proposal["id"])
+    if blobs:
+        proposal["worktreeBlobs"] = {sha: base64.b64encode(data).decode() for sha, data in blobs.items()}
+    return proposal
+
+
+def external_blobs(exported):
+    details = exported["manifest"]["details"]
+    encoded = exported.get("worktreeBlobs", {})
+    wanted = {entry["worktreeSha256"] for entry in worktree_refs(details)}
+    if not isinstance(encoded, dict) or set(encoded) != wanted:
+        raise ValueError("The external publication is missing or contains unexpected worktree files.")
+
+    def decode(_path, sha):
+        value = encoded[sha]
+        if not isinstance(value, str) or len(value) > 4 * ((MAX_FILE + 2) // 3):
+            raise ValueError("Invalid external publication file length.")
+        return base64.b64decode(value, validate=True)
+    return verified_blobs(details, decode)
 
 
 def db_open(path=STATE):
@@ -225,6 +294,9 @@ def db_open(path=STATE):
     db.execute("""CREATE TABLE IF NOT EXISTS repository_bindings(
         generation TEXT NOT NULL, repository TEXT NOT NULL, node_id TEXT NOT NULL,
         PRIMARY KEY(generation, repository))""")
+    db.execute("""CREATE TABLE IF NOT EXISTS worktree_blobs(
+        proposal TEXT NOT NULL, sha256 TEXT NOT NULL, content BLOB NOT NULL,
+        PRIMARY KEY(proposal, sha256))""")
     return db
 
 
@@ -262,7 +334,14 @@ def issue_actions(db, scope, action, states):
         (str(scope["issue"]), scope["repository"], scope["generation"], scope["base"], action, *states)).fetchall()
 
 
-def propose(db, workspace, key, action, details, config, generation):
+def existing_proposal(db, workspace, key, scope):
+    old = db.execute("SELECT * FROM proposals WHERE workspace=? AND request_key=?", (workspace, key)).fetchone()
+    if old and any(json.loads(old["manifest"]).get(k) != v for k, v in scope.items()):
+        raise ValueError("Request key already describes a different action.")
+    return view(old) if old else None
+
+
+def propose(db, workspace, key, action, details, config, generation, *, blob_reader=fetch_worktree_blob):
     if not isinstance(workspace, str) or not re.fullmatch(r"[1-9][0-9]{0,9}", workspace):
         raise ValueError("Publication requires an assigned numbered GitHub issue worktree.")
     if not isinstance(key, str) or not re.fullmatch(r"[a-zA-Z0-9_-]{8,64}", key):
@@ -275,17 +354,25 @@ def propose(db, workspace, key, action, details, config, generation):
         "action": action,
         "details": details,
     }
+    old = existing_proposal(db, workspace, key, scope)
+    if old:
+        return old
+    validate(action, details, reconciliation.trusted_workflow_paths(config))
+    # Capture the reviewed bytes before taking a SQLite write lock or making a GitHub mutation.
+    blobs = verified_blobs(details, lambda path, sha: blob_reader(workspace, path, sha))
     now = int(time.time())
     with db:
         db.execute("BEGIN IMMEDIATE")
-        old = db.execute(
-            "SELECT * FROM proposals WHERE workspace=? AND request_key=?", (workspace, key)
-        ).fetchone()
+        old = existing_proposal(db, workspace, key, scope)
         if old:
-            if any(json.loads(old["manifest"]).get(k) != v for k, v in scope.items()):
-                raise ValueError("Request key already describes a different action.")
-            return view(old)
-        validate(action, details, reconciliation.trusted_workflow_paths(config))
+            return old
+        db.execute("""DELETE FROM worktree_blobs WHERE proposal IN (
+            SELECT p.id FROM proposals p JOIN worktree_blobs b ON b.proposal=p.id
+            WHERE p.state IN ('stale','existing_pull_request','applied') OR json_extract(p.manifest,'$.expires')<=?)""", (now,))
+        if blobs:
+            size = db.execute("SELECT coalesce(sum(length(content)),0) FROM worktree_blobs").fetchone()[0]
+            if size + sum(map(len, blobs.values())) > 256 * 1024 * 1024:
+                raise ValueError("The instance has reached its 256 MiB pending publication file budget.")
         count = db.execute(
             "SELECT count(*) FROM proposals WHERE workspace=? AND state IN ('pending','approved','requested','waiting_for_checks') AND json_extract(manifest,'$.expires')>?",
             (workspace, now),
@@ -297,6 +384,8 @@ def propose(db, workspace, key, action, details, config, generation):
             "INSERT INTO proposals(id,workspace,request_key,digest,manifest,state) VALUES(?,?,?,?,?,'pending')",
             (manifest["id"], workspace, key, digest(manifest), canonical(manifest)),
         )
+        db.executemany("INSERT INTO worktree_blobs VALUES(?,?,?)",
+                       ((manifest["id"], sha, content) for sha, content in blobs.items()))
         return view(lookup(db, manifest["id"]))
 
 
@@ -348,6 +437,7 @@ def complete(db, identifier, fingerprint, receipt):
         db.execute(
             "UPDATE proposals SET state='applied', receipt=? WHERE id=?", (canonical(receipt), identifier)
         )
+        db.execute("DELETE FROM worktree_blobs WHERE proposal=?", (identifier,))
         if action in {"merge_pull_request", "reconcile_pull_request", "update_pull_request"}:
             for previous in issue_actions(db, manifest, "merge_pull_request", RESUMABLE_MERGES):
                 superseded = previous["head_sha"] == manifest["details"]["headSha"] and previous["head_sha"] != receipt["headSha"]
@@ -408,7 +498,7 @@ def verify_merge_workflows(api, repository, base, pr, details, token, trusted):
 
 
 def execute(api, manifest, fingerprint, repository, repository_id, base, check_api=None, *,
-            git_token=None, before_push=None, trusted=(), cleanup=False):
+            git_token=None, before_push=None, trusted=(), cleanup=False, blobs=None):
     if (
         digest(manifest) != fingerprint
         or manifest["repository"] != repository
@@ -420,6 +510,7 @@ def execute(api, manifest, fingerprint, repository, repository_id, base, check_a
         raise ValueError("Reviewed action scope or expiration does not match.")
     action, d = manifest["action"], manifest["details"]
     validate(action, d, trusted)
+    verified = verified_blobs(d, lambda _path, sha: (blobs or {}).get(sha))
     root = "/repos/" + repository
     meta = api("GET", root)
     if meta["node_id"] != repository_id or meta["full_name"].casefold() != repository.casefold():
@@ -482,8 +573,11 @@ def execute(api, manifest, fingerprint, repository, repository_id, base, check_a
             deleting = "text" in change and change["text"] is None
             entries.append({"path": change["path"], "mode": file_mode(change["path"], deleting), "type": "blob"})
         for entry, change in zip(entries, d["files"]):
-            if "base64" in change:
-                entry["sha"] = api("POST", root + "/git/blobs", {"content": change["base64"], "encoding": "base64"})["sha"]
+            if "worktreeSha256" in change or "base64" in change:
+                encoded = change.get("base64")
+                if "worktreeSha256" in change:
+                    encoded = base64.b64encode(verified[change["worktreeSha256"]]).decode()
+                entry["sha"] = api("POST", root + "/git/blobs", {"content": encoded, "encoding": "base64"})["sha"]
             elif change["text"] is None:
                 entry["sha"] = None
             else:
@@ -737,7 +831,8 @@ def execute_approved(db, identifier, fingerprint, workspace, config, writer, api
         # The GraphQL check query is read-only. Only GitHub mutations and Git pushes can have an uncertain outcome.
         receipt = execute(send, manifest, fingerprint, config["githubOwner"] + "/" + config["githubRepo"],
                           claimed["repositoryId"], config["baseBranch"], check_api=api,
-                          git_token=writer, before_push=record_candidate, trusted=trusted, cleanup=cleanup)
+                          git_token=writer, before_push=record_candidate, trusted=trusted, cleanup=cleanup,
+                          blobs=stored_blobs(db, identifier))
     except Exception as exc:
         if isinstance(exc, reconciliation.RefRejected):
             recovered = recover_reconciliation(db, lookup(db, identifier), manifest, config, api)
@@ -915,10 +1010,11 @@ def publish_once(exported, fingerprint, repository, repository_id, base, api, jo
                     "Publication was already attempted. Reconcile its effect on GitHub before recording a receipt."
                 )
             validate(exported["manifest"]["action"], exported["manifest"]["details"], trusted)
+            blobs = external_blobs(exported)
             db.execute("INSERT INTO attempts VALUES(?,NULL)", (fingerprint,))
         try:
             result = execute(api, exported["manifest"], fingerprint, repository, repository_id, base, check_api=api,
-                             git_token=getattr(api, "token", None), trusted=trusted)
+                             git_token=getattr(api, "token", None), trusted=trusted, blobs=blobs)
         except (reconciliation.UntrustedWorkflow, reconciliation.DependencyAssignmentDenied, MissingWorkflowScope):
             # Assignment, path and credential checks precede the remote write. A new grant can retry this digest.
             with db:
@@ -951,7 +1047,10 @@ def cli():
     if args.command == "publish":
         if not all((args.confirm, args.repository, args.repository_id, args.base)):
             raise ValueError("Specify the reviewed digest, repository, immutable ID and base.")
-        exported = json.load(sys.stdin)
+        data = sys.stdin.buffer.read(24 * 1024 * 1024 + 1)
+        if len(data) > 24 * 1024 * 1024:
+            raise ValueError("External publication exceeds 24 MiB.")
+        exported = json.loads(data)
         return publish_once(
             exported,
             args.confirm,
@@ -968,7 +1067,7 @@ def cli():
     try:
         row = lookup(db, args.id)
         if args.command == "review":
-            return view(row, True)
+            return export_proposal(db, view(row, True))
         if not args.confirm or row["digest"] != args.confirm:
             raise ValueError("The complete reviewed digest is required.")
         if args.command == "approve":
@@ -978,7 +1077,7 @@ def cli():
                 db, args.id, args.confirm, "pending", "approved", repository_id=args.repository_id
             )
         if args.command == "claim":
-            return transition(db, args.id, args.confirm, "requested", "applying")
+            return export_proposal(db, transition(db, args.id, args.confirm, "requested", "applying"))
         return complete(db, args.id, args.confirm, json.load(sys.stdin))
     finally:
         db.close()

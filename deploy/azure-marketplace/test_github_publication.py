@@ -1,4 +1,7 @@
+import base64
 import json
+import socketserver
+import threading
 import hmac
 import time
 import tempfile
@@ -650,6 +653,120 @@ class GithubPublicationTests(unittest.TestCase):
         result = publication.resume_work(self.db, "11", config, "generation-one", "writer", lambda _: api)
         self.assertEqual((result["merge"]["id"], result["merge"]["state"]), (requests[1]["id"], "draft"))
         self.assertEqual(publication.lookup(self.db, requests[0]["id"])["state"], "stale")
+
+    def test_worktree_publication_snapshots_replay_and_external_claim(self):
+        data = b"reviewed lockfile\n" * 80000
+        sha = publication.revision(data)
+        details = {"number": 9, "message": "Refresh dependencies", "headSha": HEAD,
+                   "files": [{"path": "composer.lock", "worktreeSha256": sha}, {"path": "notes.md", "text": "Updated"}]}
+        read = Mock(return_value=data)
+        args = self.db, "11", "worktree-lock", "update_pull_request", details, CONFIG, "generation-one"
+        proposal = publication.propose(*args, blob_reader=read)
+        read.assert_called_once_with("11", "composer.lock", sha)
+        self.assertNotIn("worktreeBlobs", proposal)
+        self.assertEqual(publication.propose(*args, blob_reader=Mock(side_effect=AssertionError)), proposal)
+        record = proposal["id"], proposal["digest"]
+        publication.transition(self.db, *record, "pending", "approved", repository_id=REPO_ID)
+        publication.transition(self.db, *record, "approved", "requested")
+        claim = publication.export_proposal(self.db, publication.transition(self.db, *record, "requested", "applying"))
+        self.assertEqual(publication.external_blobs(claim), {sha: data})
+        journal = self.root / "external.sqlite"
+        meta = {"full_name": REPO, "node_id": REPO_ID}
+        def send(method, path, body=None):
+            if path.endswith("/pulls/9"):
+                return {"state": "open", "head": {"ref": BRANCH, "repo": meta, "sha": HEAD},
+                        "base": {"ref": "main", "repo": meta}, "number": 9, "html_url": "fixture"}
+            if path.endswith("/git/commits/" + HEAD):
+                return {"tree": {"sha": "tree"}}
+            if path.endswith("/git/trees/tree"):
+                return {"tree": [{"path": "composer.lock", "mode": "100644", "type": "blob"}]}
+            if path.endswith("/git/blobs"):
+                self.assertEqual(base64.b64decode(body["content"], validate=True), data)
+                return {"sha": "uploaded-lock"}
+            if path.endswith("/git/trees"):
+                self.assertEqual(body["tree"][0]["sha"], "uploaded-lock")
+                self.assertEqual(body["tree"][1]["content"], "Updated")
+                return {"sha": "new-tree"}
+            if path.endswith("/git/commits"):
+                return {"sha": MERGE}
+            if method == "PATCH":
+                self.assertEqual(body, {"sha": MERGE, "force": False})
+                return {"object": {"sha": MERGE}}
+            return meta
+        api = Mock(side_effect=send)
+        for blobs in ({}, {sha: "YnJva2Vu"}, {sha: "", "extra": ""}):
+            with self.assertRaises(ValueError):
+                publication.publish_once(dict(claim, worktreeBlobs=blobs), record[1], REPO, REPO_ID, "main", api, journal)
+            api.assert_not_called()
+        receipt = publication.publish_once(claim, record[1], REPO, REPO_ID, "main", api, journal)
+        self.assertEqual(receipt["headSha"], MERGE)
+        self.assertEqual(publication.publish_once(claim, record[1], REPO, REPO_ID, "main", Mock(side_effect=AssertionError), journal), receipt)
+        publication.complete(self.db, *record, receipt)
+        self.assertFalse(publication.stored_blobs(self.db, record[0]))
+
+    def test_vm_publication_reads_the_broker_snapshot_over_its_private_socket(self):
+        content = b"lock\n" * 250000
+        sha = publication.revision(content)
+        endpoint = str(self.root / "broker.sock")
+        paths = []
+        class Reader(socketserver.StreamRequestHandler):
+            def handle(self):
+                paths.append(json.loads(self.rfile.readline()))
+                self.wfile.write(json.dumps({"size": len(content)}).encode() + b"\n" + content)
+
+        meta = {"node_id": REPO_ID, "full_name": REPO}
+        sent = []
+        def api(method, path, body=None):
+            if path.endswith("/issues/11"):
+                return {"number": 11, "state": "open"}
+            if path.endswith("/git/ref/heads/main"):
+                return {"object": {"sha": BASE}}
+            if path.endswith("/git/commits/" + BASE):
+                return {"tree": {"sha": "tree"}}
+            if path.endswith("/git/trees/tree"):
+                return {"tree": []}
+            if path.endswith("/git/blobs"):
+                self.assertEqual(base64.b64decode(body["content"]), content)
+                sent.append(sha)
+                return {"sha": "blob"}
+            if path.endswith("/git/trees"):
+                self.assertEqual(body["tree"], [{"path": "package-lock.json", "mode": "100644", "type": "blob", "sha": "blob"}])
+                return {"sha": "new-tree"}
+            if path.endswith("/git/commits"):
+                return {"sha": HEAD}
+            if path.endswith("/git/refs") or "/git/ref/heads/symphony/" in path:
+                return {"object": {"sha": HEAD}}
+            if path.endswith("/pulls"):
+                return {"number": 91, "html_url": "fixture/91", "head": {"sha": HEAD}, "base": {"ref": "main"}}
+            return meta
+        args = {"requestKey": "create-large-lock", "operation": "publish_pull_request", "details": {
+                "baseSha": BASE, "message": "Update lock", "title": "Update lock", "body": "Issue 11",
+                "files": [{"path": "package-lock.json", "worktreeSha256": sha}]}}
+        config = {**CONFIG, "githubPublicationMode": "vm"}
+        with socketserver.UnixStreamServer(endpoint, Reader) as server, patch.object(publication, "WORKSPACE_SOCKET", endpoint):
+            thread = threading.Thread(target=server.handle_request)
+            thread.start()
+            try:
+                result = publication.submit(self.db, "11", args, config, "generation", "writer", lambda _: api)
+            finally:
+                thread.join(5)
+        self.assertEqual(result["receipt"]["number"], 91)
+        self.assertEqual(paths, [{"action": "publication_blob", "workspace": "11", "path": "package-lock.json", "worktreeSha256": sha}])
+        self.assertEqual(publication.submit(self.db, "11", args, config, "generation", "writer", lambda _: api), result)
+        self.assertEqual(sent, [sha])
+
+    def test_stale_protected_and_oversized_worktree_references_precede_remote_writes(self):
+        details = {"number": 9, "message": "Update", "headSha": HEAD, "files": []}
+        content = b"x" * publication.MAX_FILE
+        sha = publication.revision(content)
+        for changes, reader in (([{"path": ".github/workflows/ci.yml", "worktreeSha256": sha}], Mock(side_effect=AssertionError)),
+                                ([{"path": "lock", "worktreeSha256": sha}], Mock(return_value=b"changed")),
+                                ([{"path": str(i), "worktreeSha256": sha} for i in range(3)], Mock(return_value=content))):
+            with self.assertRaises(ValueError):
+                publication.propose(self.db, "11", "lock-test", "update_pull_request", dict(details, files=changes), CONFIG, "generation-one",
+                                    blob_reader=reader)
+        self.assertEqual(self.db.execute("SELECT count(*) FROM proposals").fetchone()[0], 0)
+        self.assertEqual(self.db.execute("SELECT count(*) FROM worktree_blobs").fetchone()[0], 0)
 
     def test_followup_commit_preserves_executable_mode_and_only_fast_forwards(self):
         changes = [

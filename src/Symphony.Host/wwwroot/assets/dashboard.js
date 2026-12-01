@@ -1,6 +1,7 @@
 import { el, html, icon, number, compactNumber, numberMarkup, eventAge, timeUntil, dateTime, duration, clock, badge, empty, head, link, facts, request } from "./ui.js";
 import { refreshProjectColour } from "./project-colour.js";
 import { openConfig, hasDraft } from "./configuration.js";
+import { showEnvironments } from "./environments.js";
 import { showLogs } from "./logs.js";
 import { intervalRates, renderRates } from "./rates.js";
 import { refreshDispatchStatus } from "./dispatch.js";
@@ -11,6 +12,7 @@ const pages = {
   overview: ["Overview", "Current workload and agent activity."],
   issues: ["Issues", "Tracked GitHub issues and their execution history."],
   logs: ["Live logs", "Browse recent host and worker events, or follow them as they arrive."],
+  environments: ["Environments", "Choose where your project’s development checks and Codex Cloud tasks run."],
   config: ["Configuration", "Edit the files that configure this instance."],
   instance: ["Instance", "Host health and coordination leases."],
   rates: ["Rates & limits", "Codex token throughput and the latest provider quotas."],
@@ -64,6 +66,7 @@ function route() {
   const logParams = new URLSearchParams(search);
   showLogs(view === "logs", logParams.get("issue") || "", logParams.get("detail"));
   showUpdates(view === "updates");
+  void showEnvironments(view === "environments");
   if (view === "config") void openConfig(identifier);
   if (view === "issues") {
     let id;

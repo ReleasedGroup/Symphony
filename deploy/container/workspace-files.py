@@ -1,56 +1,40 @@
 """One credential-free file operation on the issue directory mounted at /work."""
 import base64
 import fcntl
-import hashlib
+import codecs
 import json
 import os
 import secrets
-import stat
+from pathlib import Path
 import sys
 
-MAX_FILE = 256 * 1024
-PROTECTED = {".git", ".codex", ".agents"}
-DIRECTORY = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+bundle = Path(__file__).resolve().parent / "marketplace-host"
+sys.path.insert(0, str(bundle if bundle.is_dir() else Path(__file__).resolve().parents[1] / "azure-marketplace"))
+from workspace_policy import MAX_FILE, MAX_INLINE, PROTECTED, open_directory, parts, read_path, read_regular, revision
 
 
-def parts(path, allow_root=False):
-    if allow_root and path == ".":
-        return []
-    if not isinstance(path, str) or not 0 < len(path) <= 4096:
-        raise ValueError("Supply a relative worktree path.")
-    result = path.split("/")
-    if any(p in {"", ".", ".."} or p.casefold() in PROTECTED or "\0" in p for p in result):
-        raise ValueError("Path is outside the editable worktree or contains protected metadata.")
+def page(content, encoding, args):
+    offset = args.get("offset", 0)
+    limit = args.get("limit", 65536 if len(content) > MAX_INLINE else MAX_INLINE)
+    if type(offset) is not int or not 0 <= offset <= len(content) or type(limit) is not int or not 4 <= limit <= MAX_INLINE:
+        raise ValueError("Choose a valid byte offset and a limit between 4 and 262144 bytes.")
+    digest = revision(content)
+    if (offset or "expectedRevision" in args) and args.get("expectedRevision") != digest:
+        raise ValueError("File revision changed. Read the first page again.")
+    chunk = content[offset:offset + limit]
+    end = offset + len(chunk)
+    if encoding == "utf8":
+        decoder = codecs.getincrementaldecoder("utf8")()
+        text = decoder.decode(chunk, final=end == len(content))
+        end -= len(decoder.getstate()[0])
+    elif encoding == "base64":
+        text = base64.b64encode(chunk).decode()
+    else:
+        raise ValueError("Unknown file encoding.")
+    result = {"text": text, "revision": digest}
+    if len(content) > MAX_INLINE or "limit" in args or "offset" in args:
+        result.update(size=len(content), nextOffset=end if end < len(content) else None)
     return result
-
-
-def open_directory(root, components):
-    fd = os.open(root, DIRECTORY)
-    try:
-        for part in components:
-            child = os.open(part, DIRECTORY, dir_fd=fd)
-            os.close(fd)
-            fd = child
-        return fd
-    except BaseException:
-        os.close(fd)
-        raise
-
-
-def read_regular(parent, name):
-    fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=parent)
-    with os.fdopen(fd, "rb") as stream:
-        info = os.fstat(fd)
-        if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or info.st_size > MAX_FILE:
-            raise ValueError("Only regular, singly linked files up to 256 KiB are supported.")
-        content = stream.read(MAX_FILE + 1)
-        if len(content) > MAX_FILE:
-            raise ValueError("File exceeds 256 KiB.")
-        return content, stat.S_IMODE(info.st_mode) & 0o777
-
-
-def revision(content):
-    return hashlib.sha256(content).hexdigest()
 
 
 def operate(root, action, args):
@@ -69,11 +53,11 @@ def operate(root, action, args):
         if action == "read_file":
             content, _ = read_regular(parent, name)
             encoding = args.get("encoding", "utf8")
-            if encoding == "utf8":
-                return {"text": content.decode("utf-8"), "revision": revision(content)}
-            if encoding == "base64":
-                return {"text": base64.b64encode(content).decode(), "revision": revision(content)}
             if encoding == "image":
+                if "expectedRevision" in args and args["expectedRevision"] != revision(content):
+                    raise ValueError("File revision changed. Read it again.")
+                if len(content) > MAX_INLINE or {"offset", "limit"} & args.keys():
+                    raise ValueError("Images must fit in one 256 KiB read.")
                 if content.startswith(b"\x89PNG\r\n\x1a\n"):
                     mime = "image/png"
                 elif content.startswith(b"\xff\xd8\xff"):
@@ -86,18 +70,18 @@ def operate(root, action, args):
                     raise ValueError("Use utf8 or base64 for this file type.")
                 return {"kind": "image", "mimeType": mime, "data": base64.b64encode(content).decode(),
                         "revision": revision(content)}
-            raise ValueError("Unknown file encoding.")
+            return page(content, encoding, args)
         fcntl.flock(parent, fcntl.LOCK_EX)
         if action == "make_directory":
             os.mkdir(name, mode=0o700, dir_fd=parent)
             return {"created": True}
-        if action not in {"write_file", "delete_file"}:
+        if action not in {"write_file", "delete_file", "import_npm_lock"}:
             raise ValueError("Unknown workspace operation.")
         try:
             old, mode = read_regular(parent, name)
             current = revision(old)
         except FileNotFoundError:
-            mode, current = 0o600, None
+            old, mode, current = b"", 0o600, None
         if args["expectedRevision"] != current:
             raise ValueError("File revision changed. Read it again before saving.")
         if action == "delete_file":
@@ -105,12 +89,29 @@ def operate(root, action, args):
                 raise ValueError("File does not exist.")
             os.unlink(name, dir_fd=parent)
             return {"deleted": True}
-        encoding = args.get("encoding", "utf8")
-        if encoding not in {"utf8", "base64"} or not isinstance(args["text"], str):
-            raise ValueError("Supply UTF-8 text or a base64-encoded file.")
-        content = args["text"].encode("utf-8") if encoding == "utf8" else base64.b64decode(args["text"], validate=True)
+        if action == "import_npm_lock":
+            if name != "package-lock.json":
+                raise ValueError("Only the generated npm lockfile can be saved.")
+            source = "/opt/symphony-check/source"
+            manifest, _ = read_regular(parent, "package.json")
+            if manifest != read_path(source, path[:-1] + ["package.json"]):
+                raise ValueError("The package manifest changed during lockfile generation. Generate the lock again.")
+            content = read_path(source, path)
+        else:
+            encoding = args.get("encoding", "utf8")
+            if encoding not in {"utf8", "base64"} or not isinstance(args["text"], str):
+                raise ValueError("Supply UTF-8 text or a base64-encoded file.")
+            content = args["text"].encode("utf-8") if encoding == "utf8" else base64.b64decode(args["text"], validate=True)
+            if len(content) > MAX_INLINE:
+                raise ValueError("Each edit supports up to 256 KiB of new content.")
+            if {"offset", "deleteBytes"} & args.keys():
+                offset, count = args.get("offset"), args.get("deleteBytes")
+                if (current is None or type(offset) is not int or type(count) is not int
+                        or not 0 <= offset <= len(old) or not 0 <= count <= len(old) - offset):
+                    raise ValueError("Supply a valid byte range for an existing file.")
+                content = old[:offset] + content + old[offset + count:]
         if len(content) > MAX_FILE:
-            raise ValueError("File exceeds 256 KiB.")
+            raise ValueError("File exceeds 8 MiB.")
         temporary = ".symphony-edit-" + secrets.token_hex(16)
         fd = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW,
                      mode, dir_fd=parent)

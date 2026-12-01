@@ -5,26 +5,11 @@ separate staging directory, stop the drained instance, back it up, then update
 **only the application payload**. Do not unpack a release over your instance or
 rerun first-time setup as an upgrade.
 
-## Checked on this machine, 28 October 2026
+## Identify the instance
 
-- Distribution: `Ubuntu-26.04`; architecture: `x86_64` → release RID `linux-x64`.
-- Active process executable and working directory: `/home/nickbeau/symphony-fpsoftware`.
-  That executable reports `Symphony 0.1.12`. Another installation,
-  `/home/nickbeau/symphony-bceen`, reports 0.1.11; do not mix their state/configuration.
-- The active process was a child of a Bash process. `symphony.service` reported
-  inactive/MainPID 0. Its exact launcher/supervisor was not established, so no
-  particular systemd stop/start command is assumed below.
-- Codex binary used by the observed worker reports 0.165.0.
-- The active instance's shared clone and seven registered issue worktrees were
-  under `workspaces/repo` and `workspaces/worktrees`. Preserve those absolute paths.
-- Installed configuration contents and secrets were not inspected. The installer
-  normally uses `WORKFLOW.md`, `appsettings.json`, `.env`, `data/symphony.db`, and
-  `run-symphony.sh`. **Confirm your actual external paths and overrides privately**.
+Run these commands inside the WSL distribution that hosts Symphony, using its service account. Check the running process's executable, working directory, architecture and launcher. Record the actual instance directory and any external workflow, database or workspace paths. Keep the instance and its registered Git worktrees at their current absolute paths.
 
-The commands below are for a future maintenance window, not actions performed by
-this investigation. Run them in Bash inside that WSL distribution as the account
-that normally runs Symphony. Windows paths such as `C:\...` are not Linux paths;
-keep the live instance in `/home/...`, not in a newly relocated Windows folder.
+The examples use `$HOME/symphony-instance` and the Linux x64 archive. Substitute the directory and release architecture for your installation.
 
 ## 1. Stage and verify the release while current work continues
 
@@ -38,10 +23,10 @@ version and fresh directories below; do not type the angle-bracket placeholders.
 ```bash
 cd /path/to/downloads
 sha256sum -c 'Symphony-<VERSION>-linux-x64.tar.gz.sha256'
-mkdir -p '/home/nickbeau/symphony-releases/<VERSION>'
+mkdir -p "$HOME/symphony-releases/<VERSION>"
 tar -xzf 'Symphony-<VERSION>-linux-x64.tar.gz' \
-  -C '/home/nickbeau/symphony-releases/<VERSION>'
-'/home/nickbeau/symphony-releases/<VERSION>/Symphony' version
+  -C "$HOME/symphony-releases/<VERSION>"
+"$HOME/symphony-releases/<VERSION>/Symphony" version
 ```
 
 Use an empty staging directory. Stop if the checksum fails or version is not the
@@ -84,9 +69,9 @@ space first. Example (the timestamp makes a new archive):
 
 ```bash
 umask 077
-mkdir -p /home/nickbeau/symphony-backups
-tar -czf "/home/nickbeau/symphony-backups/fpsoftware-$(date -u +%Y%m%dT%H%M%SZ).tar.gz" \
-  -C /home/nickbeau symphony-fpsoftware
+mkdir -p "$HOME/symphony-backups"
+tar -czf "$HOME/symphony-backups/symphony-instance-$(date -u +%Y%m%dT%H%M%SZ).tar.gz" \
+  -C "$HOME" symphony-instance
 ```
 
 Confirm the archive can be listed/read and record its filename. Include separately
@@ -109,8 +94,8 @@ verified fresh release staging directory. Exclusions are deliberately conservati
 add exclusions for any custom files whose names overlap release files.
 
 ```bash
-INSTANCE=/home/nickbeau/symphony-fpsoftware
-STAGED='/home/nickbeau/symphony-releases/<VERSION>'
+INSTANCE="$HOME/symphony-instance"
+STAGED="$HOME/symphony-releases/<VERSION>"
 rsync -a --dry-run --itemize-changes \
   --exclude='/WORKFLOW.md' --exclude='/.env*' --exclude='/appsettings*.json' \
   --exclude='/data/' --exclude='/workspaces/' --exclude='/logs/' \
@@ -129,7 +114,7 @@ exclusions; do not improvise a recursive overwrite of the whole release folder.
 From the unchanged instance directory, use its existing launcher and account:
 
 ```bash
-cd /home/nickbeau/symphony-fpsoftware
+cd $HOME/symphony-instance
 ./Symphony version
 ./run-symphony.sh
 ```
@@ -148,7 +133,7 @@ curl -fsS "$BASE_URL/api/v1/management/status"
 ```
 
 Confirm the expected version in the dashboard, correct repository and configured
-five-worker capacity, preserved workflow prompt/hooks, preserved pause state and
+worker capacity, preserved workflow prompt/hooks, preserved pause state and
 retry history, successful migrations, and no new startup/auth/config errors. Check
 only redacted logs. Health alone does not prove agent dispatch or Git authentication.
 Cleanup can run even while paused; if a release changes cleanup behavior, review
