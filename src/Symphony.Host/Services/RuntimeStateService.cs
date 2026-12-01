@@ -100,6 +100,7 @@ public sealed class RuntimeStateService(
                 issueCacheById.TryGetValue(run.IssueId, out var cachedIssue);
                 return new
                 {
+                    run_id = run.Id,
                     issue_id = run.IssueId,
                     issue_identifier = run.IssueIdentifier,
                     title = cachedIssue?.Title,
