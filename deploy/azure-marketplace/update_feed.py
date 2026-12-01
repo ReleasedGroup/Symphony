@@ -24,6 +24,10 @@ DIGEST = re.compile(r"[0-9a-f]{64}")
 LIMIT = 1024 * 1024
 
 
+class PendingPromotion(RuntimeError):
+    """GitHub has published the release, but its signed update assets are still missing."""
+
+
 def version(tag):
     match = STABLE.fullmatch(tag) if isinstance(tag, str) and len(tag) <= 48 else None
     if not match:
@@ -120,7 +124,12 @@ def authenticate(tag, directory):
     with tempfile.TemporaryDirectory(dir=directory) as tmp:
         manifest, bundle = (Path(tmp) / name for name in (MANIFEST, SIGNATURE))
         for path in (manifest, bundle):
-            path.write_bytes(fetch(DOWNLOAD + tag + "/" + path.name))
+            try:
+                path.write_bytes(fetch(DOWNLOAD + tag + "/" + path.name))
+            except HTTPError as error:
+                if error.code == 404:
+                    raise PendingPromotion(f"Waiting for GitHub release {tag} to publish its signed update files.") from error
+                raise
         verify_signature(verifier(directory), tag, manifest, bundle)
         return validate_manifest(json.loads(manifest.read_bytes()), tag)
 

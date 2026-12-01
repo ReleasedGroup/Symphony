@@ -200,6 +200,28 @@ class MaintenanceTests(unittest.TestCase):
         self.app.tick()
         self.assertEqual(self.host.events.count("install"), 1)
 
+    def test_incomplete_promotion_waits_and_rechecks_without_pausing(self):
+        self.verify.side_effect = feed.PendingPromotion("Awaiting signed files.")
+        self.app.tick()
+        self.restart()
+        self.app.tick()
+        self.verify.assert_called_once()
+        self.assertEqual(self.app.status["phase"], "pending-release")
+        self.assertEqual(self.host.events, [])
+        self.at += timedelta(minutes=11)
+        self.verify.side_effect = None
+        self.app.tick()
+        self.assertEqual(self.app.status["phase"], "updated")
+
+    def test_interrupted_backup_is_retried_next_window_without_rollback(self):
+        self.host.backup = Mock(side_effect=RuntimeError("Disk temporarily unavailable."))
+        self.app.tick()
+        self.assertEqual(self.app.status["phase"], "deferred")
+        self.assertFalse(self.host.paused)
+        self.assertNotIn("rollback", self.host.events)
+        self.app.tick()
+        self.host.backup.assert_called_once()
+
     def test_expired_drain_waits_until_next_window(self):
         self.host.active = 1
         self.app.tick()

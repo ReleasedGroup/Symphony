@@ -7,7 +7,8 @@ const dates = new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyl
 const stamp = value => value ? dates.format(new Date(value)) : "—";
 const phases = { idle: "Up to date", available: "Update available", staging: "Downloading", draining: "Draining",
   updating: "Installing", recovering: "Recovering", "restoring-dispatch": "Restoring dispatch",
-  deferred: "Deferred", failed: "Upgrade failed", "check-failed": "Check failed", updated: "Updated" };
+  deferred: "Deferred", failed: "Upgrade failed", "pending-release": "Awaiting signed release",
+  "check-failed": "Check failed", updated: "Updated" };
 let opened = false, busy = false, sequence = 0, saved, lastStatus;
 
 function message(value, kind = "") {
@@ -42,7 +43,8 @@ function render(data, reset) {
     ["deferred", "recovering"].includes(status.phase) ? "warn" : ["updated", "idle"].includes(status.phase) ? "good" : "");
   const rows = [["Installed version", data.installedVersion]];
   if (data.supported) {
-    rows.push(["Available version", status.availableVersion || (status.lastCheckedAt ? "No newer release reported" : "Awaiting check")],
+    rows.push(["Available version", status.availableVersion || (status.phase === "pending-release" ? "Awaiting promotion" :
+      status.lastCheckedAt ? "No newer release reported" : "Awaiting check")],
       ["Last checked", stamp(status.lastCheckedAt)],
       ["Maintenance window", data.window ? stamp(data.window.start) + " – " + stamp(data.window.end) + " (your time)" : "Manual"],
       ["Last upgrade", status.lastResult ? status.lastResult.version + " · " + stamp(status.lastResult.at) : "No upgrades recorded"]);

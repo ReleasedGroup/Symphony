@@ -93,7 +93,7 @@ class CanaryHost(MarketplaceHost):
         command("docker", "exec", self.engine, "python3", "-c", SEED)
 
     def start(self):
-        command("docker", "run", "-d", "--rm", "--name", self.engine, "--network", "none", "--cap-drop", "ALL",
+        command("docker", "run", "-d", "--name", self.engine, "--network", "none", "--cap-drop", "ALL",
                 "--security-opt", "no-new-privileges", *self.mounts, "-e", "ManagedLease__Enabled=false",
                 "--mount", f"type=bind,src={self.public},dst=/run/symphony-updates/public,readonly",
                 "-e", "MarketplaceUpdates__Directory=/run/symphony-updates",
@@ -109,6 +109,7 @@ class CanaryHost(MarketplaceHost):
 
     def stop(self):
         command("docker", "stop", "-t", "60", self.engine)
+        command("docker", "rm", "-v", self.engine)
 
     def current_image(self):
         return command("docker", "inspect", "--format", "{{.Config.Image}}", self.engine).decode().strip()

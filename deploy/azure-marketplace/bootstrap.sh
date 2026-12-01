@@ -319,7 +319,7 @@ unset gh codex oidc
 docker network inspect symphony-edge >/dev/null 2>&1 || docker network create --subnet 172.29.111.0/28 symphony-edge >/dev/null
 docker network inspect symphony-engine >/dev/null 2>&1 || docker network create symphony-engine >/dev/null
 for name in symphony-mp-edge symphony-mp-auth symphony-mp-engine; do
-  if docker container inspect "$name" >/dev/null 2>&1; then docker rm -f "$name" >/dev/null; fi
+  if docker container inspect "$name" >/dev/null 2>&1; then docker rm -fv "$name" >/dev/null; fi
 done
 docker run -d --name symphony-mp-engine --network symphony-engine --cap-drop ALL \
   --security-opt no-new-privileges --pids-limit 512 --env-file "$tmp/engine.env" --env-file "$tmp/dispatch.env" \

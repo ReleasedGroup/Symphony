@@ -10,7 +10,7 @@ import stat
 import sys
 from urllib.error import HTTPError
 
-from update_feed import authenticate, discover, version
+from update_feed import PendingPromotion, authenticate, discover, version
 from update_host import MarketplaceHost, save_json
 
 BASE = Path("/var/lib/symphony-marketplace/updates")
@@ -105,10 +105,12 @@ class Updater:
         self.report("recovering", "Recovering the previous installation while dispatch is paused.")
         if tx["phase"] == "switching":
             self.host.rollback(tx["oldImage"], tx["oldVersion"])
+            self.finish(tx, "failed", tx.get("failure", "An interrupted upgrade was rolled back."))
         else:
             self.host.start()
             self.host.healthy(tx["oldImage"], tx["oldVersion"], require_pause=False)
-        self.finish(tx, "failed", tx.get("failure", "An interrupted upgrade was rolled back."))
+            reason = tx.get("failure", "Backup was interrupted.")
+            self.finish(tx, "deferred", f"{reason} The previous release is healthy. Retrying in the next window.")
 
     def advance(self, tx):
         phase = tx["phase"]
@@ -184,6 +186,8 @@ class Updater:
         cached = load(self.cache, {})
         if (cached.get("installed") == installed and cached.get("channel") == channel
                 and at < datetime.fromisoformat(cached["checkAfter"])):
+            if cached.get("pending"):
+                raise PendingPromotion(cached["error"])
             if "error" in cached:
                 raise RuntimeError(cached["error"])
             return cached["release"]
@@ -193,6 +197,7 @@ class Updater:
             release = self.verify(tag, self.private) if tag else None
         except Exception as error:
             save_json(self.cache, {"installed": installed, "channel": channel, "error": error_message(error),
+                                   "pending": isinstance(error, PendingPromotion),
                                    "checkAfter": (at + timedelta(minutes=10)).isoformat()})
             raise
         save_json(self.cache, {"installed": installed, "channel": channel, "release": release,
@@ -211,7 +216,11 @@ class Updater:
         version(installed)
         start, end = window(settings, at)
         self.status.update(installedVersion=installed, activeRuns=None)
-        release = self.candidate(installed, settings["channel"], at)
+        try:
+            release = self.candidate(installed, settings["channel"], at)
+        except PendingPromotion as error:
+            self.report("pending-release", str(error), availableVersion=None)
+            return
         self.status["availableVersion"] = release["version"] if release else None
         last = self.status.get("lastResult") or {}
         if release and last.get("outcome") == "failed" and last.get("version") == release["version"]:
