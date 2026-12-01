@@ -19,7 +19,7 @@ record=$(jq -er .symphonyImage /etc/symphony-marketplace/config.json)
 python3 - "$installed" "$release" <<'VERSION'
 import re, sys
 def numbers(value):
-    match = re.fullmatch(r'(?:Symphony )?v(\d+)\.(\d+)\.(\d+)',value)
+    match = re.fullmatch(r'(?:Symphony )?[vV]?(\d+)\.(\d+)\.(\d+)',value, re.ASCII)
     if not match: sys.exit('Expected an official stable Symphony release.')
     return tuple(map(int, match.groups()))
 if numbers(sys.argv[1]) > numbers(sys.argv[2]):

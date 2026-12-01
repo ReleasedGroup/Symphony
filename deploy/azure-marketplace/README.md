@@ -100,7 +100,7 @@ The host stops the drained engine, takes a private snapshot of SQLite, the workf
 
 If installation or health verification fails, the timer restores the previous service files, image and database before restoring dispatch. It holds the failed version until a newer eligible release arrives. A durable transaction on the VM lets the timer continue recovery after a reboot. Recovery failures are visible in **Instance → Updates** and the systemd journal.
 
-Updates use public GitHub API and release asset endpoints, GHCR and Sigstore’s public trust services over HTTPS. The customer’s tracker PAT and Azure credentials stay out of release discovery and verification. The public feed supports the official x64 Marketplace image.
+Updates use public GitHub API and release asset endpoints, GHCR and Sigstore’s public trust services over HTTPS. The customer’s tracker PAT and Azure credentials stay out of release discovery and verification. The public feed supports the official x64 Marketplace image and recognizes stable tags such as `v1.2.3`, `V1.2.3` and `1.2.3`. Signature verification uses the exact published spelling.
 
 ### Promote a release
 

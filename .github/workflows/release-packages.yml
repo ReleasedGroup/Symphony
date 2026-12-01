@@ -68,7 +68,8 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          [[ -f deploy/azure-marketplace/release_update_assets.py && "$RELEASE_TAG" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]] || exit 0
+          # The release parser already validated the exact tag and this step excludes version suffixes.
+          [[ -f deploy/azure-marketplace/release_update_assets.py ]] || exit 0
           release=$(gh api "repos/$GITHUB_REPOSITORY/releases/tags/$RELEASE_TAG")
           jq -e '.draft == false and .prerelease == false' <<<"$release" >/dev/null || exit 0
           if [[ "$GITHUB_REF" != "refs/tags/$RELEASE_TAG" ]]; then

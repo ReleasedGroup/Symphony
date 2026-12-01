@@ -1,11 +1,13 @@
 """Construct promotion assets from the exact Marketplace ZIP and published image."""
 import argparse
 import base64
+import hashlib
 import json
 from pathlib import Path
 import zipfile
 
 from update_feed import MANIFEST, validate_manifest
+from package import HOST_COMPONENTS, ROOT
 
 
 def build(archive, tag, revision, image, out):
@@ -21,6 +23,9 @@ def build(archive, tag, revision, image, out):
         if name in hashes:
             raise ValueError("Duplicate host file.")
         hashes[name] = digest
+    expected = {name: hashlib.sha256((ROOT / name).read_bytes()).hexdigest() for name in HOST_COMPONENTS}
+    if hashes != expected:
+        raise ValueError("The Marketplace ZIP host files differ from the tagged release source.")
     manifest = validate_manifest({"schema": 1, "version": tag, "revision": revision,
                                   "image": image, "hostFiles": hashes}, tag)
     out.mkdir(parents=True, exist_ok=True)

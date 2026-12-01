@@ -19,7 +19,7 @@ MANIFEST = "symphony-update.json"
 SIGNATURE = "symphony-update.sigstore.json"
 COSIGN_VERSION = "v3.1.6"
 COSIGN_SHA256 = "318a99ade4156a0c4113aa983b46c0a0830fa7896a096c63121ee47b610a94c6"
-STABLE = re.compile(r"v(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)", re.ASCII)
+STABLE = re.compile(r"[vV]?(\d+)\.(\d+)\.(\d+)", re.ASCII)
 DIGEST = re.compile(r"[0-9a-f]{64}")
 LIMIT = 1024 * 1024
 
@@ -29,9 +29,9 @@ class PendingPromotion(RuntimeError):
 
 
 def version(tag):
-    match = STABLE.fullmatch(tag) if isinstance(tag, str) and len(tag) <= 48 else None
+    match = STABLE.fullmatch(tag) if isinstance(tag, str) and len(tag) <= 128 else None
     if not match:
-        raise ValueError("Expected a stable vMAJOR.MINOR.PATCH release.")
+        raise ValueError("Expected a stable Symphony release with a major, minor and patch number.")
     return tuple(map(int, match.groups()))
 
 
@@ -55,13 +55,22 @@ def discover(installed, channel, get=fetch):
         row = json.loads(get(API + "/releases/latest"))
         return row["tag_name"] if published(row) and version(row["tag_name"]) > current else None
 
-    # Scan tags for the installed major/minor line even after a newer line becomes latest.
-    # Payloads for release lists include every binary asset. Matching refs are much smaller.
-    prefix = f"v{current[0]}.{current[1]}."
-    refs = json.loads(get(API + "/git/matching-refs/tags/" + prefix, 8 * LIMIT))
-    tags = [ref["ref"].removeprefix("refs/tags/") for ref in refs]
-    eligible = (t for t in tags if STABLE.fullmatch(t) and version(t)[:2] == current[:2] and version(t) > current)
-    for tag in sorted(eligible, key=version, reverse=True):
+    # Tags are smaller than asset-heavy release lists. Scan every page because GitHub orders
+    # tags by commit date and Symphony has published multiple spellings of the same version line.
+    eligible = set()
+    page = 1
+    while True:
+        rows = json.loads(get(f"{API}/tags?per_page=100&page={page}"))
+        for row in rows:
+            tag = row["name"]
+            if len(tag) <= 128 and STABLE.fullmatch(tag):
+                candidate = version(tag)
+                if candidate[:2] == current[:2] and candidate > current:
+                    eligible.add(tag)
+        if len(rows) < 100:
+            break
+        page += 1
+    for tag in sorted(eligible, key=lambda tag: (version(tag), tag), reverse=True):
         try:
             row = json.loads(get(API + "/releases/tags/" + tag))
         except HTTPError as error:

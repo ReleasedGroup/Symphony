@@ -1,6 +1,7 @@
 """Release selection, interrupted maintenance and private backups (SPEC §13.8, §17.4)."""
 from datetime import datetime, timedelta, timezone
 import io
+import base64
 import json
 from pathlib import Path
 import sqlite3
@@ -25,7 +26,8 @@ def published(tag, **fields):
 
 class ReleaseTests(unittest.TestCase):
     def test_latest_uses_githubs_selection_and_never_downgrades(self):
-        for tag, fields, expected in (("v2.0.0", {}, "v2.0.0"), ("v0.1.34", {}, None),
+        for tag, fields, expected in (("v2.0.0", {}, "v2.0.0"), ("V2.0.0", {}, "V2.0.0"), ("2.0.0", {}, "2.0.0"),
+                                      ("V00.01.034", {}, None), ("v0.1.34", {}, None),
                                       ("v0.1.20", {}, None), ("v2.0.0", {"draft": True}, None),
                                       ("v2.0.0", {"prerelease": True}, None), ("v2.0.0-beta.1", {}, None)):
             get = Mock(return_value=json.dumps(published(tag, **fields)))
@@ -34,15 +36,16 @@ class ReleaseTests(unittest.TestCase):
 
     def test_patch_line_uses_numeric_versions_and_only_published_stable_releases(self):
         def get(url, *args):
-            if "/matching-refs/" in url:
-                self.assertTrue(url.endswith("/tags/v1.2."))
-                return json.dumps([{"ref": "refs/tags/" + tag} for tag in
-                                   ("v1.2.9", "v1.2.10", "v1.2.11", "v1.2.12", "v1.2.13", "v1.3.0", "v1.2.15-beta.1")])
+            if url.endswith("per_page=100&page=1"):
+                return json.dumps([{"name": f"v2.0.{n}"} for n in range(100)])
+            if url.endswith("per_page=100&page=2"):
+                return json.dumps([{"name": tag} for tag in
+                                   ("1.2.9", "V1.2.10", "v1.2.11", "v1.2.12", "v1.2.13", "v1.3.0", "v1.2.15-beta.1")])
             tag = url.rsplit("/", 1)[1]
             if tag == "v1.2.13":
                 raise HTTPError(url, 404, "No release", None, None)
             return json.dumps(published(tag, prerelease=tag == "v1.2.12", draft=tag == "v1.2.11"))
-        self.assertEqual(feed.discover("v1.2.8", "patch", get), "v1.2.10")
+        self.assertEqual(feed.discover("V1.2.8", "patch", get), "V1.2.10")
         self.assertIsNone(feed.discover("v1.2.10", "patch", get))
 
     def test_authenticate_requires_correct_workflow_tag_and_issuer(self):
@@ -68,6 +71,12 @@ class ReleaseTests(unittest.TestCase):
             self.assertNotIn("@@", (root / "symphony-enroll-updates.sh").read_text())
             with self.assertRaises(ValueError):
                 release_update_assets.build(archive, "v1.2.3", "b" * 40, image[:-1] + "b", root)
+            altered = package.main_template(image)
+            altered["variables"]["hostManifest"] = base64.b64encode(("0" * 64 + "  bootstrap.sh\n").encode()).decode()
+            with zipfile.ZipFile(archive, "w") as out:
+                out.writestr("mainTemplate.json", json.dumps(altered))
+            with self.assertRaisesRegex(ValueError, "tagged release source"):
+                release_update_assets.build(archive, "v1.2.3", "b" * 40, image, root)
             for override in ({"image": "ghcr.io/example/any:latest"}, {"version": "v1.2.4"},
                              {"revision": "main"}, {"hostFiles": {"bootstrap.sh": "a" * 64, "../x": "b" * 64}}):
                 with self.assertRaises(ValueError):
