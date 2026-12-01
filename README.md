@@ -114,7 +114,7 @@ The small label beneath the Symphony wordmark shows the running host’s release
 
 Use **Issue** on the log page or in the **Log drawer** to follow one exact identifier. For a GitHub issue, enter its number or select it from the suggestions. Turn on **Follow live** to stream matching records while the viewer is open. The browser remembers this choice. **Refresh logs** takes a new snapshot. The full log page also offers search, a level filter and **Export NDJSON**, which downloads all matching retained records in arrival order with available issue, run and session identifiers.
 
-The configuration and logs API accepts connections through the Marketplace operator gateway or the self-managed host’s loopback address. Self-managed browsers must use the instance origin. For deployment controls and the operator-managed MCP catalog, see the [Azure operator guide](deploy/azure-marketplace/README.md).
+The configuration and logs API accepts connections through the Marketplace operator gateway or the self-managed host’s loopback address. Self-managed browsers must use the instance origin. On Marketplace installations, open **Environments** to register container images and their development checks, select a default image, or connect a published Codex Cloud environment. Workers can page and publish generated lockfiles up to 8 MiB by revision. [Development environments](deploy/azure-marketplace/README.md#development-environments)
 
 ## Local Tooling
 

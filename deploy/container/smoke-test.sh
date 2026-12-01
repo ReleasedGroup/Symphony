@@ -15,7 +15,23 @@ docker run --rm --network none --entrypoint /bin/sh "$image" -ec '
   npm --version
   codex --version
   codex app-server --help >/dev/null
+  for action in exec list status diff; do codex cloud "$action" --help >/dev/null; done
 '
+
+# Exercise the packaged bridge and actual CLI without contacting a cloud account.
+docker run --rm -i --network none --entrypoint /usr/bin/python3 "$image" -I -B - <<'PY'
+from pathlib import Path
+import sys, tempfile
+sys.path.insert(0, '/opt/symphony')
+from cloud_tasks import run_cli
+with tempfile.TemporaryDirectory() as home:
+    try:
+        run_cli(Path(home), ['list', '--env', 'fixture', '--limit', '10', '--json'])
+    except ValueError as error:
+        assert 'Reconnect the ChatGPT account' in str(error), error
+    else:
+        raise AssertionError('Cloud tasks must require a connected ChatGPT account')
+PY
 
 # Exercise the image's actual entrypoint and argument forwarding without credentials.
 version="$(docker run --rm --network none "$image" --version)"

@@ -52,7 +52,7 @@ export async function request(url, options = {}) {
   const response = await fetch(url, { cache: "no-store", ...options });
   const json = response.headers.get("content-type")?.includes("json");
   const data = json ? await response.json() : await response.text();
-  if (!response.ok) throw new Error(data?.error?.message || `Request failed (HTTP ${response.status}).`);
+  if (!response.ok) throw Object.assign(new Error(data?.error?.message || `Request failed (HTTP ${response.status}).`), { status: response.status });
   return { data, headers: response.headers };
 }
 export async function send(url, method, body, signal) {

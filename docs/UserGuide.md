@@ -130,6 +130,8 @@ Use **TOML source** to edit the service account’s `config.toml` directly, incl
 
 Open **Configuration** for workflow YAML and instructions, the host’s `appsettings.json`, and the Marketplace tool catalog. Switching files keeps unsaved drafts. Leave masked credentials at their original keys to preserve their values. If another operator saves first, copy your draft and reload the current file before reapplying it.
 
+On Azure Marketplace, open **Environments** to add development images and name the commands each can run. Choose a default for the project, or give different services their own image. To delegate a task to Codex Cloud, connect a published environment and remote branch, then choose **View tasks**. Worker delegation is optional for each connection. [Development environments and Codex Cloud](../deploy/azure-marketplace/README.md#development-environments)
+
 For an Azure Marketplace project that maintains its own GitHub Actions, choose **Configuration → tool-catalog.json → Trusted workflows**. Enter one full workflow path per line, such as `.github/workflows/cd-release.yml`. Choose **Apply to draft**, then **Save changes**. Workers can publish those files on their assigned PRs using the configured repository credential. Give that credential workflow write access. Clear the list and save to protect every workflow again.
 
 `tracker.api_key` supports `$ENV_VAR` indirection. Symphony validates that required secrets exist without logging their values.

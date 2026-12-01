@@ -11,7 +11,7 @@ import zipfile
 ROOT = Path(__file__).resolve().parent
 HOST_COMPONENTS = ("bootstrap.sh", "docs_draft_broker.py", "docs_intake.py", "docs_isolation.py",
                    "docs_service.py", "github_publication.py", "git_reconciliation.py", "markdown_drafts.py", "tool-catalog.json",
-                   "workspace_broker.py", "workspace_context.py", "workspace-checks.sh",
+                   "workspace_broker.py", "workspace_policy.py", "workspace_context.py", "workspace-checks.sh",
                    "install-updater.sh", "marketplace_update.py", "update_feed.py", "update_host.py", "update_volume.py")
 DEFAULT_INSTRUCTIONS = (ROOT.parent / 'package' / 'default-instructions.md').read_text(encoding='utf-8').strip()
 NETWORK = '2024-05-01'

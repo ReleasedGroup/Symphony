@@ -156,7 +156,7 @@ class WorkspaceWorkerTests(unittest.TestCase):
             create = {"path": "src/app.py", "text": "original\n", "expectedRevision": None}
             result = files.operate(root, "write_file", create)
             (root / create["path"]).chmod(0o750)
-            self.assertEqual(files.operate(root, "read_file", {"path": create["path"]})["text"], "original\n")
+            self.assertEqual(files.operate(root, "read_file", {"path": create["path"]}), {"text": "original\n", "revision": result["revision"]})
             self.assertEqual(files.operate(root, "list_directory", {"path": "src"})["entries"], ["app.py"])
             with self.assertRaises(ValueError):
                 files.operate(root, "write_file", create)
@@ -166,6 +166,113 @@ class WorkspaceWorkerTests(unittest.TestCase):
                 files.operate(root, "delete_file", {"path": create["path"], "expectedRevision": result["revision"]})
             files.operate(root, "delete_file", {"path": create["path"], "expectedRevision": updated["revision"]})
             self.assertFalse((root / create["path"]).exists())
+
+    def test_large_file_pages_and_byte_edits_pin_the_revision(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            original = ("a€🟢" * 150000).encode()
+            (root / "composer.lock").write_bytes(original)
+            args = {"path": "composer.lock", "limit": 4099}
+            first = files.operate(root, "read_file", args)
+            self.assertEqual(first["size"], len(original))
+            result, chunks = first, [first["text"].encode()]
+            while result["nextOffset"] is not None:
+                result = files.operate(root, "read_file", dict(args, offset=result["nextOffset"], expectedRevision=first["revision"]))
+                chunks.append(result["text"].encode())
+            self.assertEqual(b"".join(chunks), original)
+            with self.assertRaisesRegex(ValueError, "revision"):
+                files.operate(root, "read_file", dict(args, offset=1))
+            edited = files.operate(root, "write_file", {"path": "composer.lock", "expectedRevision": first["revision"],
+                                                        "offset": 1, "deleteBytes": 3, "text": "Z"})
+            self.assertEqual((root / "composer.lock").read_bytes(), original[:1] + b"Z" + original[4:])
+            with self.assertRaisesRegex(ValueError, "revision"):
+                files.operate(root, "read_file", dict(args, offset=first["nextOffset"], expectedRevision=first["revision"]))
+            binary = files.operate(root, "read_file", dict(args, encoding="base64", offset=5, expectedRevision=edited["revision"]))
+            self.assertEqual(base64.b64decode(binary["text"]), (root / "composer.lock").read_bytes()[5:4104])
+
+    def test_publication_reader_rejects_other_worktrees_links_and_stale_bytes(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.object(broker, "volume_root", return_value=Path(tmp)):
+            work = Path(tmp) / "workspaces/worktrees/43"
+            work.mkdir(parents=True)
+            (work / "lock").write_bytes(b"reviewed")
+            (work / "other").symlink_to(work.parent)
+            args = {"action": "publication_blob", "workspace": "43", "path": "lock", "worktreeSha256": files.revision(b"reviewed")}
+            self.assertEqual(broker.publication_blob(args), b"reviewed")
+            for extra in ({"workspace": "../43"}, {"path": "../43/lock"}, {"path": "other/43/lock"},
+                          {"path": ".git/config"}, {"worktreeSha256": "a"*64}):
+                with self.assertRaises((OSError, ValueError)):
+                    broker.publication_blob(dict(args, **extra))
+            os.link(work / "lock", work / "linked")
+            with self.assertRaisesRegex(ValueError, "singly linked"):
+                broker.publication_blob(args)
+
+    def test_profile_summary_keeps_test_counts_outside_the_bounded_log(self):
+        capture = broker.CheckSummary()
+        capture.feed(b"\x1b[32m Test Fi")
+        capture.feed(b"les  206 passed\x1b[0m\nTests  3202 passed\n")
+        capture.feed(b"x"*100000 + b"\n")
+        self.assertEqual(capture.lines, ["Test Files  206 passed", "Tests  3202 passed"])
+
+    def test_generated_lock_rejects_a_manifest_changed_during_restore(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            (Path(tmp) / "package.json").write_text('{"version":"2"}')
+            with patch.object(files, "read_path", return_value=b'{"version":"1"}'):
+                with self.assertRaisesRegex(ValueError, "manifest changed"):
+                    files.operate(tmp, "import_npm_lock", {"path": "package-lock.json", "expectedRevision": None})
+            self.assertFalse((Path(tmp) / "package-lock.json").exists())
+
+    def test_register_multiple_images_and_select_named_checks(self):
+        recipe = {"name": "Unit tests", "directory": "services/api", "command": "python -m unittest discover -p 'test *.py'"}
+        custom = {"id": "api", "name": "API", "image": "registry.example:5000/team/python@sha256:" + "a"*64, "checks": [recipe]}
+        web = {"id": "web", "name": "Web tools", "image": "builtin:web-tools", "checks": []}
+        settings = {"images": [web, custom], "default": "api", "cloud": []}
+        catalog = {"mcpServers": {}, "webHosts": [], "developmentEnvironments": settings}
+        self.assertEqual(config.validate_catalog(catalog), catalog)
+        for invalid in (dict(settings, default="missing"), dict(settings, images=[custom, custom]),
+                        dict(settings, images=[dict(custom, image="registry.example/team/python")]),
+                        dict(settings, images=[dict(custom, checks=[])]),
+                        dict(settings, images=[dict(custom, checks=[recipe, dict(recipe, name="unit TESTS")])]),
+                        dict(settings, images=[dict(custom, checks=[dict(recipe, directory="../other")])]),
+                        dict(settings, images=[dict(custom, checks=[dict(recipe, command="python '")])])):
+            with self.subTest(invalid=invalid), self.assertRaises(ValueError):
+                config.validate_catalog(dict(catalog, developmentEnvironments=invalid))
+
+        def check(**args):
+            request = {"workspace": "42", "action": "run_check", "arguments": {"check": "environment_check", **args}}
+            return broker.execute(request, None, 1655, "engine", catalog=catalog)
+
+        for rejected in ({"task": "Other"}, {"task": recipe["name"], "environment": "not-saved"},
+                         {"task": recipe["name"], "command": "other"}, {"task": recipe["name"], "image": "node:24"}):
+            with self.assertRaises(ValueError):
+                check(**rejected)
+        with self.assertRaises(ValueError):
+            check(check="php_lint", environment="api")
+        with tempfile.TemporaryDirectory() as directory:
+            (Path(directory) / "workspaces/worktrees/42").mkdir(parents=True)
+            with patch.object(broker, "volume_root", return_value=Path(directory)), \
+                 patch.object(broker, "resolve_runner", return_value="sha256:" + "b"*64) as resolve, \
+                 patch.object(broker.subprocess, "run") as docker, patch.object(broker, "run_container") as run:
+                run.side_effect = [(0, b"", False), (0, b"tests passed", False)]
+                self.assertEqual(check(task=recipe["name"])["exitCode"], 0)
+                self.assertEqual(resolve.call_args.args[0], custom["image"])
+                prepare, test = [invocation.args[0] for invocation in run.call_args_list]
+                self.assertEqual(prepare[-3:], ["engine", "/opt/symphony/prepare-check.cjs", "services/api"])
+                self.assertIn("target=/work,volume-subpath=workspaces/worktrees/42,volume-nocopy,readonly", " ".join(prepare))
+                self.assertNotIn("target=/work,", " ".join(test))
+                self.assertFalse(any("sock" in arg for arg in test))
+                self.assertEqual(test[test.index("--entrypoint")+1:], ["python", "sha256:"+"b"*64, "-m", "unittest", "discover", "-p", "test *.py"])
+                self.assertEqual(test[test.index("--workdir")+1], "/opt/symphony-check/source/services/api")
+                self.assertEqual(test[test.index("--network")+1], "none")
+                self.assertEqual(docker.call_args.args[0][:3], ["docker", "volume", "rm"])
+
+    def test_builtin_check_selectors(self):
+        for name, options in (("npm_script", {"script": "--help"}), ("php_test", {"target": "/tmp/test.php"}),
+                              ("npm_lock", {}), ("python_tests", {"pattern": "../x"}), ("php_lint", {"target": ".git"}),
+                              ("php_test", {"target": "test.php", "inputFiles": ["../another/worker.php"]})):
+            with self.assertRaises(ValueError):
+                broker.profile_options(name, options)
+        schema = next(t for t in mcp.TOOLS if t["name"] == "run_check")["inputSchema"]
+        self.assertTrue(broker.PROFILE_CHECKS <= set(schema["properties"]["check"]["enum"]))
 
     def test_binary_files_round_trip_and_images_are_returned_to_codex(self):
         with tempfile.TemporaryDirectory() as tmp:

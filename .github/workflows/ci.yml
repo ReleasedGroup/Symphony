@@ -45,6 +45,7 @@ jobs:
           "$RUNNER_TEMP/dashboard-browser/bin/python" tests/dashboard/verify-project-colour.py
           "$RUNNER_TEMP/dashboard-browser/bin/python" tests/dashboard/verify-updates.py
           "$RUNNER_TEMP/dashboard-browser/bin/python" tests/dashboard/verify-trusted-workflows.py
+          "$RUNNER_TEMP/dashboard-browser/bin/python" tests/dashboard/verify-environments.py
 
       - name: Build and smoke-test the Symphony Linux container
         if: runner.os == 'Linux'
@@ -80,3 +81,14 @@ jobs:
           name: symphony-azure-marketplace
           path: artifacts/marketplace/symphony-marketplace.zip
           if-no-files-found: error
+
+  development-environments:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Build and exercise the isolated project checks
+        run: |
+          docker build --platform linux/amd64 --build-arg SYMPHONY_UID=1655 -f deploy/container/web-tools.Dockerfile -t symphony-web-tools:ci .
+          sudo python3 -I -B tests/marketplace-workspace/environments.py symphony-web-tools:ci

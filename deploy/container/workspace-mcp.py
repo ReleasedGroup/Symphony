@@ -3,13 +3,16 @@ import json
 import os
 from pathlib import Path
 import socket
+import sqlite3
 import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from workspace_config import assigned_key, read_catalog, tool_config
+import cloud_tasks
 SOCKET = "/run/symphony-workspace/broker.sock"
 MAX_FRAME = 2 * 1024 * 1024
 STRING = {"type": "string"}
+OFFSET = {"type": "integer", "minimum": 0}
 REVISION = {"type": ["string", "null"]}
 PUBLICATION_TOOLS = {"github_publication_actions", "github_propose", "github_execute_approved", "github_publication_status", "github_resume_work"}
 
@@ -22,14 +25,15 @@ def tool(name, description, properties, required):
 TOOLS = [
     tool("list_directory", "List a relative issue directory. Use . for the root and offset for the next page.",
          {"path": STRING, "offset": {"type": "integer", "minimum": 0}}, ["path"]),
-    tool("read_file", "Read up to 256 KiB and get the file revision. Select image to view an image or base64 to read arbitrary bytes.",
-         {"path": STRING, "encoding": {"enum": ["utf8", "base64", "image"]}}, ["path"]),
-    tool("write_file", "Save UTF-8 text or base64 bytes. Use the last-read revision, or null for a new file.",
-         {"path": STRING, "text": STRING, "expectedRevision": REVISION, "encoding": {"enum": ["utf8", "base64"]}}, ["path", "text", "expectedRevision"]),
+    tool("read_file", "Read a regular file up to 8 MiB. For large files, follow nextOffset with the returned expectedRevision. Offsets and limits count bytes. Select image for a small image or base64 for binary pages.",
+         {"path": STRING, "encoding": {"enum": ["utf8", "base64", "image"]}, "offset": OFFSET,
+          "limit": {"type": "integer", "minimum": 4, "maximum": 262144}, "expectedRevision": STRING}, ["path"]),
+    tool("write_file", "Save up to 256 KiB of UTF-8 text or base64 bytes. Supply offset and deleteBytes together to replace a byte range in a large file. Use the last-read revision, or null for a new file.",
+         {"path": STRING, "text": STRING, "expectedRevision": REVISION, "offset": OFFSET, "deleteBytes": OFFSET, "encoding": {"enum": ["utf8", "base64"]}}, ["path", "text", "expectedRevision"]),
     tool("make_directory", "Create one directory in the issue worktree.", {"path": STRING}, ["path"]),
     tool("delete_file", "Remove a regular file at the revision returned by read_file.",
          {"path": STRING, "expectedRevision": STRING}, ["path", "expectedRevision"]),
-    tool("list_tool_catalog", "List approved MCP endpoints, tools, web hosts and any workflow paths the operator trusts for publication.", {}, []),
+    tool("list_tool_catalog", "List saved development images, named checks, Codex Cloud environments, approved MCP endpoints, web hosts and trusted workflow paths.", {}, []),
     tool("read_tool_config", "Read this issue's persistent Codex config.toml and its revision.", {}, []),
     tool("save_tool_config", "Save issue config.toml. Set web_search and add approved MCP servers and enabled_tools. Changes load on the next Codex session.",
          {"text": STRING, "expectedRevision": STRING}, ["text", "expectedRevision"]),
@@ -42,10 +46,10 @@ TOOLS = [
     tool("github_merge_conflicts", "List conflicts between this issue's PR and the current base. Select one reported path to read the merged text or a Git side. Use reconcile_pull_request to publish the resolutions.",
          {"number": {"type": "integer", "minimum": 1}, "headSha": STRING, "baseSha": STRING, "path": STRING,
           "side": {"enum": ["merged", "ancestor", "head", "base"]}}, ["number", "headSha", "baseSha"]),
-    tool("github_publication_actions", "List GitHub actions and required fields. File changes use path with UTF-8 text or base64 bytes. Set text to null to delete an existing regular file at the reviewed revision.", {}, []),
+    tool("github_publication_actions", "List GitHub actions and required fields. File changes use path with text, base64 bytes, or worktreeSha256 (the read_file or npm_lock revision). Set text to null to delete an existing regular file at the reviewed revision.", {}, []),
     tool("github_resume_work", "Recover this issue's previously published PR numbers and retry its explicitly submitted merge at the same head and base. Use at the start of an attempt or when waiting for checks. Supply number to resume one of several submitted PRs.",
          {"number": {"type": "integer", "minimum": 1}}, []),
-    tool("github_propose", "Execute a GitHub action on the configured VM and return its receipt. For GitHub Actions YAML, use an exact trustedWorkflowPaths entry from list_tool_catalog. External publication returns a pending proposal. Reuse the requestKey on retry.",
+    tool("github_propose", "Execute a GitHub action on the configured VM and return its receipt. To publish a generated or large file without copying its content, include {path, worktreeSha256} in details.files. For GitHub Actions YAML, use an exact trustedWorkflowPaths entry from list_tool_catalog. External publication returns a pending proposal. Reuse the requestKey on retry.",
          {"requestKey": STRING, "operation": STRING, "details": {"type": "object"}}, ["requestKey", "operation", "details"]),
     tool("github_execute_approved", "Request execution of an independently approved action with its complete digest.",
          {"id": STRING, "digest": STRING}, ["id", "digest"]),
@@ -59,13 +63,20 @@ TOOLS = [
           "jobId": {"type": "integer", "minimum": 1}, "page": {"type": "integer", "minimum": 1},
           "offset": {"type": "integer", "minimum": 0}}, ["number", "headSha"]),
     tool("read_web", "Fetch a public HTTPS page or small image from an approved web host.", {"url": STRING}, ["url"]),
+    tool("codex_cloud_task", "Use a saved Codex Cloud environment enabled for workers in list_tool_catalog. Submit a task on its configured Git branch with a stable requestKey and prompt. Use the same environment and key for status or a bounded diff. Local uncommitted work is not uploaded.",
+         {"action": {"enum": ["submit", "status", "diff"]}, "target": STRING, "requestKey": STRING, "prompt": STRING},
+         ["action", "target", "requestKey"]),
     tool("run_check", "Run a check in an isolated worktree copy. For .NET, target a relative solution or project. "
          "For playwright_test, use the root Playwright configuration, target a playwright.config file, or select a Node .test.cjs/.test.mjs/.test.js suite. "
          "Optionally supply npmProject (directory containing package-lock.json) and dotnetTarget (project or solution) to restore dependencies. "
          "The suite can start its own loopback servers. Chromium, Firefox, WebKit and mobile emulation are installed, plus Chrome and Edge on x64. "
-         "Use the returned exit code and test output when reporting browser results.",
-         {"check": {"type": "string", "enum": ["dotnet_build", "dotnet_test", "npm_test", "node_test", "python_unittest", "playwright_test"]},
-          "target": STRING, "npmProject": STRING, "dotnetTarget": STRING},
+         "Use the returned exit code and test output when reporting browser results. "
+         "Choose an operator-configured image from list_tool_catalog using environment, or use its default. For environment_check select its named task. In a Web tools image, select workingDirectory and npm_script (script), php_lint (target directory or file), php_test (target file and optional relative inputFiles passed as positional arguments), composer_validate, or python_tests (target discovery directory and optional filename pattern). "
+         "npm_lock regenerates package-lock.json from the selected package.json and saves it using the previous expectedRevision or null. Publish its returned path and revision.",
+         {"check": {"type": "string", "enum": ["dotnet_build", "dotnet_test", "npm_test", "node_test", "python_unittest", "playwright_test",
+                                             "npm_script", "npm_lock", "php_lint", "php_test", "composer_validate", "python_tests", "environment_check"]},
+          "environment": STRING, "task": STRING, "target": STRING, "npmProject": STRING, "dotnetTarget": STRING, "workingDirectory": STRING, "script": STRING,
+          "pattern": STRING, "inputFiles": {"type": "array", "items": STRING, "maxItems": 16}, "expectedRevision": REVISION},
          ["check"]),
 ]
 
@@ -75,8 +86,19 @@ def call(worktree, name, arguments):
     if (not spec or not isinstance(arguments, dict) or
             not set(spec["required"]) <= arguments.keys() <= spec["properties"].keys()):
         raise ValueError("Invalid workspace tool or arguments.")
+    if name == "codex_cloud_task":
+        if os.environ.get("SYMPHONY_CLEANUP_GRANT"):
+            raise ValueError("Cloud delegation is unavailable during terminal cleanup.")
+        try:
+            return {"result": cloud_tasks.operate(arguments, issue=worktree)}
+        except (OSError, sqlite3.Error, json.JSONDecodeError):
+            raise ValueError("The cloud environment or task service is unavailable.") from None
     if name == "list_tool_catalog":
-        return {"result": read_catalog()}
+        catalog = read_catalog()
+        environments = catalog.get("developmentEnvironments", {})
+        if "cloud" in environments:
+            environments["cloud"] = [row for row in environments["cloud"] if row["allowWorkers"]]
+        return {"result": catalog}
     if name in {"read_tool_config", "save_tool_config"}:
         return {"result": tool_config(worktree, arguments if name == "save_tool_config" else None)}
     endpoint = SOCKET
@@ -91,7 +113,7 @@ def call(worktree, name, arguments):
     if len(frame) > MAX_FRAME:
         raise ValueError("Workspace request too large.")
     with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as connection:
-        connection.settimeout(960 if name == "run_check" and arguments.get("check") in ("dotnet_build", "dotnet_test", "playwright_test") else 290)
+        connection.settimeout(960 if name == "run_check" and arguments.get("check") in ("dotnet_build", "dotnet_test", "playwright_test", "npm_script", "npm_lock", "php_lint", "php_test", "composer_validate", "python_tests", "environment_check") else 290)
         connection.connect(endpoint)
         connection.sendall(frame)
         with connection.makefile("rb") as reader:
