@@ -1,4 +1,5 @@
 import { el, html, icon, number, eventAge, timeUntil, dateTime, duration, clock, badge, empty, head, link, facts, request } from "./ui.js";
+import { refreshProjectColour } from "./project-colour.js";
 import { openConfig, hasDraft } from "./configuration.js";
 import { showLogs } from "./logs.js";
 import { intervalRates, renderRates } from "./rates.js";
@@ -90,6 +91,7 @@ async function load(refresh = false) {
   syncing = true; ++loadGeneration;
   actions();
   void refreshDispatchStatus();
+  void refreshProjectColour();
   try {
     if (refresh) await request("/api/v1/refresh", { method: "POST" });
     const [r, s, h] = await Promise.allSettled(["runtime", "state", "health"].map(name => request("/api/v1/" + name)));
@@ -135,13 +137,13 @@ function overview() {
   const { counts, retrying, codex_totals: totals } = snapshot;
   const limit = runtime.workflow?.agent.maxConcurrentAgents ?? runtime.runtimeDefaults.agent.maxConcurrentAgents;
   const cards = [
-    ["cpu", "Running agents", counts.running, `${number(limit)} slots configured`, "mint"],
-    ["clock-hour-4", "Retry queue", counts.retrying, retrying.length ? "Next retry " + timeUntil(retrying[0].due_at, snapshot.generated_at) : "No retries scheduled", "amber"],
-    ["stack-2", "Tracked issues", counts.tracked, "In the tracker cache", "blue"],
-    ["coins", "Total tokens", totals.total_tokens, number(totals.input_tokens) + " in · " + number(totals.output_tokens) + " out", "violet"]
+    ["cpu", "Running agents", counts.running, `${number(limit)} slots configured`],
+    ["clock-hour-4", "Retry queue", counts.retrying, retrying.length ? "Next retry " + timeUntil(retrying[0].due_at, snapshot.generated_at) : "No retries scheduled"],
+    ["stack-2", "Tracked issues", counts.tracked, "In the tracker cache"],
+    ["coins", "Total tokens", totals.total_tokens, number(totals.input_tokens) + " in · " + number(totals.output_tokens) + " out"]
   ];
-  renderPanel("metric-grid", cards.map(([glyph, label, value, note, tone]) =>
-    `<article class="metric"><div class="metric-label"><span class="metric-icon ${tone}">${icon(glyph)}</span>${html(label)}</div><strong>${number(value)}</strong><small>${html(note)}</small></article>`).join(""));
+  renderPanel("metric-grid", cards.map(([glyph, label, value, note]) =>
+    `<article class="metric"><div class="metric-label"><span class="metric-icon">${icon(glyph)}</span>${html(label)}</div><strong>${number(value)}</strong><small>${html(note)}</small></article>`).join(""));
   const utilization = limit ? Math.min(100, Math.round(counts.running * 100 / limit)) : 0;
   renderPanel("capacity", `${head("Agent capacity", '<span class="capacity-icon">' + icon("activity") + '</span>')}
     <div class="capacity-data"><div class="capacity-value">${number(utilization)}<span>%</span></div><div class="capacity-note">of available slots in use</div></div>
@@ -233,9 +235,11 @@ window.addEventListener("hashchange", route);
 window.addEventListener("beforeunload", event => { if (hasDraft()) { event.preventDefault(); event.returnValue = ""; } });
 route();
 void load();
-document.addEventListener("visibilitychange", () => { if (!document.hidden) void refreshDispatchStatus(); });
+document.addEventListener("visibilitychange", () => {
+  if (!document.hidden) { void refreshDispatchStatus(); void refreshProjectColour(); }
+});
 setInterval(() => {
   if (!automatic || document.hidden) return;
   if (refreshableViews.includes(view)) void load();
-  else void refreshDispatchStatus();
+  else { void refreshDispatchStatus(); void refreshProjectColour(); }
 }, 15000);

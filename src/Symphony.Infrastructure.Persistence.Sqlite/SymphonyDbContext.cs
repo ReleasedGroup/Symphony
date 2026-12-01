@@ -17,6 +17,7 @@ public sealed class SymphonyDbContext(DbContextOptions<SymphonyDbContext> option
     public DbSet<EventLogEntity> EventLog => Set<EventLogEntity>();
     public DbSet<ManagementControlEntity> ManagementControl => Set<ManagementControlEntity>();
     public DbSet<ManagedLeaseEntity> ManagedLease => Set<ManagedLeaseEntity>();
+    public DbSet<ProjectAppearanceEntity> ProjectAppearances => Set<ProjectAppearanceEntity>();
     public DbSet<RuntimeTotalsEntity> RuntimeTotals => Set<RuntimeTotalsEntity>();
 
     protected override void OnModelCreating(ModelBuilder modelBuilder)
@@ -26,6 +27,14 @@ public sealed class SymphonyDbContext(DbContextOptions<SymphonyDbContext> option
             entity.ToTable("runtime_totals");
             entity.HasKey(x => x.Id);
             entity.HasData(new RuntimeTotalsEntity());
+        });
+
+        modelBuilder.Entity<ProjectAppearanceEntity>(entity =>
+        {
+            entity.ToTable("project_appearance");
+            entity.HasKey(x => x.ProjectId);
+            entity.Property(x => x.ProjectId).HasMaxLength(64);
+            entity.Property(x => x.PrimaryColour).HasMaxLength(24).IsRequired();
         });
 
         modelBuilder.Entity<ManagementControlEntity>(entity =>

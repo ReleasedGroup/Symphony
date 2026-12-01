@@ -71,7 +71,8 @@ function draw() {
   const label = active === "codex" ? "TOML source" : active !== "workflow" ? name : field === "frontMatterText" ? "Workflow YAML" : "Worker instructions";
   const revision = entry?.original?.contentRevision || entry?.original?.revision;
   panel.dataset.file = active;
-  panel.innerHTML = `<div class="config-grid"><nav class="panel file-list" aria-label="Configuration files"><h2>Files</h2>${choice}</nav>
+  panel.innerHTML = `<div class="config-grid"><nav class="panel file-list" aria-label="Configuration"><h2>Files</h2>${choice}
+    <button type="button" class="project-setting" data-open-project-colour aria-haspopup="dialog"><span class="colour-dot" aria-hidden="true"></span>Project colour</button></nav>
     <section class="panel editor" id="workflow-editor"><div class="editor-head"><span class="file-icon">${icon(glyph)}</span>
       <div><h2>${name}</h2><small>${type}</small></div><span class="editor-state" id="edit-state"></span></div>
     <p class="editor-guidance">${html(guidance(active, entry))}</p>

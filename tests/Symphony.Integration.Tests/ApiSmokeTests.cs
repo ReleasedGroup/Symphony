@@ -22,6 +22,141 @@ namespace Symphony.Integration.Tests;
 public sealed class ApiSmokeTests
 {
     [Fact]
+    [Trait("Spec", "17.6")]
+    public async Task ProjectColour_IsSharedByRepositoryAndRejectsStaleOrUnauthorisedWrites()
+    {
+        var workflowPath = CreateValidWorkflowPath();
+        var dbPath = Path.Combine(Path.GetTempPath(), $"symphony-colour-{Guid.NewGuid():N}.db");
+        var original = await File.ReadAllTextAsync(workflowPath);
+        var stderr = new StringWriter();
+        try
+        {
+            var exitCode = await SymphonyHostApplication.RunCliAsync([workflowPath], stderr,
+                configureBuilder: builder => ConfigureTestServer(builder, dbPath),
+                configureServices: RegisterFakeTracker,
+                runApplicationAsync: async (app, ct) =>
+                {
+                    await app.StartAsync(ct);
+                    using var client = app.GetTestClient();
+                    const string route = "/api/v1/appearance";
+                    Task<JsonElement> Read() => client.GetFromJsonAsync<JsonElement>(route, ct);
+                    async Task<HttpStatusCode> Set(string projectId, string expectedColour, string primaryColour)
+                    {
+                        using var response = await client.PutAsJsonAsync(route, new { projectId, expectedColour, primaryColour }, ct);
+                        return response.StatusCode;
+                    }
+
+                    var first = await Read();
+                    var id = first.GetProperty("projectId").GetString()!;
+                    Assert.Equal("forest", first.GetProperty("primaryColour").GetString());
+                    Assert.True(first.GetProperty("canEdit").GetBoolean());
+                    Assert.Equal(10, first.GetProperty("colours").EnumerateArray().Select(c => c.GetProperty("hex").GetString()).Distinct().Count());
+                    Assert.Equal(HttpStatusCode.BadRequest, await Set(id, "forest", "#ff0000"));
+                    var writes = await Task.WhenAll(Set(id, "forest", "cobalt"), Set(id, "forest", "teal"));
+                    Assert.Contains(HttpStatusCode.OK, writes);
+                    Assert.Contains(HttpStatusCode.Conflict, writes);
+                    var chosen = (await Read()).GetProperty("primaryColour").GetString()!;
+                    Assert.Equal(HttpStatusCode.OK, await Set(id, "forest", chosen));
+                    Assert.Equal(HttpStatusCode.Conflict, await Set(id, "forest", "rose"));
+
+                    client.DefaultRequestHeaders.Host = "viewer.example";
+                    var viewer = await Read();
+                    Assert.False(viewer.GetProperty("canEdit").GetBoolean());
+                    Assert.Equal(chosen, viewer.GetProperty("primaryColour").GetString());
+                    Assert.Equal(HttpStatusCode.Forbidden, await Set(id, chosen, "amber"));
+                    client.DefaultRequestHeaders.Host = null;
+
+                    await File.WriteAllTextAsync(workflowPath, original.Replace("repo: symphony", "repo: another-project"), ct);
+                    var second = await Read();
+                    var other = second.GetProperty("projectId").GetString()!;
+                    Assert.NotEqual(id, other);
+                    Assert.Equal("forest", second.GetProperty("primaryColour").GetString());
+                    Assert.Equal(HttpStatusCode.Conflict, await Set(id, chosen, "plum"));
+                    Assert.Equal(HttpStatusCode.OK, await Set(other, "forest", "olive"));
+                    await File.WriteAllTextAsync(workflowPath, original.Replace("owner: released", "owner: RELEASED"), ct);
+                    var restored = await Read();
+                    Assert.Equal(id, restored.GetProperty("projectId").GetString());
+                    Assert.Equal(chosen, restored.GetProperty("primaryColour").GetString());
+                    await app.StopAsync(ct);
+                });
+            Assert.True(exitCode == 0, stderr.ToString());
+        }
+        finally
+        {
+            Microsoft.Data.Sqlite.SqliteConnection.ClearAllPools();
+            TryDeleteFile(workflowPath);
+            TryDeleteFile(dbPath);
+        }
+    }
+
+    [Fact]
+    [Trait("Spec", "17.6")]
+    public async Task ProjectColour_MarketplaceOperatorSaveSurvivesHostRestart()
+    {
+        const string route = "/api/v1/appearance";
+        const string origin = "https://preview.example";
+        var proof = Convert.ToHexString(RandomNumberGenerator.GetBytes(32));
+        var workflowPath = CreateValidWorkflowPath();
+        var directory = Directory.CreateTempSubdirectory();
+        using var stderr = new StringWriter();
+
+        async Task WithHost(Func<HttpClient, CancellationToken, Task> check)
+        {
+            var code = await SymphonyHostApplication.RunCliAsync([workflowPath], stderr,
+                configureBuilder: builder =>
+                {
+                    ConfigureTestServer(builder, Path.Combine(directory.FullName, "symphony.db"));
+                    builder.Configuration.AddInMemoryCollection(new Dictionary<string, string?>
+                    {
+                        ["MarketplaceReporting:Origin"] = origin,
+                        ["MarketplaceReporting:ProofHash"] = Convert.ToHexStringLower(SHA256.HashData(Encoding.ASCII.GetBytes(proof)))
+                    });
+                }, configureServices: RegisterFakeTracker, runApplicationAsync: async (app, ct) =>
+                {
+                    await app.StartAsync(ct);
+                    using var client = app.GetTestClient();
+                    await check(client, ct);
+                    await app.StopAsync(ct);
+                });
+            Assert.True(code == 0, stderr.ToString());
+        }
+
+        try
+        {
+            await WithHost(async (client, ct) =>
+            {
+                var viewer = await client.GetFromJsonAsync<JsonElement>(route, ct);
+                Assert.False(viewer.GetProperty("canEdit").GetBoolean());
+                var edit = new { projectId = viewer.GetProperty("projectId").GetString(), expectedColour = "forest", primaryColour = "violet" };
+                client.DefaultRequestHeaders.Add("Origin", origin);
+                using var missingProof = await client.PutAsJsonAsync(route, edit, ct);
+                Assert.Equal(HttpStatusCode.Forbidden, missingProof.StatusCode);
+                client.DefaultRequestHeaders.Add("X-Symphony-Options-Proof", proof);
+                client.DefaultRequestHeaders.Remove("Origin");
+                using var missingOrigin = await client.PutAsJsonAsync(route, edit, ct);
+                Assert.Equal(HttpStatusCode.Forbidden, missingOrigin.StatusCode);
+                client.DefaultRequestHeaders.Add("Origin", origin);
+                var op = await client.GetFromJsonAsync<JsonElement>(route, ct);
+                Assert.True(op.GetProperty("canEdit").GetBoolean());
+                using var saved = await client.PutAsJsonAsync(route, edit, ct);
+                Assert.Equal(HttpStatusCode.OK, saved.StatusCode);
+            });
+            await WithHost(async (client, ct) =>
+            {
+                var viewer = await client.GetFromJsonAsync<JsonElement>(route, ct);
+                Assert.False(viewer.GetProperty("canEdit").GetBoolean());
+                Assert.Equal("violet", viewer.GetProperty("primaryColour").GetString());
+            });
+        }
+        finally
+        {
+            Microsoft.Data.Sqlite.SqliteConnection.ClearAllPools();
+            TryDeleteFile(workflowPath);
+            directory.Delete(true);
+        }
+    }
+
+    [Fact]
     [Trait("Spec", "17.4")]
     public async Task ManagedLeaseEndpoint_ShouldRequireSignedCurrentEpochForResume()
     {

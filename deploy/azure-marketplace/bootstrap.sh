@@ -340,7 +340,7 @@ $fqdn {
     }
     route {
         request_header -X-Symphony-Options-Proof
-        @operatorSettings path /api/v1/workflow /api/v1/workflow/validate /api/v1/reporting-options /api/v1/config /api/v1/config/* /api/v1/logs /api/v1/logs/*
+        @operatorSettings path /api/v1/workflow /api/v1/workflow/validate /api/v1/reporting-options /api/v1/config /api/v1/config/* /api/v1/logs /api/v1/logs/* /api/v1/appearance
         request_header @operatorSettings X-Symphony-Options-Proof {env.SYMPHONY_OPTIONS_PROOF}
         @crossOrigin {
             not method GET HEAD OPTIONS

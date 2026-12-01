@@ -422,6 +422,7 @@ internal static class SymphonyHostApplication
             });
         });
 
+        ProjectAppearance.Map(app);
         LogRoutes.Map(app);
         var configs = app.MapGroup("/api/v1/config").AddEndpointFilter(OperatorAccess.Filter)
             .WithMetadata(new Microsoft.AspNetCore.Mvc.RequestSizeLimitAttribute(2 * 1024 * 1024));

@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="theme-color" content="#12392f">
+  <meta name="theme-color" content="#247956">
   <title>Symphony Control Room</title>
   <link rel="icon" href="/assets/symphony.png" type="image/png">
   <link rel="stylesheet" href="/assets/dashboard.css">
@@ -13,7 +13,7 @@
   <div class="dashboard-shell">
     <aside class="dashboard-rail">
       <div class="brand-block">
-        <a class="brand" href="#overview" aria-describedby="brand-version"><img src="/assets/symphony.png" width="36" height="36" alt=""><span>Symphony</span></a>
+        <a class="brand" href="#overview" aria-describedby="brand-version"><span class="brand-mark"><img src="/assets/symphony.png" width="36" height="36" alt=""></span><span>Symphony</span></a>
         <small id="brand-version" hidden><span class="sr-only">Version </span><span id="brand-version-value"></span></small>
       </div>
       <nav aria-label="Main navigation">
@@ -27,7 +27,10 @@
       <div class="rail-foot"><i class="icon i-server-2" aria-hidden="true"></i><div>Connected instance<strong id="rail-instance">Loading…</strong></div></div>
     </aside>
     <div class="workspace">
-      <header class="topbar"><div class="breadcrumbs"><i class="icon i-git-branch" aria-hidden="true"></i><span id="repository">Repository</span><span class="slash">/</span><span>Control room</span></div>
+      <header class="topbar"><div class="breadcrumbs">
+        <button class="project-trigger" type="button" data-open-project-colour aria-label="Project colour" aria-describedby="repository" aria-haspopup="dialog" title="Project colour">
+          <span class="project-mark"><i class="icon i-git-branch" aria-hidden="true"></i></span><span id="repository">Repository</span><i class="icon i-chevron-right project-chevron" aria-hidden="true"></i>
+        </button><span class="slash">/</span><span>Control room</span></div>
         <div class="topbar-actions"><span class="badge" id="health"><span class="dot"></span>Connecting</span>
           <div class="dispatch-controls" role="group" aria-label="Issue dispatch">
             <button class="button" id="dispatch-pause" type="button" aria-label="Pause Symphony" title="Pause new work and let active runs finish" disabled><i class="icon i-player-pause" aria-hidden="true"></i><span>Pause</span></button>
@@ -100,6 +103,20 @@
       </aside>
     </div>
   </div>
+  <dialog id="project-colour-dialog" class="colour-dialog" aria-labelledby="colour-title" aria-describedby="colour-description">
+    <form>
+      <header><h2 id="colour-title">Project colour</h2><p id="colour-description"></p></header>
+      <fieldset id="colour-options" disabled><legend class="sr-only">Primary colour</legend></fieldset>
+      <div id="colour-preview" hidden>
+        <div class="palette-caption"><strong id="colour-name"></strong><span>Palette preview</span></div>
+        <div class="palette-strip" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i></div>
+      </div>
+      <p class="colour-feedback" id="colour-feedback" role="status"></p>
+      <footer class="editor-actions"><button class="button" id="colour-cancel" type="button">Cancel</button>
+        <button class="button primary" id="colour-save" type="submit" disabled>Save colour</button></footer>
+    </form>
+  </dialog>
+  <p class="sr-only" id="colour-announcement" role="status"></p>
   <noscript>Enable JavaScript to use the Symphony Control Room.</noscript>
   <script type="module" src="/assets/dashboard.js"></script>
 </body>
