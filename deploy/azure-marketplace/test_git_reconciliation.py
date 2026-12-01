@@ -4,8 +4,9 @@ from pathlib import Path
 import subprocess
 import tempfile
 import unittest
+from unittest.mock import patch
 
-from git_reconciliation import MergePlan, RefRejected, owned_branch, validate_resolutions
+from git_reconciliation import MergePlan, RefRejected, open_plan, owned_branch, validate_resolutions
 
 
 class ReconciliationTests(unittest.TestCase):
@@ -86,6 +87,31 @@ class ReconciliationTests(unittest.TestCase):
         up_to_date = MergePlan(self.bare, self.env, new, plan.base)
         up_to_date.inspect()
         self.assertEqual(up_to_date.resolve([], 1, "main", 1700000001), new)
+
+    def test_dependabot_ref_fetches_only_pinned_source_and_cannot_push(self):
+        initial = self.diverge({"data.csproj": "base package"}, {"data.csproj": "updated package"})
+        branch = "dependabot/nuget/src/Package-1.2.3"
+        self.git(self.remote, "update-ref", "refs/heads/" + branch, initial.head)
+        original_git = MergePlan.git
+        def local_origin(plan, *args, **kwargs):
+            if args[:3] == ("remote", "add", "origin"):
+                self.assertEqual(args[3], "https://github.com/example/fixture.git")
+                args = (*args[:3], str(self.remote))
+                plan.env["GIT_ALLOW_PROTOCOL"] = "file"
+            return original_git(plan, *args, **kwargs)
+        with patch.object(MergePlan, "git", local_origin):
+            with open_plan("example/fixture", branch, "main", initial.head, initial.base, "fixture", inspect_merge=False) as reader:
+                self.assertEqual(reader.source({"path": "data.csproj", "side": "head"})["text"], "updated package")
+                self.assertEqual(reader.source({"path": "data.csproj", "side": "base"})["text"], "base package")
+                with self.assertRaisesRegex(ValueError, "cannot update"):
+                    reader.push(branch, initial.base)
+            with self.assertRaisesRegex(ValueError, "Invalid repository"):
+                with open_plan("example/fixture", branch, "main", initial.head, initial.base, "fixture"):
+                    self.fail("Dependabot refs cannot be opened for reconciliation")
+            with self.assertRaisesRegex(ValueError, "head or base moved"):
+                with open_plan("example/fixture", branch, "main", initial.base, initial.base, "fixture", inspect_merge=False):
+                    self.fail("A stale head cannot be inspected")
+        self.assertEqual(self.git(self.remote, "rev-parse", branch), initial.head)
 
     def test_source_reads_current_private_base_and_published_head_without_a_conflict(self):
         source = "Services/AdminClient.cs"

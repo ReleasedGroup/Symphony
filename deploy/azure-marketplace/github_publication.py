@@ -68,23 +68,29 @@ class TargetChanged(ValueError):
 
 
 class MergeBlocked(ValueError):
-    def __init__(self, state):
+    def __init__(self, state, *, dependency=False):
         self.state = state
-        super().__init__({
+        self.dependency = dependency
+        reasons = {
             "conflicts": "Resolve the conflicting files on this PR branch before merging.",
             "behind": "Bring the current base into this PR branch before merging.",
             "draft": "This PR is a draft. Wait for it to be marked ready for review.",
             "checks_failed": "Read github_check_logs for the failing job, step and output. Compare affected files on the current base and published head with github_pr_source, including paths with no merge conflict. Repair this PR and verify its new head with GitHub checks. Other providers supply links and annotations through github_pull_request.",
-        }[state])
+        }
+        if dependency:
+            reasons.update(conflicts="Dependabot's PR conflicts with the current base. Inspect its source and recheck its refreshed head.",
+                           behind="Dependabot's PR is behind the base. Recheck its refreshed head against the current base.",
+                           checks_failed="Read github_check_logs and github_pr_source for this Dependabot revision. Publish any repository repair on the assigned Symphony branch and recheck the dependency PR.")
+        super().__init__(reasons[state])
 
 
-def check_merge_blocker(draft, state, conflicting):
+def check_merge_blocker(draft, state, conflicting, *, dependency=False):
     if draft or state == "draft":
-        raise MergeBlocked("draft")
+        raise MergeBlocked("draft", dependency=dependency)
     if conflicting or state == "dirty":
-        raise MergeBlocked("conflicts")
+        raise MergeBlocked("conflicts", dependency=dependency)
     if state == "behind":
-        raise MergeBlocked("behind")
+        raise MergeBlocked("behind", dependency=dependency)
 
 
 class ExistingPullRequest(ValueError):
@@ -93,38 +99,67 @@ class ExistingPullRequest(ValueError):
         super().__init__(f"This issue already has open PR #{number}. Continue that pull request.")
 
 
-MERGE_CHECKS = """query($repository: ID!, $number: Int!) {
+MERGE_CHECKS = """query($repository: ID!, $number: Int!, $threads: Boolean! = false, $after: String) {
   node(id: $repository) { ... on Repository { pullRequest(number: $number) {
     headRefOid baseRef { target { oid } } isDraft mergeable mergeStateStatus reviewDecision
     commits(last: 1) { nodes { commit { oid statusCheckRollup { state } } } }
+    reviewThreads(first: 100, after: $after) @include(if: $threads) { nodes { isResolved } pageInfo { hasNextPage endCursor } }
   } } }
 }"""
 
 
-def verify_merge_checks(api, repository_id, details):
-    response = api("POST", "/graphql", {"query": MERGE_CHECKS,
-                   "variables": {"repository": repository_id, "number": details["number"]}})
-    repository = (response.get("data") or {}).get("node") or {}
-    pr = repository.get("pullRequest")
-    if response.get("errors") or not pr:
-        raise MergeWaiting("checks_unavailable")
-    live_base = ((pr.get("baseRef") or {}).get("target") or {}).get("oid")
-    if not live_base or not pr.get("headRefOid"):
-        raise MergeWaiting("checks_unavailable")
-    if pr["headRefOid"] != details["headSha"] or live_base != details["baseSha"]:
-        raise TargetChanged("The reviewed head or base moved during verification.")
-    check_merge_blocker(pr.get("isDraft"), (pr.get("mergeStateStatus") or "").lower(), pr.get("mergeable") == "CONFLICTING")
-    commits = (pr.get("commits") or {}).get("nodes") or []
-    commit = commits[0]["commit"] if commits else {}
-    if commit.get("oid") != details["headSha"] or "statusCheckRollup" not in commit:
-        raise MergeWaiting("checks_unavailable")
-    rollup = commit["statusCheckRollup"]
-    if rollup and rollup.get("state") in {"FAILURE", "ERROR"}:
-        raise MergeBlocked("checks_failed")
-    if rollup is not None and rollup.get("state") != "SUCCESS":
-        raise MergeWaiting(rollup.get("state") or "checks_unavailable")
-    if pr.get("mergeStateStatus") != "CLEAN" or pr.get("reviewDecision") in {"CHANGES_REQUESTED", "REVIEW_REQUIRED"}:
-        raise MergeWaiting(pr.get("reviewDecision") or pr.get("mergeStateStatus"))
+def verify_merge_checks(api, repository_id, details, *, dependency=False):
+    variables = {"repository": repository_id, "number": details["number"]}
+    if dependency:
+        variables["threads"] = True
+    cursors = set()
+    while True:
+        response = api("POST", "/graphql", {"query": MERGE_CHECKS, "variables": dict(variables)})
+        repository = (response.get("data") or {}).get("node") or {}
+        pr = repository.get("pullRequest")
+        if response.get("errors") or not pr:
+            raise MergeWaiting("checks_unavailable")
+        live_base = ((pr.get("baseRef") or {}).get("target") or {}).get("oid")
+        if not live_base or not pr.get("headRefOid"):
+            raise MergeWaiting("checks_unavailable")
+        if pr["headRefOid"] != details["headSha"] or live_base != details["baseSha"]:
+            raise TargetChanged("The reviewed head or base moved during verification.")
+        check_merge_blocker(pr.get("isDraft"), (pr.get("mergeStateStatus") or "").lower(),
+                            pr.get("mergeable") == "CONFLICTING", dependency=dependency)
+        commits = (pr.get("commits") or {}).get("nodes") or []
+        commit = commits[0]["commit"] if commits else {}
+        if commit.get("oid") != details["headSha"] or "statusCheckRollup" not in commit:
+            raise MergeWaiting("checks_unavailable")
+        rollup = commit["statusCheckRollup"]
+        if dependency and not rollup:
+            raise MergeWaiting("checks_unavailable")
+        if rollup and rollup.get("state") in {"FAILURE", "ERROR"}:
+            raise MergeBlocked("checks_failed", dependency=dependency)
+        if rollup is not None and rollup.get("state") != "SUCCESS":
+            raise MergeWaiting(rollup.get("state") or "checks_unavailable")
+        if pr.get("mergeStateStatus") != "CLEAN" or pr.get("reviewDecision") in {"CHANGES_REQUESTED", "REVIEW_REQUIRED"}:
+            raise MergeWaiting(pr.get("reviewDecision") or pr.get("mergeStateStatus"))
+        if not dependency:
+            return
+        if pr.get("isDraft") is not False or pr.get("mergeable") != "MERGEABLE":
+            raise MergeWaiting("mergeability_unavailable")
+        if "reviewDecision" not in pr or pr["reviewDecision"] not in {None, "APPROVED"}:
+            raise MergeWaiting("reviews_unavailable")
+        threads = pr.get("reviewThreads") or {}
+        page = threads.get("pageInfo") or {}
+        nodes = threads.get("nodes")
+        if (not isinstance(nodes, list) or type(page.get("hasNextPage")) is not bool
+                or any(not isinstance(t, dict) or type(t.get("isResolved")) is not bool for t in nodes)):
+            raise MergeWaiting("reviews_unavailable")
+        if any(not t["isResolved"] for t in nodes):
+            raise MergeWaiting("unresolved_review_threads")
+        if not page["hasNextPage"]:
+            return
+        cursor = page.get("endCursor")
+        if not isinstance(cursor, str) or not cursor or cursor in cursors:
+            raise MergeWaiting("reviews_unavailable")
+        cursors.add(cursor)
+        variables["after"] = cursor
 
 
 def canonical(value):
@@ -154,6 +189,8 @@ def validate(action, details, trusted=()):
     for key, limit in (("title", 256), ("body", 16384), ("message", 1024), ("expectedUpdatedAt", 64)):
         if key in details:
             text_value(details[key], limit)
+    if action == "create_issue" and reconciliation.dependency_assignment(details["title"], details["body"]) is not None:
+        raise reconciliation.DependencyAssignmentDenied("A repository maintainer must create the dependency-merge assignment in GitHub.")
     if "resolutions" in details:
         reconciliation.validate_resolutions(details["resolutions"], trusted)
     if "files" in details:
@@ -370,7 +407,8 @@ def verify_merge_workflows(api, repository, base, pr, details, token, trusted):
         require_workflow_scope(repository, token)
 
 
-def execute(api, manifest, fingerprint, repository, repository_id, base, check_api=None, *, git_token=None, before_push=None, trusted=()):
+def execute(api, manifest, fingerprint, repository, repository_id, base, check_api=None, *,
+            git_token=None, before_push=None, trusted=(), cleanup=False):
     if (
         digest(manifest) != fingerprint
         or manifest["repository"] != repository
@@ -404,7 +442,12 @@ def execute(api, manifest, fingerprint, repository, repository_id, base, check_a
     def reviewed_pr():
         item = api("GET", root + f"/pulls/{d['number']}")
         try:
-            reconciliation.owned_branch(item, repository_id, base, issue, d["headSha"])
+            if action == "merge_pull_request" and not cleanup:
+                reconciliation.assigned_pr_branch(api, repository, item, repository_id, base, issue, d["number"], d["headSha"])
+            else:
+                reconciliation.owned_branch(item, repository_id, base, issue, d["headSha"])
+        except reconciliation.DependencyAssignmentDenied:
+            raise
         except ValueError as exc:
             raise TargetChanged(str(exc)) from exc
         return item
@@ -467,6 +510,11 @@ def execute(api, manifest, fingerprint, repository, repository_id, base, check_a
         if action in {"edit_issue", "close_issue"}:
             if item["updated_at"] != d["expectedUpdatedAt"]:
                 raise ValueError("The issue changed after review.")
+            if action == "edit_issue":
+                old_scope = reconciliation.dependency_assignment(item.get("title"), item.get("body"))
+                new_scope = reconciliation.dependency_assignment(d["title"], d["body"])
+                if new_scope is not None and old_scope not in (new_scope, "all"):
+                    raise reconciliation.DependencyAssignmentDenied("Workers cannot give an issue additional Dependabot merge authority.")
             changes = (
                 {"state": "closed"} if action == "close_issue" else {"title": d["title"], "body": d["body"]}
             )
@@ -531,9 +579,10 @@ def execute(api, manifest, fingerprint, repository, repository_id, base, check_a
                 return repaired
         elif action == "merge_pull_request":
             verify_base()
-            check_merge_blocker(pr["draft"], pr.get("mergeable_state"), pr.get("mergeable") is False)
-            if check_api is not None:
-                verify_merge_checks(check_api, repository_id, d)
+            dependency = reconciliation.dependabot_pr(pr)
+            check_merge_blocker(pr["draft"], pr.get("mergeable_state"), pr.get("mergeable") is False, dependency=dependency)
+            if check_api is not None or dependency:
+                verify_merge_checks(check_api or api, repository_id, d, dependency=dependency)
             if pr.get("mergeable") is not True or pr.get("mergeable_state") != "clean":
                 raise MergeWaiting(pr.get("mergeable_state"))
             verify_merge_workflows(api, repository, base, pr, d, git_token, trusted)
@@ -551,7 +600,7 @@ def execute(api, manifest, fingerprint, repository, repository_id, base, check_a
             )
             if method is None:
                 raise ValueError("The repository has no enabled merge method.")
-            if check_api is not None:
+            if check_api is not None or dependency:
                 verify_base()
             result = api("PUT", path + "/merge", {"sha": d["headSha"], "merge_method": method})
             if result.get("merged") is not True:
@@ -688,7 +737,7 @@ def execute_approved(db, identifier, fingerprint, workspace, config, writer, api
         # The GraphQL check query is read-only. Only GitHub mutations and Git pushes can have an uncertain outcome.
         receipt = execute(send, manifest, fingerprint, config["githubOwner"] + "/" + config["githubRepo"],
                           claimed["repositoryId"], config["baseBranch"], check_api=api,
-                          git_token=writer, before_push=record_candidate, trusted=trusted)
+                          git_token=writer, before_push=record_candidate, trusted=trusted, cleanup=cleanup)
     except Exception as exc:
         if isinstance(exc, reconciliation.RefRejected):
             recovered = recover_reconciliation(db, lookup(db, identifier), manifest, config, api)
@@ -712,6 +761,8 @@ def execute_approved(db, identifier, fingerprint, workspace, config, writer, api
                 details = manifest["details"]
                 next_tool = {"waiting_for_checks": "github_resume_work", "conflicts": "github_merge_conflicts",
                              "behind": "github_merge_conflicts", "draft": "github_pull_request", "checks_failed": "github_check_logs"}
+                if isinstance(exc, MergeBlocked) and exc.dependency and state in {"conflicts", "behind"}:
+                    next_tool[state] = "github_pr_source"
                 guidance = {**details, "mergeState": exc.state, "reason": str(exc), "nextTool": next_tool[state]}
                 if isinstance(exc, MergeBlocked):
                     scope = [manifest[k] for k in ("repository", "generation", "base", "issue")]
@@ -724,7 +775,7 @@ def execute_approved(db, identifier, fingerprint, workspace, config, writer, api
                     db.execute("UPDATE proposals SET state=?,receipt=? WHERE id=? AND state='applying'",
                                (state, canonical(guidance), identifier))
                 return view(lookup(db, identifier))
-            if (expected in RESUMABLE_MERGES or recovering) and isinstance(exc, TargetChanged):
+            if (expected in RESUMABLE_MERGES or recovering) and isinstance(exc, (TargetChanged, reconciliation.DependencyAssignmentDenied)):
                 state = "stale"
             with db:
                 db.execute("UPDATE proposals SET state=? WHERE id=? AND state='applying'", (state, identifier))
@@ -742,21 +793,24 @@ def submit(db, workspace, args, config, generation, writer, api_factory=GitHub, 
                             automatic=True, cleanup=cleanup)
 
 
-def resume_work(db, workspace, config, generation, writer, api_factory=GitHub, *, cleanup=False):
+def resume_work(db, workspace, config, generation, writer, api_factory=GitHub, *, cleanup=False, number=None):
     if not isinstance(workspace, str) or not re.fullmatch(r"[1-9][0-9]{0,9}", workspace):
         raise ValueError("Resume work from an assigned numbered GitHub issue worktree.")
+    if number is not None and (type(number) is not int or not 1 <= number <= 2_147_483_647):
+        raise ValueError("Supply a positive pull request number to resume.")
     scope = {"issue": workspace, "repository": config["githubOwner"] + "/" + config["githubRepo"],
              "generation": generation, "base": config["baseBranch"]}
     published = issue_actions(db, scope, "publish_pull_request", ("applied",))
     result = {"publishedPullRequests": [row["published_number"] for row in published if row["published_number"]]}
     if config.get("githubPublicationMode") != "vm":
         return result
-    repairs = issue_actions(db, scope, "reconcile_pull_request", ("applying",))
+    repairs = [r for r in issue_actions(db, scope, "reconcile_pull_request", ("applying",))
+               if number is None or r["target_number"] == number]
     if repairs:
         result["reconciliation"] = execute_approved(db, repairs[0]["id"], repairs[0]["digest"], workspace,
                                                     config, writer, api_factory, automatic=True, cleanup=cleanup)
     waiting = [r for r in issue_actions(db, scope, "merge_pull_request", RESUMABLE_MERGES)
-               if r["expires"] > int(time.time())]
+               if r["expires"] > int(time.time()) and (number is None or r["target_number"] == number)]
     if waiting:
         numbers = {r["target_number"] for r in waiting}
         if len(numbers) != 1:
@@ -786,7 +840,7 @@ def resume_work(db, workspace, config, generation, writer, api_factory=GitHub, *
         try:
             result["merge"] = execute_approved(db, request["id"], request["digest"], workspace, config, writer,
                                                api_factory, automatic=True, cleanup=cleanup)
-        except TargetChanged as exc:
+        except (TargetChanged, reconciliation.DependencyAssignmentDenied) as exc:
             result["merge"] = {"state": "stale", "number": request["target_number"], "reason": str(exc)}
     return result
 
@@ -814,8 +868,9 @@ def serve():
             if name == "github_publication_actions" and not args:
                 return {name: sorted(keys) for name, keys in FIELDS.items()
                         if not cleanup or name in CLEANUP_WRITES | {"read_issue", "read_pull_request"}}
-            if name == "github_resume_work" and not args:
-                return resume_work(db, workspace, config, generation, (creds / "writer").read_text().strip(), cleanup=cleanup)
+            if name == "github_resume_work" and isinstance(args, dict) and set(args) <= {"number"}:
+                return resume_work(db, workspace, config, generation, (creds / "writer").read_text().strip(),
+                                   cleanup=cleanup, number=args.get("number"))
             if name == "github_propose" and set(args) == {"requestKey", "operation", "details"}:
                 return submit(db, workspace, args, config, generation, (creds / "writer").read_text().strip(), cleanup=cleanup)
             row = lookup(db, args["id"], workspace)
@@ -864,8 +919,8 @@ def publish_once(exported, fingerprint, repository, repository_id, base, api, jo
         try:
             result = execute(api, exported["manifest"], fingerprint, repository, repository_id, base, check_api=api,
                              git_token=getattr(api, "token", None), trusted=trusted)
-        except (reconciliation.UntrustedWorkflow, MissingWorkflowScope):
-            # Path and credential checks precede the remote write. A new grant can safely retry this digest.
+        except (reconciliation.UntrustedWorkflow, reconciliation.DependencyAssignmentDenied, MissingWorkflowScope):
+            # Assignment, path and credential checks precede the remote write. A new grant can retry this digest.
             with db:
                 db.execute("DELETE FROM attempts WHERE digest=? AND receipt IS NULL", (fingerprint,))
             raise

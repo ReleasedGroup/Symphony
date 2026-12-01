@@ -61,17 +61,77 @@ def editable_path(path, trusted=()):
             and (not workflow_path(path) or path in trusted))
 
 
-def owned_branch(pr, repository_id, base, issue, head_sha, *, allow_closed=False):
+# GitHub's immutable public account ID for Dependabot on github.com.
+DEPENDABOT_USER_ID = 49699333
+ISSUE_BRANCH = r"symphony/issue-[1-9][0-9]*-[0-9a-f]{32}"
+DEPENDENCY_ASSIGNMENT = re.compile(
+    r"(?:please )?(?:(?:resolve|review) and )?merge (?:all (?:open )?|open )?"
+    r"(?:dependency|dependabot) (?:(?:prs|pull requests|updates)|(?:pr|pull request) #([1-9][0-9]{0,9}))[.!]?", re.I)
+
+
+class DependencyAssignmentDenied(ValueError):
+    """The assigned GitHub issue does not authorize this dependency merge."""
+
+
+def dependency_assignment(title, body=None):
+    """Read the explicit maintenance instruction from a title or standalone issue description."""
+    scopes = set()
+    for text in (title, body):
+        if isinstance(text, str):
+            match = DEPENDENCY_ASSIGNMENT.fullmatch(" ".join(text.split()))
+            if match:
+                scopes.add(int(match[1]) if match[1] else "all")
+    if len(scopes) > 1:
+        scopes.discard("all")
+    return scopes.pop() if len(scopes) == 1 else None
+
+
+def dependabot_ref(branch):
+    # Dependabot supports slash, hyphen and underscore as its branch-name separator.
+    return isinstance(branch, str) and branch.startswith(("dependabot/", "dependabot-", "dependabot_"))
+
+
+def dependabot_pr(pr):
+    author = pr.get("user") or {}
+    return (author.get("id") == DEPENDABOT_USER_ID and author.get("login") == "dependabot[bot]"
+            and author.get("type") == "Bot" and dependabot_ref((pr.get("head") or {}).get("ref")))
+
+
+def scoped_branch(pr, repository_id, base, head_sha, *, allow_closed=False):
     head, target = pr.get("head") or {}, pr.get("base") or {}
     branch = head.get("ref") or ""
     states = {"open", "closed"} if allow_closed else {"open"}
-    if (not isinstance(head_sha, str) or not SHA.fullmatch(head_sha)
-            or pr.get("state") not in states or target.get("ref") != base or branch == base
+    if (not repository_id or not isinstance(head_sha, str) or not SHA.fullmatch(head_sha)
+            or not isinstance(branch, str) or pr.get("state") not in states or target.get("ref") != base or not branch or branch == base
             or (head.get("repo") or {}).get("node_id") != repository_id
-            or (target.get("repo") or {}).get("node_id") != repository_id
-            or not re.fullmatch(rf"symphony/issue-{int(issue)}-[0-9a-f]{{32}}", branch)
-            or head.get("sha") != head_sha):
+            or (target.get("repo") or {}).get("node_id") != repository_id or head.get("sha") != head_sha):
         raise ValueError("Pull request scope or reviewed head changed.")
+    return branch
+
+
+def owned_branch(pr, repository_id, base, issue, head_sha, *, allow_closed=False):
+    branch = scoped_branch(pr, repository_id, base, head_sha, allow_closed=allow_closed)
+    if not re.fullmatch(rf"symphony/issue-{int(issue)}-[0-9a-f]{{32}}", branch):
+        raise ValueError("Pull request scope or reviewed head changed.")
+    return branch
+
+
+def assigned_pr_branch(api, repository, pr, repository_id, base, issue_number, pr_number, head_sha):
+    if not dependabot_pr(pr):
+        return owned_branch(pr, repository_id, base, issue_number, head_sha)
+    branch = scoped_branch(pr, repository_id, base, head_sha)
+    if pr.get("number") != pr_number:
+        raise ValueError("GitHub returned a different dependency pull request.")
+    root = "/repos/" + repository
+    issue = api("GET", f"{root}/issues/{int(issue_number)}")
+    if (issue.get("number") != int(issue_number) or issue.get("state") != "open" or "pull_request" in issue
+            or dependency_assignment(issue.get("title"), issue.get("body")) not in ("all", pr_number)):
+        raise DependencyAssignmentDenied("This issue does not assign the requested Dependabot merge. "
+                         "Use an open dependency-maintenance issue or an issue naming this Dependabot PR.")
+    login = (issue.get("user") or {}).get("login")
+    permission = api("GET", root + "/collaborators/" + quote(login, safe="") + "/permission") if login else {}
+    if permission.get("permission") not in {"admin", "maintain", "write"}:
+        raise DependencyAssignmentDenied("Dependabot merges require an assignment created by someone with write access to this repository.")
     return branch
 
 
@@ -97,11 +157,12 @@ def validate_resolutions(rows, trusted=()):
 
 
 class MergePlan:
-    def __init__(self, directory, env, head, base, timeout=110, *, trusted=()):
+    def __init__(self, directory, env, head, base, timeout=110, *, trusted=(), read_only=False):
         self.directory, self.env = directory, env
         self.head, self.base = head, base
         self.deadline = time.monotonic() + timeout
         self.trusted = trusted
+        self.read_only = read_only
 
     def git(self, *args, data=None, accepted=(0,), env=None):
         try:
@@ -265,6 +326,8 @@ class MergePlan:
         return self.oid("commit-tree", tree, "-p", self.head, "-p", self.base, "-m", f"Merge {base_name} into PR #{number}", env=env)
 
     def push(self, branch, commit):
+        if self.read_only:
+            raise ValueError("A source inspection cannot update a Git ref.")
         # The lease compares the old remote SHA atomically. The candidate always fast-forwards that exact head.
         if self.oid("rev-parse", commit + "^1") != self.head or self.oid("rev-parse", commit + "^2") != self.base:
             raise ValueError("The resolution commit has unexpected parents.")
@@ -281,7 +344,7 @@ class MergePlan:
 @contextmanager
 def open_plan(repository, branch, base_name, head, base, token, timeout=110, *, inspect_merge=True, trusted=()):
     if (not re.fullmatch(r"[A-Za-z0-9-]+/[A-Za-z0-9_.-]+", repository) or repository.split("/")[1] in (".", "..")
-            or not re.fullmatch(r"symphony/issue-[1-9][0-9]*-[0-9a-f]{32}", branch) or branch == base_name
+            or not (re.fullmatch(ISSUE_BRANCH, branch) or (not inspect_merge and dependabot_ref(branch))) or branch == base_name
             or not SHA.fullmatch(head) or not SHA.fullmatch(base)):
         raise ValueError("Invalid repository or revisions for PR reconciliation.")
     if not token:
@@ -296,9 +359,10 @@ def open_plan(repository, branch, base_name, head, base, token, timeout=110, *, 
         for name in ("https_proxy", "HTTPS_PROXY", "no_proxy", "NO_PROXY"):
             if name in os.environ:
                 env[name] = os.environ[name]
-        plan = MergePlan(directory, env, head, base, timeout, trusted=trusted)
+        plan = MergePlan(directory, env, head, base, timeout, trusted=trusted, read_only=not inspect_merge)
         plan.git("init", "--bare", "--quiet")
         plan.git("check-ref-format", "refs/heads/" + base_name)
+        plan.git("check-ref-format", "refs/heads/" + branch)
         plan.git("remote", "add", "origin", url)
         plan.git("fetch", "--no-tags", "--filter=blob:none", "origin",
                  f"refs/heads/{branch}:refs/symphony/head", f"refs/heads/{base_name}:refs/symphony/base")
@@ -321,7 +385,10 @@ def preview(api, token, config, workspace, args, *, source=False):
     if identity["full_name"].casefold() != repo.casefold():
         raise ValueError("GitHub repository identity changed.")
     pr = api("GET", root + f"/pulls/{args['number']}")
-    branch = owned_branch(pr, identity["node_id"], base_name, workspace, args["headSha"])
+    if source:
+        branch = assigned_pr_branch(api, repo, pr, identity["node_id"], base_name, workspace, args["number"], args["headSha"])
+    else:
+        branch = owned_branch(pr, identity["node_id"], base_name, workspace, args["headSha"])
     if api("GET", root + "/git/ref/heads/" + quote(base_name, safe="/"))["object"]["sha"] != args["baseSha"]:
         raise ValueError("The configured base moved. Read github_base_branch again.")
     with open_plan(repo, branch, base_name, args["headSha"], args["baseSha"], token, timeout=45, inspect_merge=not source,
