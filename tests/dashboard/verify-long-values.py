@@ -121,6 +121,7 @@ async def verify(base, db):
         await check_layout(page, "#metric-grid small, #live-runs .issue-row strong, #activity-feed .activity-list strong")
         await page.set_viewport_size({"width": 320, "height": 900})
         await token_card.tap()
+        await expect(recorded.first).to_be_visible()
         await expect(recorded.first).to_have_text("934,691,357,820,246")
         selected = await recorded.first.evaluate("""cell => {
             const selection = getSelection();
@@ -129,7 +130,7 @@ async def verify(base, db):
             selection.removeAllRanges();
             return value;
         }""")
-        assert selected == "934,691,357,820,246"
+        assert selected == "934,691,357,820,246", repr(selected)
         await page.get_by_role("link", name="Overview", exact=True).click()
 
         await page.locator("#live-runs .issue-row").click()
