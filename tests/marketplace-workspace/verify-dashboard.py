@@ -77,6 +77,7 @@ def engine():
 def catalog_with_fixture(text):
     catalog = json.loads(text)
     catalog["mcpServers"]["fixture_docs"] = {"url": "https://docs.example.invalid/mcp", "allowedTools": ["lookup"]}
+    catalog["trustedWorkflowPaths"] = [".github/workflows/cd-release.yml"]
     return json.dumps(catalog)
 
 
@@ -162,7 +163,8 @@ def verify():
             except HTTPError as error:
                 assert error.code == 403
         assert set(get("config")) == {"codex", "host", "tools"}
-        edit("tools", catalog_with_fixture)
+        saved = edit("tools", catalog_with_fixture)
+        assert json.loads(saved["text"])["trustedWorkflowPaths"] == [".github/workflows/cd-release.yml"]
         codex = edit("codex", codex_with_fixture)
         assert Path(os.environ["CODEX_HOME"], "config.toml").read_text() == codex["text"]
         rejected = {"text": codex["text"].replace("shell_tool = false", "shell_tool = true"), "expectedRevision": codex["revision"]}

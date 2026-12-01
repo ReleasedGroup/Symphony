@@ -101,6 +101,19 @@ class WorkspaceWorkerTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 module.validate_instance(invalid, baseline, catalog)
 
+    def test_only_operator_catalog_can_grant_exact_workflow_paths(self):
+        legacy = {"mcpServers": {}, "webHosts": []}
+        valid = [".github/workflows/cd-release.yml", ".github/workflows/CI.yaml"]
+        self.assertEqual(config.validate_catalog(legacy), legacy)
+        self.assertEqual(config.validate_catalog({**legacy, "trustedWorkflowPaths": valid})["trustedWorkflowPaths"], valid)
+        for paths in (None, valid[0], [None], valid * 2, ["README.md"], [".github/workflows/*.yml"],
+                      [".GitHub/workflows/CI.yaml"], [".github/workflows/nested/ci.yml"], [".github/workflows/../ci.yml"],
+                      [".github/workflows/ci.yml "], [".github/workflows"], [".github/workflows/ci.json"]):
+            with self.subTest(paths=paths), self.assertRaises(ValueError):
+                config.validate_catalog({**legacy, "trustedWorkflowPaths": paths})
+        with self.assertRaises(ValueError):
+            config.overrides('trustedWorkflowPaths = [".github/workflows/ci.yml"]', legacy)
+
     def test_unattended_mcp_policy_follows_the_effective_instance_and_issue_tool_choices(self):
         catalog = config.read_catalog(HERE / "tool-catalog.json")
         installed = {"symphony_workspace": {"required": True}, "openai_docs": {"enabled_tools": ["fetch_openai_doc"]}}

@@ -274,7 +274,8 @@ dialog input { margin-top: 4px; }
 .mcp-dialog form > p { margin-top: 5px; }
 .mcp-fields { display: grid; grid-template-columns: minmax(0,1fr); gap: 5px; }
 .mcp-fields > label { display: block; padding: 5px 0 0; }
-.mcp-fields > input, .mcp-fields select { width: 100%; min-width: 0; margin: 0 0 3px; padding: 8px 10px; border: 1px solid var(--tint-strong); border-radius: 6px; background: var(--surface); color: var(--ink); }
+.mcp-fields > input, .mcp-fields select, .mcp-fields textarea { width: 100%; min-width: 0; margin: 0 0 3px; padding: 8px 10px; border: 1px solid var(--tint-strong); border-radius: 6px; background: var(--surface); color: var(--ink); }
+.mcp-fields textarea { resize: vertical; font: 12px/1.5 var(--mono); }
 .mcp-fields output { overflow-wrap: anywhere; font-family: var(--mono); font-size: 12px; }
 .mcp-fields .mcp-tools { margin: 10px 0 0; padding: 0; }
 .mcp-tools legend { color: var(--ink); margin-bottom: 3px; }

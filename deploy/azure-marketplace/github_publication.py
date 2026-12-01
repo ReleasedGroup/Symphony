@@ -14,7 +14,9 @@ import struct
 import sys
 import time
 from pathlib import Path
+from urllib.error import HTTPError
 from urllib.parse import quote
+from urllib.request import Request
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import git_reconciliation as reconciliation
@@ -138,7 +140,7 @@ def text_value(value, limit):
         raise ValueError("Text is empty or exceeds the action limit.")
 
 
-def validate(action, details):
+def validate(action, details, trusted=()):
     if action not in FIELDS or not isinstance(details, dict) or set(details) != FIELDS[action]:
         raise ValueError("Supply exactly the fields required for this GitHub action.")
     for key in ("baseSha", "headSha"):
@@ -153,7 +155,7 @@ def validate(action, details):
         if key in details:
             text_value(details[key], limit)
     if "resolutions" in details:
-        reconciliation.validate_resolutions(details["resolutions"])
+        reconciliation.validate_resolutions(details["resolutions"], trusted)
     if "files" in details:
         files = details["files"]
         if not isinstance(files, list) or not 1 <= len(files) <= 32:
@@ -163,7 +165,8 @@ def validate(action, details):
             if not isinstance(entry, dict) or set(entry) not in ({"path", "text"}, {"path", "base64"}):
                 raise ValueError("Each change requires a relative path and either text or base64 content.")
             path = entry["path"]
-            if not reconciliation.editable_path(path) or path in paths:
+            reconciliation.require_trusted_workflow(path, trusted)
+            if not reconciliation.editable_path(path, trusted) or path in paths:
                 raise ValueError("Invalid, duplicate or protected publication path.")
             if "base64" in entry:
                 if not isinstance(entry["base64"], str) or len(base64.b64decode(entry["base64"], validate=True)) > 262144:
@@ -227,7 +230,6 @@ def propose(db, workspace, key, action, details, config, generation):
         raise ValueError("Publication requires an assigned numbered GitHub issue worktree.")
     if not isinstance(key, str) or not re.fullmatch(r"[a-zA-Z0-9_-]{8,64}", key):
         raise ValueError("Use a unique request key of eight to 64 letters, digits, hyphens or underscores.")
-    validate(action, details)
     scope = {
         "repository": config["githubOwner"] + "/" + config["githubRepo"],
         "base": config["baseBranch"],
@@ -246,6 +248,7 @@ def propose(db, workspace, key, action, details, config, generation):
             if any(json.loads(old["manifest"]).get(k) != v for k, v in scope.items()):
                 raise ValueError("Request key already describes a different action.")
             return view(old)
+        validate(action, details, reconciliation.trusted_workflow_paths(config))
         count = db.execute(
             "SELECT count(*) FROM proposals WHERE workspace=? AND state IN ('pending','approved','requested','waiting_for_checks') AND json_extract(manifest,'$.expires')>?",
             (workspace, now),
@@ -316,7 +319,58 @@ def complete(db, identifier, fingerprint, receipt):
         return view(lookup(db, identifier))
 
 
-def execute(api, manifest, fingerprint, repository, repository_id, base, check_api=None, *, git_token=None, before_push=None):
+class MissingWorkflowScope(ValueError):
+    """GitHub reported a missing scope before the publisher attempted a write."""
+
+
+def require_workflow_scope(repository, token):
+    # Fine-grained and installation tokens use repository permissions. GitHub enforces
+    # those at the write endpoint. Classic tokens advertise their actual OAuth scopes.
+    if not isinstance(token, str) or not (token.startswith(("ghp_", "gho_")) or re.fullmatch(r"[0-9a-f]{40}", token)):
+        return
+    request = Request("https://api.github.com/repos/" + repository, headers={
+        "Authorization": "Bearer " + token, "Accept": "application/vnd.github+json", "User-Agent": "Symphony-publisher",
+    })
+    try:
+        with GitHub(token).opener.open(request, timeout=10) as response:
+            scopes = response.headers.get("X-OAuth-Scopes")
+    except HTTPError as exc:
+        raise ValueError(f"GitHub could not verify the workflow credential (HTTP {exc.code}).") from None
+    if scopes is not None and "workflow" not in {scope.strip() for scope in scopes.split(",")}:
+        raise MissingWorkflowScope("GitHub reports that the configured token lacks the workflow scope. "
+                                   "Enable workflow on the setup PAT or configured publication token, then retry this request.")
+
+
+def verify_merge_workflows(api, repository, base, pr, details, token, trusted):
+    head_sha, base_sha = details["headSha"], details["baseSha"]
+    try:
+        comparison = api("GET", f"/repos/{repository}/compare/{base_sha}...{head_sha}?per_page=1")
+        changes = comparison.get("files")
+    except ValueError:
+        # The API also limits response bytes when many files have large patches.
+        changes = None
+    # GitHub returns at most 300 files. Verify an incomplete comparison with Git
+    # at the same revisions, including both sides of every rename.
+    if not isinstance(changes, list) or len(changes) >= 300 or len(changes) != pr.get("changed_files", len(changes)):
+        with reconciliation.open_plan(repository, pr["head"]["ref"], base, head_sha, base_sha, token, inspect_merge=False) as plan:
+            names = plan.git("diff", "--name-only", "--no-renames", "--no-ext-diff", "--no-textconv", "-z", f"{base_sha}...{head_sha}",
+                             "--", ":(icase).github/workflows").stdout
+            paths = [name.decode("utf-8", errors="backslashreplace") for name in names.split(b"\0")[:-1]]
+    else:
+        paths = []
+        for change in changes:
+            for key in (("previous_filename", "filename") if change.get("status") == "renamed" else ("filename",)):
+                name = change.get(key)
+                if not isinstance(name, str) or not name:
+                    raise ValueError("GitHub returned an incomplete changed path for the reviewed revisions.")
+                paths.append(name)
+    for path in paths:
+        reconciliation.require_trusted_workflow(path, trusted)
+    if any(path in trusted for path in paths):
+        require_workflow_scope(repository, token)
+
+
+def execute(api, manifest, fingerprint, repository, repository_id, base, check_api=None, *, git_token=None, before_push=None, trusted=()):
     if (
         digest(manifest) != fingerprint
         or manifest["repository"] != repository
@@ -327,11 +381,13 @@ def execute(api, manifest, fingerprint, repository, repository_id, base, check_a
     ):
         raise ValueError("Reviewed action scope or expiration does not match.")
     action, d = manifest["action"], manifest["details"]
-    validate(action, d)
+    validate(action, d, trusted)
     root = "/repos/" + repository
     meta = api("GET", root)
     if meta["node_id"] != repository_id or meta["full_name"].casefold() != repository.casefold():
         raise ValueError("GitHub repository identity changed.")
+    if any(row["path"] in trusted for row in d.get("files", d.get("resolutions", []))):
+        require_workflow_scope(repository, git_token)
     issue = manifest["issue"]
     prefix = f"symphony/issue-{issue}-"
     branch = prefix + manifest["id"]
@@ -463,7 +519,7 @@ def execute(api, manifest, fingerprint, repository, repository_id, base, check_a
         elif action == "reconcile_pull_request":
             verify_base()
             branch = pr["head"]["ref"]
-            with reconciliation.open_plan(repository, branch, base, d["headSha"], d["baseSha"], git_token) as plan:
+            with reconciliation.open_plan(repository, branch, base, d["headSha"], d["baseSha"], git_token, trusted=trusted) as plan:
                 sha = plan.resolve(d["resolutions"], d["number"], base, manifest["created"])
                 repaired = {**receipt, "number": d["number"], "headSha": sha, "baseSha": d["baseSha"], "url": pr["html_url"]}
                 reviewed_pr()
@@ -480,6 +536,7 @@ def execute(api, manifest, fingerprint, repository, repository_id, base, check_a
                 verify_merge_checks(check_api, repository_id, d)
             if pr.get("mergeable") is not True or pr.get("mergeable_state") != "clean":
                 raise MergeWaiting(pr.get("mergeable_state"))
+            verify_merge_workflows(api, repository, base, pr, d, git_token, trusted)
             method = next(
                 (
                     name
@@ -574,12 +631,14 @@ def execute_approved(db, identifier, fingerprint, workspace, config, writer, api
         raise ValueError("Action has not reached the required publication state.")
     if automatic and not writer:
         raise ValueError("The installed GitHub publication credential is unavailable.")
+    trusted = reconciliation.trusted_workflow_paths(config)
     api = api_factory(writer) if writer else None
-    repository_id = bind_repository(db, api, manifest) if automatic else None
     if recovering:
         recovered = recover_reconciliation(db, row, manifest, config, api)
         if recovered is not None:
             return recovered
+    validate(manifest["action"], manifest["details"], trusted)
+    repository_id = bind_repository(db, api, manifest) if automatic else None
     try:
         claimed = transition(db, identifier, fingerprint, expected, desired, workspace, repository_id)
     except ValueError:
@@ -629,7 +688,7 @@ def execute_approved(db, identifier, fingerprint, workspace, config, writer, api
         # The GraphQL check query is read-only. Only GitHub mutations and Git pushes can have an uncertain outcome.
         receipt = execute(send, manifest, fingerprint, config["githubOwner"] + "/" + config["githubRepo"],
                           claimed["repositoryId"], config["baseBranch"], check_api=api,
-                          git_token=writer, before_push=record_candidate)
+                          git_token=writer, before_push=record_candidate, trusted=trusted)
     except Exception as exc:
         if isinstance(exc, reconciliation.RefRejected):
             recovered = recover_reconciliation(db, lookup(db, identifier), manifest, config, api)
@@ -747,7 +806,7 @@ def serve():
             raise ValueError("Invalid publication operation.")
         workspace, name, args = req["workspace"], req["action"], req["arguments"]
         creds = Path(os.environ["CREDENTIALS_DIRECTORY"])
-        config = json.loads((creds / "config").read_text())
+        config = reconciliation.publication_config(creds)
         cleanup = "cleanupGrant" in req and verify_cleanup_grant(req["cleanupGrant"], workspace, config, (creds / "github").read_text().strip())
         generation = (creds / "generation").read_text().strip()
         db = db_open()
@@ -777,7 +836,7 @@ def serve():
             db.close()
 
 
-def publish_once(exported, fingerprint, repository, repository_id, base, api, journal):
+def publish_once(exported, fingerprint, repository, repository_id, base, api, journal, *, trusted=()):
     if (
         exported["state"] != "applying"
         or exported["digest"] != fingerprint
@@ -800,9 +859,16 @@ def publish_once(exported, fingerprint, repository, repository_id, base, api, jo
                 raise ValueError(
                     "Publication was already attempted. Reconcile its effect on GitHub before recording a receipt."
                 )
+            validate(exported["manifest"]["action"], exported["manifest"]["details"], trusted)
             db.execute("INSERT INTO attempts VALUES(?,NULL)", (fingerprint,))
-        result = execute(api, exported["manifest"], fingerprint, repository, repository_id, base, check_api=api,
-                         git_token=getattr(api, "token", None))
+        try:
+            result = execute(api, exported["manifest"], fingerprint, repository, repository_id, base, check_api=api,
+                             git_token=getattr(api, "token", None), trusted=trusted)
+        except (reconciliation.UntrustedWorkflow, MissingWorkflowScope):
+            # Path and credential checks precede the remote write. A new grant can safely retry this digest.
+            with db:
+                db.execute("DELETE FROM attempts WHERE digest=? AND receipt IS NULL", (fingerprint,))
+            raise
         with db:
             db.execute("UPDATE attempts SET receipt=? WHERE digest=?", (canonical(result), fingerprint))
         return result
@@ -818,6 +884,8 @@ def cli():
     parser.add_argument("--repository-id", help="Expected immutable GitHub repository node ID")
     parser.add_argument("--repository")
     parser.add_argument("--base")
+    parser.add_argument("--trusted-workflow-path", action="append", default=[], metavar="PATH",
+                        help="Allow one exact GitHub Actions workflow path for external publication. Repeat to allow another path.")
     parser.add_argument(
         "--journal",
         type=Path,
@@ -837,6 +905,7 @@ def cli():
             args.base,
             GitHub(os.environ["GITHUB_TOKEN"]),
             args.journal,
+            trusted=reconciliation.trusted_workflow_paths({"trustedWorkflowPaths": args.trusted_workflow_path}),
         )
     if os.geteuid() != 0:
         raise PermissionError("Only the VM operator can approve, claim or record publications.")
