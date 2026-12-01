@@ -208,7 +208,7 @@ function editTrustedWorkflows() {
       <textarea id="trusted-workflow-paths" rows="4" spellcheck="false" autocapitalize="off"
         aria-describedby="trusted-workflow-hint" placeholder=".github/workflows/cd-release.yml"></textarea>
       <small id="trusted-workflow-hint">Enter one exact YAML path per line. An empty list blocks workflow changes.
-        The repository credential needs permission to write workflows.</small></fieldset>
+        A classic GitHub token needs the workflow scope. Fine-grained tokens need Workflows write access.</small></fieldset>
     <p role="status"></p><div class="editor-actions"><button class="button" type="button">Cancel</button>
       <button class="button primary" type="submit">Apply to draft</button></div></form>`;
   const paths = dialog.querySelector("textarea"), apply = dialog.querySelector("[type=submit]");

@@ -885,7 +885,7 @@ def cli():
     parser.add_argument("--repository")
     parser.add_argument("--base")
     parser.add_argument("--trusted-workflow-path", action="append", default=[], metavar="PATH",
-                        help="Allow this exact GitHub Actions workflow path when publishing externally; repeat for more paths.")
+                        help="Allow one exact GitHub Actions workflow path for external publication. Repeat to allow another path.")
     parser.add_argument(
         "--journal",
         type=Path,
