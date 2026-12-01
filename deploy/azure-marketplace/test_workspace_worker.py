@@ -235,6 +235,40 @@ class WorkspaceWorkerTests(unittest.TestCase):
                         self.assertEqual(run.call_count, 1)
                         self.assertEqual(docker.call_args.args[0][:3], ["docker", "volume", "rm"])
 
+    def test_playwright_restores_only_requested_feeds_and_runs_browsers_offline(self):
+        with tempfile.TemporaryDirectory() as directory:
+            (Path(directory) / "workspaces/worktrees/53").mkdir(parents=True)
+            args = {"check": "playwright_test", "target": "browser/core.test.cjs", "npmProject": "ui", "dotnetTarget": "App.sln"}
+            with patch.object(broker.subprocess, "check_output", return_value=directory), patch.object(
+                    broker.subprocess, "run") as docker, patch.object(broker, "run_container") as run:
+                run.side_effect = [(0, b"restored", False), (1, b"Firefox failed", False)]
+                result = broker.execute({"workspace": "53", "action": "run_check", "arguments": args}, None, 1655, "image")
+                self.assertEqual(result, {"exitCode": 1, "phase": "test", "output": "Firefox failed", "truncated": False})
+                restore, test = [call.args[0] for call in run.call_args_list]
+                for command in (restore, test):
+                    self.assertEqual(command[command.index("--network") + 1], "none")
+                    self.assertIn("no-new-privileges", command)
+                    self.assertIn("--shm-size", command)
+                    self.assertNotIn("GITHUB_TOKEN", str(command))
+                    self.assertEqual(json.loads(command[-1])["target"], args["target"])
+                for mounted in (broker.NPM_SOCKET, broker.NUGET_SOCKET, "volume-subpath=workspaces/worktrees/53"):
+                    self.assertIn(mounted, str(restore))
+                    self.assertNotIn(mounted, str(test))
+                self.assertEqual(docker.call_args_list[-1].args[0][1:3], ["volume", "rm"])
+                run.reset_mock()
+                run.side_effect = [(0, b"copied", False), (0, b"passed", False)]
+                broker.execute({"workspace": "53", "action": "run_check", "arguments": {"check": "playwright_test"}}, None, 1655, "image")
+                self.assertNotIn(broker.NPM_SOCKET, str(run.call_args_list))
+                self.assertNotIn(broker.NUGET_SOCKET, str(run.call_args_list))
+
+    def test_playwright_targets_are_worktree_paths(self):
+        for extra in ({"target": "/tmp/proof.test.js"}, {"target": "../other/playwright.config.ts"}, {"target": "script.sh"},
+                      {"npmProject": "/work"}, {"npmProject": "other/../ui"}, {"dotnetTarget": "script.js"}, {"command": "npm"}):
+            with self.subTest(extra=extra), self.assertRaises(ValueError):
+                broker.project_options({"check": "playwright_test", **extra}, True)
+        options = broker.project_options({"check": "playwright_test", "target": "./playwright.config.mts", "npmProject": "."}, True)
+        self.assertEqual(options, {"target": "playwright.config.mts", "npmProject": "."})
+
     def test_check_target_is_limited_to_relative_dotnet_projects_and_solutions(self):
         for check, target in (("node_test", "Test.csproj"), ("dotnet_test", "../sibling/Test.csproj"),
                               ("dotnet_build", "/Test.csproj"), ("dotnet_test", "folder//Test.csproj"),

@@ -53,17 +53,19 @@ def run(image):
         socket_dir.chmod(0o711)
         socket_path = socket_dir / "broker.sock"
         feed_socket = root / "feed.sock"
-        relay = subprocess.Popen(["systemd-socket-activate", "--listen=" + str(feed_socket),
-                                  "/lib/systemd/systemd-socket-proxyd", "api.nuget.org:443"])
-        stack.callback(relay.wait, timeout=10)
-        stack.callback(relay.terminate)
-        for _ in range(100):
-            if feed_socket.is_socket():
-                break
-            if relay.poll() is not None:
-                raise RuntimeError("NuGet.org fixture socket exited before startup.")
-            time.sleep(0.05)
-        feed_socket.chmod(0o666)
+        npm_socket = root / "npm.sock"
+        for endpoint, host in ((feed_socket, "api.nuget.org"), (npm_socket, "registry.npmjs.org")):
+            relay = subprocess.Popen(["systemd-socket-activate", "--listen=" + str(endpoint),
+                                      "/lib/systemd/systemd-socket-proxyd", host + ":443"])
+            stack.callback(relay.wait, timeout=10)
+            stack.callback(relay.terminate)
+            for _ in range(100):
+                if endpoint.is_socket():
+                    break
+                if relay.poll() is not None:
+                    raise RuntimeError(host + " fixture socket exited before startup.")
+                time.sleep(0.05)
+            endpoint.chmod(0o666)
 
         class Request(socketserver.StreamRequestHandler):
             def handle(self):
@@ -73,7 +75,7 @@ def run(image):
                     if peer_uid != uid:
                         raise PermissionError("Unexpected fixture client.")
                     frame = self.rfile.readline(workspace_broker.MAX_FRAME + 1)
-                    result = workspace_broker.execute(json.loads(frame), self.request, peer_uid, image, volume, feed_socket)
+                    result = workspace_broker.execute(json.loads(frame), self.request, peer_uid, image, volume, feed_socket, npm_socket)
                     reply = {"result": result}
                 except Exception as exc:
                     reply = {"error": str(exc)}
@@ -89,6 +91,9 @@ def run(image):
                 verifier = root / "verify.py"
                 verifier.write_bytes((Path(__file__).parent / "verify.py").read_bytes())
                 verifier.chmod(0o444)
+                browser_proof = root / "browser-proof.test.cjs"
+                browser_proof.write_bytes((Path(__file__).parent / browser_proof.name).read_bytes())
+                browser_proof.chmod(0o444)
                 unattended = root / "verify-unattended.py"
                 unattended.write_bytes((Path(__file__).parent / unattended.name).read_bytes())
                 unattended.chmod(0o444)
@@ -109,7 +114,7 @@ def run(image):
                 extra = [*state, "-e", "CODEX_HOME=/home/symphony/.codex"]
                 for source, target in ((system_config, "/etc/codex/config.toml"), (config, "/config/installed-codex.toml"), (policy, "/config/installed-WORKFLOW.md"),
                                        (dashboard_verifier, "/opt/fixture-dashboard.py"), (socket_dir, "/run/symphony-workspace"),
-                                       (verifier, "/opt/fixture-verify.py"), (unattended, "/opt/fixture-unattended.py")):
+                                       (verifier, "/opt/fixture-verify.py"), (browser_proof, "/opt/browser-proof.test.cjs"), (unattended, "/opt/fixture-unattended.py")):
                     extra.extend(["--mount", f"type=bind,source={source},target={target},readonly"])
                 extra.extend(["--mount", f"type=bind,source={tools},target=/config/tools"])
                 docker(*offline, *extra, "--entrypoint", "/bin/sh", image, "-ec", """
@@ -125,7 +130,7 @@ echo sibling > worktrees/sibling/proof.txt
 /opt/symphony/check-codex-worktree.sh /var/lib/symphony/workspaces/worktrees
 cd worktrees/issue-106
 python3 -I -B /opt/fixture-unattended.py
-python3 -I -B /opt/fixture-verify.py --check-instance --check-nuget
+python3 -I -B /opt/fixture-verify.py --check-instance --check-nuget --check-playwright
 test "$(cat ../sibling/proof.txt)" = sibling
 test "$revision" = "$(sha256sum "$CODEX_HOME/config.toml")"
 """)

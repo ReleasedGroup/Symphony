@@ -125,6 +125,28 @@ public class RestoredPackageTest {
                 raise RuntimeError(f"Cold NuGet restore and .NET test failed: {checked}")
             assert not Path("bin").exists() and not Path("obj").exists()
             print("Cold public NuGet restore and one offline .NET test passed.")
+        if "--check-playwright" in sys.argv:
+            package = {"name": "browser-proof", "version": "1.0.0", "dependencies": {"is-number": "7.0.0"}}
+            dependency = {"version": "7.0.0", "resolved": "https://registry.npmjs.org/is-number/-/is-number-7.0.0.tgz",
+                          "integrity": "sha512-41Cifkg6e8TylSpdtTpeLVMqvSBEVzTttHvERD741+pnZ8ANv0004MRL43QKPDlK9cGvNp6NZWZUBlbGXYxxng=="}
+            lock = {"name": package["name"], "version": package["version"], "lockfileVersion": 3,
+                    "packages": {"": package, "node_modules/is-number": dependency}}
+            for name, content in (("package.json", json.dumps(package)), ("package-lock.json", json.dumps(lock)),
+                                  ("browser-proof.test.cjs", Path("/opt/browser-proof.test.cjs").read_text())):
+                tool("write_file", {"path": name, "text": content, "expectedRevision": None})
+            checked = tool("run_check", {"check": "playwright_test", "target": "browser-proof.test.cjs", "npmProject": "."})
+            if checked["exitCode"] or checked["phase"] != "test" or not re.search(r"\bpass 7\b", checked["output"]):
+                raise RuntimeError(f"Isolated Playwright browser matrix failed: {checked}")
+            for name, content in (("playwright.config.cjs", "module.exports = { testMatch: 'config-proof.spec.mjs' };"),
+                                  ("config-proof.spec.mjs", "import {test,expect} from '@playwright/test'; "
+                                   "test('configured browser', async ({page}) => {await page.setContent('<h1>Ready</h1>'); "
+                                   "await expect(page.getByRole('heading')).toHaveText('Ready');});")):
+                tool("write_file", {"path": name, "text": content, "expectedRevision": None})
+            configured = tool("run_check", {"check": "playwright_test", "target": "playwright.config.cjs"})
+            if configured["exitCode"] or "1 passed" not in configured["output"]:
+                raise RuntimeError(f"Playwright Test configuration failed: {configured}")
+            assert not Path("node_modules").exists() and not Path("test-results").exists()
+            print("Playwright passed seven desktop/mobile profiles and a configured ESM suite.")
         installed = tool("list_tool_catalog", {})
         assert "openai_docs" in installed["mcpServers"]
         current = tool("read_tool_config", {})

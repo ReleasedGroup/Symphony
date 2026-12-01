@@ -1009,6 +1009,8 @@ Invariant 3: Workspace key is sanitized.
 
 The Marketplace image includes the full .NET 10 SDK. For a .NET build or test, the assigned worktree is mounted read-only and copied into a private disposable volume. Codex may select a relative project or solution. The restore worker can fetch public NuGet packages through a VM-local TLS relay to `api.nuget.org:443`. The build or test worker uses the restored files offline. Both workers run without deployment credentials. The broker removes the copy and package cache when the check finishes or the client disconnects.
 
+For browser checks, Codex can run Playwright Test configurations and Node test suites in the disposable copy. The runner can optionally restore a .NET project or solution from NuGet.org and a locked npm project from `registry.npmjs.org:443`. The test phase can start application servers on loopback and exercise installed desktop browsers and emulated mobile devices. The tool returns the phase, exit code and bounded output, including browser failures.
+
 Restore and execution share a 15-minute deadline. A restore error ends the check and is returned with its diagnostics. While the installed Codex reports a .NET check in flight, stall reconciliation allows it to run up to that deadline. Turn timeout, cancellation and dispatch authority continue to apply.
 
 For a failed check on an assigned PR, Codex can read the configured repository's current base and published PR head at their observed Git SHAs. The repository context service lists changed paths, browses directories and reads individual files independently of merge conflicts. It verifies the repository, issue branch and both remote refs. A moved ref requires a fresh read. Hosted checks verify the repaired PR revision.
