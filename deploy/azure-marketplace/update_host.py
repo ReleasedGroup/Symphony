@@ -176,8 +176,11 @@ class MarketplaceHost:
         self.bootstrap(release)
         self.healthy(release["image"], release["version"])
 
-    def healthy(self, image, tag, require_pause=True):
+    def require_ready(self):
         command("systemctl", "is-active", "--quiet", SERVICE)
+
+    def healthy(self, image, tag, require_pause=True):
+        self.require_ready()
         self.check_engine(image, tag, require_pause)
 
     def check_engine(self, image, tag, require_pause=True):

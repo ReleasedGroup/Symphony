@@ -1838,6 +1838,8 @@ Recommended additional hardening for ports:
 - Support `$VAR` indirection in workflow config.
 - Do not log API tokens or secret env values.
 - Validate presence of secrets without printing them.
+- On Azure Marketplace, authenticated operators may rotate the installed GitHub PAT, OpenAI API key and Entra client secret. Accept a provider-issued replacement or an existing version of the configured Key Vault secret. Require the operator gateway and same-origin writes. Return only version references and operation status.
+- Verify the candidate with its provider, pause new dispatch, drain active work and restart against the immutable version. Confirm health before restoring dispatch. On failure, recover the previous version and respect the operator’s pause state. Serialize rotation with release updates and make retries idempotent.
 
 ### 15.4 Hook Script Safety
 
@@ -2286,6 +2288,7 @@ Unless otherwise noted, Sections 17.1 through 17.7 are `Core Conformance`. Bulle
 
 ### 17.7 CLI and Host Lifecycle
 
+- Marketplace credential rotation handles stale versions, read-only vault access, concurrent maintenance, lost responses and interrupted activation. Dashboard and broker tests verify operator authorization and prevent credentials appearing in responses, logs or operation records.
 - CLI accepts an optional positional workflow path argument (`path-to-WORKFLOW.md`)
 - CLI uses `./WORKFLOW.md` when no workflow path argument is provided
 - CLI errors on nonexistent explicit workflow path or missing default `./WORKFLOW.md`

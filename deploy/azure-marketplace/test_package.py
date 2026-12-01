@@ -424,7 +424,7 @@ secret() { test "$1" = .githubWriteSecret; printf '%s' override-fixture; }
         self.assertEqual(len([r for r in resources if r['type'] == package.VAULT_TYPE]), 1)
         self.assertEqual(len(roles), 1)
         self.assertEqual(roles[0]['scope'], "[concat('Microsoft.KeyVault/vaults/', variables('vault'), '/secrets/generated-lease-signing-key')]")
-        self.assertIn(package.LEASE_WRITER_ROLE, roles[0]['properties']['roleDefinitionId'])
+        self.assertIn(package.SECRETS_OFFICER_ROLE, roles[0]['properties']['roleDefinitionId'])
         self.assertEqual(roles[0]['dependsOn'], [
             "[resourceId('Microsoft.KeyVault/vaults', variables('vault'))]",
             "[resourceId('Microsoft.ManagedIdentity/userAssignedIdentities', variables('leaseWriter'))]"])

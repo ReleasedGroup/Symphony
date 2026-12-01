@@ -222,6 +222,12 @@ Overview and issue activity use the host snapshot clock to show elapsed time. A 
 
 The workflow editor writes back to `WORKFLOW.md` after validating the updated YAML and prompt body, so broken edits are rejected before they replace the on-disk workflow file. Validation and management errors contain codes and generic messages so inline secret values are not returned.
 
+### Rotate Marketplace credentials
+
+Open **Instance → Credentials** to see which Key Vault versions the instance currently uses. Choose **Rotate** beside **GitHub token**, **OpenAI API key** or **Microsoft Entra client secret**. Paste a fresh provider-issued value into the masked field, or select **Existing Key Vault version** to activate a version already stored in the configured vault. For an Entra client secret, use the **Value** from the existing app registration. A ChatGPT-only installation manages Codex sign-in under **Codex settings → Codex account**.
+
+Select **Verify and rotate**. **Latest rotation** shows whether Symphony is verifying the credential, waiting for active work or restarting. After a healthy restart the status becomes **Active**. A failed activation restores the previous version. Keep the old credential valid until you confirm the replacement works, then retire it at the provider. A customer-managed vault can support rotation using read access, or grant permission to store replacement values per secret. [Marketplace setup and rotation](../deploy/azure-marketplace/README.md#rotate-provider-credentials)
+
 ### Rates and limits
 
 Open **Instance → Rates & limits** or bookmark `/#instance/rates`. **Recent throughput** measures the change in total, input and output tokens between two successful dashboard snapshots. Rates are tokens per wall-clock minute across all agents. The card shows the measured interval. **Refresh** reads a new snapshot and **Auto refresh** samples every 15 seconds while the page is visible. A zero means the counters held steady. The first sample supplies a baseline.

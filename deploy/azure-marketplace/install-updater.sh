@@ -16,7 +16,7 @@ install -d -m 0755 "$program" "$state/public"
 install -d -m 0700 "$state/private"
 # After first start the engine owns its preference directory. Preserve that ownership on re-enrollment.
 [[ -d $state/preferences ]] || install -d -m 0700 "$state/preferences"
-for file in marketplace_update.py update_feed.py update_host.py update_volume.py; do
+for file in marketplace_update.py credential_rotation.py credential_vault.py update_feed.py update_host.py update_volume.py; do
   install -m 0644 "$bundle/$file" "$program/$file.new"
   mv -fT "$program/$file.new" "$program/$file"
 done
@@ -52,7 +52,7 @@ WantedBy=timers.target
 UNIT
 chmod 0644 /etc/systemd/system/symphony-updates.{service,timer}
 systemctl daemon-reload
-if [[ $(jq -er .symphonyImage /etc/symphony-marketplace/config.json) == ghcr.io/releasedgroup/symphony-marketplace@sha256:* ]]; then
+if [[ -f /etc/systemd/system/symphony-credentials.socket || $(jq -er .symphonyImage /etc/symphony-marketplace/config.json) == ghcr.io/releasedgroup/symphony-marketplace@sha256:* ]]; then
   systemctl enable --now symphony-updates.timer
 else
   systemctl disable --now symphony-updates.timer

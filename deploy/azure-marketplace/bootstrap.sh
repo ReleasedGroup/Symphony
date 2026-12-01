@@ -90,6 +90,8 @@ client=$(p .entraClientId)
 operators=$(p .entraOperatorGroupId)
 managed=$(p .identityClientId)
 state=/var/lib/symphony-marketplace
+install -d -m 0700 "$state/credentials" /run/symphony-credential-gateway
+touch /run/symphony-release-upgrade.lock
 tmp=$(mktemp -d /run/symphony-marketplace.XXXXXX)
 stop_failed_start() {
   result=$?
@@ -110,8 +112,25 @@ token=$(curl --noproxy '*' --fail --silent --show-error --max-time 15 -G -H 'Met
   --data-urlencode 'api-version=2018-02-01' --data-urlencode 'resource=https://vault.azure.net' \
   --data-urlencode "client_id=$managed" "$ims" | jq -er '.access_token | select(test("^[A-Za-z0-9._-]+$"))')
 secret() {
-  local code attempt url
-  url="$(p "$1")?api-version=7.4"
+  local code attempt url uri base field pin active tracker
+  uri=$(p "$1")
+  field=${1#.}
+  base=$(cut -d/ -f1-5 <<< "${uri,,}")
+  if [[ $field == githubWriteSecret ]]; then
+    tracker=$(p .githubSecret)
+    if [[ ${uri,,} == "${tracker,,}" || ${uri,,} == "$(cut -d/ -f1-5 <<< "${tracker,,}")" ]]; then field=githubSecret; fi
+  fi
+  case "$field" in
+    githubSecret|codexSecret|oidcSecret)
+      if [[ -f $state/credentials/versions.json ]]; then
+        pin=$(jq -r --arg field "$field" '.[$field] // empty' "$state/credentials/versions.json") || return 1
+        if [[ -n $pin ]]; then
+          [[ ${pin%/*} == "$base" && ${pin##*/} =~ ^[a-f0-9]{32}$ ]] || return 1
+          uri=$pin
+        fi
+      fi ;;
+  esac
+  url="$uri?api-version=7.4"
   for (( attempt=1; attempt<=18; attempt++ )); do
     if ! code=$(curl --silent --proto '=https' --max-time 10 --output "$tmp/vault-response" \
       --write-out '%{http_code}' --config - "$url" <<EOF
@@ -119,7 +138,14 @@ header = "Authorization: Bearer $token"
 EOF
     ); then code=000; fi
     case "$code" in
-      200) jq -er '.value | select(type=="string" and test("^[A-Za-z0-9._~+/=:-]+$"))' "$tmp/vault-response"
+      200) case "$field" in
+             githubSecret|codexSecret|oidcSecret)
+               active=$(jq -er '.id | ascii_downcase' "$tmp/vault-response") || return 1
+               [[ ${active%/*} == "$base" && ${active##*/} =~ ^[a-f0-9]{32}$ ]] || return 1
+               [[ ${uri,,} == "$base" || ${uri,,} == "$active" ]] || return 1
+               if [[ $1 != .githubWriteSecret ]]; then printf '%s' "$active" > "$tmp/active.$field"; fi ;;
+           esac
+           jq -er '.value | select(type=="string" and test("^[A-Za-z0-9._~+/=:-]+$"))' "$tmp/vault-response"
            local status=$?; rm -f -- "$tmp/vault-response"; return "$status" ;;
       000|403|429|500|502|503|504) (( attempt < 18 )) && sleep 10 ;;
       *) break ;;
@@ -210,7 +236,8 @@ offline=(docker run --rm --network none --cap-drop ALL --security-opt no-new-pri
 worker_uid=$("${offline[@]}" --entrypoint /usr/bin/id "$symphony" -u)
 [[ $worker_uid =~ ^[1-9][0-9]*$ ]] || exit 9
 chown "$worker_uid" "$state/updates/preferences"
-systemctl start symphony-workspace.socket symphony-context.socket symphony-publication.socket
+systemctl start symphony-workspace.socket symphony-context.socket symphony-publication.socket symphony-credentials.socket
+chown "$worker_uid" /run/symphony-credentials/rotate.sock
 chown "$worker_uid" /run/symphony-workspace/{broker,context,publication}.sock
 # Existing sockets may predate the publisher's read-only broker operation.
 chgrp symphony-publish /run/symphony-workspace/broker.sock
@@ -289,6 +316,8 @@ options_proof=$(openssl rand -hex 32)
 printf 'SYMPHONY_OPTIONS_PROOF=%s\n' "$options_proof" > "$tmp/edge.env"
 options_hash=$(printf '%s' "$options_proof" | sha256sum | cut -d' ' -f1)
 unset options_proof
+printf '%s\n' "$options_hash" > /run/symphony-credential-gateway/hash.new
+mv -fT /run/symphony-credential-gateway/hash.new /run/symphony-credential-gateway/proof-hash
 cat > "$tmp/engine.env" <<EOF
 GITHUB_TOKEN=$gh
 OPENAI_API_KEY=$codex
@@ -298,6 +327,7 @@ MarketplaceReporting__Origin=https://$fqdn
 MarketplaceReporting__InstalledWorkflowPath=/config/installed-WORKFLOW.md
 MarketplaceReporting__InstalledCodexPath=/config/installed-codex.toml
 MarketplaceReporting__ToolCatalogPath=/config/tools/tool-catalog.json
+MarketplaceCredentials__SocketPath=/run/symphony-credentials/rotate.sock
 SYMPHONY_HOST_SETTINGS=/var/lib/symphony/config/appsettings.json
 SYMPHONY_WORKFLOW_PATH=/var/lib/symphony/config/WORKFLOW.md
 Orchestration__InstanceId=$fqdn
@@ -328,6 +358,7 @@ docker run -d --name symphony-mp-engine --network symphony-engine --cap-drop ALL
   --security-opt no-new-privileges --pids-limit 512 --env-file "$tmp/engine.env" --env-file "$tmp/dispatch.env" \
   --mount "type=bind,source=$state/updates/preferences,target=/run/symphony-updates/preferences" \
   --mount "type=bind,source=$state/updates/public,target=/run/symphony-updates/public,readonly" \
+  --mount "type=bind,source=/run/symphony-credentials,target=/run/symphony-credentials,readonly" \
   --mount "$data_mount" --mount "$codex_state" --mount "$codex_mount" --mount "$policy_mount" --mount "$worker_mount" --mount "$catalog_mount" \
   -v "$state/git-askpass":/opt/git-askpass:ro "$symphony" >/dev/null
 docker create --name symphony-mp-auth --network symphony-edge --ip 172.29.111.3 \
@@ -402,6 +433,12 @@ if (( ready == 0 )); then
   echo 'Symphony or the protected HTTPS endpoint failed its readiness check.' >&2
   exit 6
 fi
+# Only immutable version identifiers cross this file. Capture the versions actually loaded by the healthy instance.
+jq -n --arg github "$(cat "$tmp/active.githubSecret")" --arg entra "$(cat "$tmp/active.oidcSecret")" \
+  --arg openai "$(cat "$tmp/active.codexSecret" 2>/dev/null || true)" \
+  '{githubSecret:$github,oidcSecret:$entra} + (if $openai == "" then {} else {codexSecret:$openai} end)' \
+  > "$state/credentials/.active.new"
+mv -fT "$state/credentials/.active.new" "$state/credentials/active.json"
 systemd-notify --ready
 rm -rf -- "$tmp"
 # Supervise all three containers via systemd, so IMDS protection is rechecked
@@ -416,8 +453,8 @@ chmod 0700 /usr/local/sbin/symphony-marketplace-start
 cat >/etc/systemd/system/symphony-marketplace.service <<'UNIT'
 [Unit]
 Description=Symphony Marketplace instance
-Requires=docker.service symphony-workspace.socket symphony-context.socket symphony-publication.socket
-After=docker.service symphony-workspace.socket symphony-context.socket symphony-publication.socket network-online.target
+Requires=docker.service symphony-workspace.socket symphony-context.socket symphony-publication.socket symphony-credentials.socket
+After=docker.service symphony-workspace.socket symphony-context.socket symphony-publication.socket symphony-credentials.socket network-online.target
 Wants=network-online.target
 StartLimitIntervalSec=600
 StartLimitBurst=3
@@ -438,6 +475,36 @@ ExecStop=-/usr/bin/docker stop -t 300 symphony-mp-engine
 WantedBy=multi-user.target
 UNIT
 getent passwd symphony-docs >/dev/null || useradd --system --no-create-home --shell /usr/sbin/nologin symphony-docs
+cat > /etc/systemd/system/symphony-credentials.socket <<'CREDENTIAL_SOCKET'
+[Unit]
+Description=Symphony operator credential rotation socket
+[Socket]
+ListenStream=/run/symphony-credentials/rotate.sock
+SocketMode=0600
+DirectoryMode=0711
+Accept=yes
+MaxConnections=8
+RemoveOnStop=yes
+CREDENTIAL_SOCKET
+cat > /etc/systemd/system/symphony-credentials@.service <<'CREDENTIAL_SERVICE'
+[Unit]
+Description=Handle an authenticated Symphony operator credential request
+[Service]
+StandardInput=socket
+StandardOutput=socket
+StandardError=journal
+UMask=0077
+LimitCORE=0
+NoNewPrivileges=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectHome=yes
+ProtectSystem=strict
+ReadWritePaths=/var/lib/symphony-marketplace/credentials /run/symphony-release-upgrade.lock
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+RuntimeMaxSec=75
+ExecStart=/usr/bin/python3 -I -B /usr/local/lib/symphony-updates/credential_rotation.py
+CREDENTIAL_SERVICE
 cat > /etc/systemd/system/symphony-workspace.socket <<'WORKER_SOCKET'
 [Unit]
 Description=Private Symphony issue workspace broker

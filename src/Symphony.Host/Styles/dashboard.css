@@ -517,3 +517,20 @@ dialog input { margin-top: 4px; }
   .env-dialog { padding: 16px; }
   .env-list,.env-empty,.env-foot { padding-inline: 15px; }
 }
+.credential-list { padding: 0 20px; }
+.credential-row { display: grid; grid-template-columns: 34px minmax(0, 1fr) auto; align-items: start; gap: 12px; padding: 16px 0; }
+.credential-row + .credential-row { border-top: 1px solid var(--fine-line); }
+.credential-row .env-summary small { margin-top: 3px; }
+.credential-row .env-summary code { display: inline; color: var(--ink); }
+.credential-status { align-self: start; }
+.credential-status .panel-head { flex-wrap: wrap; }
+.credential-detail { padding: 15px 20px; font-size: 13px; }
+.credential-detail small { color: var(--muted); }
+.credential-outcome { display: flex; flex-wrap: wrap; gap: 9px; align-items: center; }
+.credential-detail p { margin-block: 6px; }
+.credential-modes { display: flex; flex-wrap: wrap; gap: 2px 16px; }
+.credential-modes label { font-size: 13px; }
+@media (max-width: 450px) {
+  .credential-list { padding-inline: 14px; }
+  .credential-row { column-gap: 8px; }
+}

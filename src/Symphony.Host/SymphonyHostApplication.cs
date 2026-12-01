@@ -430,6 +430,7 @@ internal static class SymphonyHostApplication
             .WithMetadata(new Microsoft.AspNetCore.Mvc.RequestSizeLimitAttribute(2 * 1024 * 1024));
         CodexAccountService.Map(configs);
         CodexCloudTasks.Map(configs);
+        MarketplaceCredentials.Map(configs);
         configs.MapGet("", (InstanceConfigFiles files) => Results.Ok(files.Available));
         configs.MapPost("/codex/model-options", (InstanceConfigFiles.ModelEdit edit, InstanceConfigFiles files, CancellationToken ct) =>
             files.ModelOptions(edit, ct));
