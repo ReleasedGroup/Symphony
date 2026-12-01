@@ -478,7 +478,7 @@ public sealed class CodexAgentRunnerTests
     }
 
     [Fact]
-    [Trait("Spec", "17.4")]
+    [Trait("Spec", "17.5")]
     public async Task MarketplaceIssue_CanRefreshItsAssignedWorktreeWithoutSupplyingGitArguments()
     {
         var workspace = Directory.CreateTempSubdirectory("symphony-workspace-tool-").FullName;

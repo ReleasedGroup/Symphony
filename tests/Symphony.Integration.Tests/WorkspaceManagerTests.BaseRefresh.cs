@@ -89,10 +89,12 @@ public sealed partial class WorkspaceManagerTests
             var oldStatus = (await RunGitAsync(tree, ["status", "--porcelain"])).Stdout;
             if (scenario == "reattached")
                 await RunGitAsync(clone, ["worktree", "remove", tree]);
-            await File.WriteAllTextAsync(Path.Combine(origin, baseFile), "merged dependency");
-            await RunGitAsync(origin, ["add", "-f", baseFile]);
             if (scenario != "ahead")
+            {
+                await File.WriteAllTextAsync(Path.Combine(origin, baseFile), "merged dependency");
+                await RunGitAsync(origin, ["add", "-f", baseFile]);
                 await RunGitAsync(origin, ["commit", "-m", "Merge dependency into configured base"]);
+            }
             var baseHead = (await RunGitAsync(origin, ["rev-parse", "HEAD"])).Stdout;
 
             var retry = await manager.PrepareIssueWorkspaceAsync(request);
@@ -127,7 +129,7 @@ public sealed partial class WorkspaceManagerTests
     }
 
     [Fact]
-    [Trait("Spec", "17.3")]
+    [Trait("Spec", "17.2")]
     public async Task ExplicitRefresh_ShouldRequireTheLiveAssignmentAndRejectAnotherWorktreesGitMetadata()
     {
         var root = Directory.CreateTempSubdirectory("symphony-refresh-assignment-").FullName;
