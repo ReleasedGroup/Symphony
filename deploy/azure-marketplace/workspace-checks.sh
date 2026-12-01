@@ -9,6 +9,7 @@ units=/etc/systemd/system
 override=$units/symphony-workspace@.service.d/nuget-check.conf
 legacy=fb89ec3ca669662890b43b8bd2835d96332298390641c2ed577bafd1b8d098f3
 sdk_worker=71d39d7ff169cb4f49e34dfe3d9d978ccf02181cc09fdcd4707f8d032ae4be20
+browser_worker=0081af9a7bc595974d4c6bf12a963b0ac7c335d1d22e312216312816978028c1
 replace_worker() {
   install -m 0644 -- "$1" "$worker.new"
   mv -fT -- "$worker.new" "$worker"
@@ -17,7 +18,7 @@ check_worker() {
   if [[ -f $worker ]] && ! cmp -s -- "$worker" "$bundle/workspace_broker.py"; then
     local installed
     installed=$(sha256sum "$worker" | cut -d' ' -f1)
-    [[ $installed == "$legacy" || $installed == "$sdk_worker" || $installed == "${SYMPHONY_PREVIOUS_WORKSPACE_BROKER_SHA256:-}" ]] ||
+    [[ $installed == "$legacy" || $installed == "$sdk_worker" || $installed == "$browser_worker" || $installed == "${SYMPHONY_PREVIOUS_WORKSPACE_BROKER_SHA256:-}" ]] ||
       { echo 'The installed workspace broker has local changes. Inspect it before upgrading.' >&2; exit 1; }
   fi
 }
@@ -34,6 +35,7 @@ case ${1:-} in
     cat > "$override" <<'UNIT'
 [Service]
 RuntimeMaxSec=950
+LoadCredential=catalog:/var/lib/symphony-marketplace/tools/tool-catalog.json
 UNIT
     for registry in nuget npm; do
       case $registry in nuget) host=api.nuget.org ;; npm) host=registry.npmjs.org ;; esac
@@ -66,12 +68,13 @@ UNIT
     chmod 0644 "$override"
     systemctl daemon-reload
     systemctl enable --now symphony-nuget.socket symphony-npm.socket
+    install -m 0644 "$bundle/workspace_policy.py" "$(dirname -- "$worker")/workspace_policy.py"
     replace_worker "$bundle/workspace_broker.py"
     ;;
   rollback)
     [[ -f $previous ]] || exit 0
     saved=$(sha256sum "$previous" | cut -d' ' -f1)
-    [[ $saved == "$legacy" || $saved == "$sdk_worker" ]] ||
+    [[ $saved == "$legacy" || $saved == "$sdk_worker" || $saved == "$browser_worker" ]] ||
       { echo 'The saved workspace broker differs from the previous release.' >&2; exit 1; }
     cmp -s -- "$worker" "$bundle/workspace_broker.py" || cmp -s -- "$worker" "$previous" ||
       { echo 'The workspace broker changed after installation.' >&2; exit 1; }

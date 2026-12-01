@@ -68,7 +68,7 @@ fi
 rm -f config.new
 stage='install host helpers from the pinned Symphony image'
 install -d -m 0755 /usr/local/lib/symphony-docs
-for component in docs_intake.py docs_draft_broker.py docs_service.py docs_isolation.py workspace_context.py github_publication.py git_reconciliation.py markdown_drafts.py tool-catalog.json; do
+for component in docs_intake.py docs_draft_broker.py docs_service.py docs_isolation.py workspace_policy.py workspace_context.py github_publication.py git_reconciliation.py markdown_drafts.py tool-catalog.json; do
   install -m 0644 "$release_bundle/$component" "/usr/local/lib/symphony-docs/$component.new"
   mv "/usr/local/lib/symphony-docs/$component.new" "/usr/local/lib/symphony-docs/$component"
 done
@@ -212,6 +212,9 @@ worker_uid=$("${offline[@]}" --entrypoint /usr/bin/id "$symphony" -u)
 chown "$worker_uid" "$state/updates/preferences"
 systemctl start symphony-workspace.socket symphony-context.socket symphony-publication.socket
 chown "$worker_uid" /run/symphony-workspace/{broker,context,publication}.sock
+# Existing sockets may predate the publisher's read-only broker operation.
+chgrp symphony-publish /run/symphony-workspace/broker.sock
+chmod 0660 /run/symphony-workspace/broker.sock
 install -d -m 0700 -o "$worker_uid" "$state/tools"
 if [[ ! -f "$state/tools/tool-catalog.json" ]]; then
   install -m 0600 -o "$worker_uid" /etc/symphony-marketplace/tool-catalog.json "$state/tools/tool-catalog.json"
@@ -440,7 +443,8 @@ cat > /etc/systemd/system/symphony-workspace.socket <<'WORKER_SOCKET'
 Description=Private Symphony issue workspace broker
 [Socket]
 ListenStream=/run/symphony-workspace/broker.sock
-SocketMode=0600
+SocketGroup=symphony-publish
+SocketMode=0660
 DirectoryMode=0711
 Accept=yes
 MaxConnections=16
@@ -500,7 +504,8 @@ cat > /usr/local/sbin/symphony-github-publication <<'OPERATOR'
 exec /usr/bin/python3 -I -B /usr/local/lib/symphony-docs/github_publication.py "$@"
 OPERATOR
 chmod 0755 /usr/local/sbin/symphony-github-publication
-getent passwd symphony-publish >/dev/null || useradd --system --no-create-home --shell /usr/sbin/nologin symphony-publish
+getent group symphony-publish >/dev/null || groupadd --system symphony-publish
+getent passwd symphony-publish >/dev/null || useradd --system --gid symphony-publish --no-create-home --shell /usr/sbin/nologin symphony-publish
 cat > /etc/systemd/system/symphony-publication.socket <<'PUBLICATION_SOCKET'
 [Unit]
 Description=Symphony reviewed GitHub actions
@@ -515,6 +520,7 @@ PUBLICATION_SOCKET
 cat > /etc/systemd/system/symphony-publication@.service <<'PUBLICATION_SERVICE'
 [Service]
 User=symphony-publish
+Group=symphony-publish
 StateDirectory=symphony-publications
 StateDirectoryMode=0700
 StandardInput=socket

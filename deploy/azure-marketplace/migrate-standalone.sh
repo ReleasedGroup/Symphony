@@ -16,7 +16,7 @@ verify_image() (
   docker cp "$container:/opt/symphony/marketplace-host/." "$tmp/"
   [[ -z $(find "$tmp" ! -type f ! -type d -print -quit) ]] || fail 'Unexpected file type in image host programs.'
   cmp -s "$tmp/bootstrap.sh" "$bootstrap" || fail 'The selected engine and reviewed host launcher must come from the same release.'
-  for file in github_publication.py git_reconciliation.py workspace_context.py workspace_broker.py workspace-checks.sh; do
+  for file in github_publication.py git_reconciliation.py workspace_context.py workspace_broker.py workspace_policy.py workspace-checks.sh; do
     cmp -s "$tmp/$file" "$(dirname -- "$bootstrap")/$file" || fail "The engine and $file must come from the same release."
   done
   for file in docs_intake.py docs_draft_broker.py docs_service.py docs_isolation.py markdown_drafts.py tool-catalog.json; do

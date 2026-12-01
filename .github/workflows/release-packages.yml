@@ -239,6 +239,7 @@ jobs:
       packages: write
     outputs:
       image: ${{ steps.image.outputs.image }}
+      web_tools: ${{ steps.image.outputs.web_tools }}
     steps:
       - name: Checkout release source
         uses: actions/checkout@v4
@@ -256,16 +257,33 @@ jobs:
           set -euo pipefail
           repository="ghcr.io/${GITHUB_REPOSITORY,,}-marketplace"
           tagged="$repository:$RELEASE_TAG"
-          docker build --build-arg "SYMPHONY_RELEASE_TAG=$RELEASE_TAG" --platform linux/amd64 --tag "$tagged" \
+          build_engine() {
+            docker build --build-arg "SYMPHONY_RELEASE_TAG=$RELEASE_TAG" --platform linux/amd64 --tag "$tagged" \
+              --label "org.opencontainers.image.source=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" \
+              --label "org.opencontainers.image.revision=$RELEASE_COMMIT" \
+              --label "org.opencontainers.image.version=$RELEASE_TAG" "$@" .
+          }
+          build_engine
+          bash deploy/container/smoke-test.sh "$tagged" "$RELEASE_TAG"
+
+          uid=$(docker run --rm --network none --entrypoint /usr/bin/id "$tagged" -u)
+          profile="$repository:$RELEASE_TAG-web-tools"
+          docker build --build-arg "SYMPHONY_UID=$uid" --platform linux/amd64 --tag "$profile" \
             --label "org.opencontainers.image.source=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" \
             --label "org.opencontainers.image.revision=$RELEASE_COMMIT" \
-            --label "org.opencontainers.image.version=$RELEASE_TAG" .
-          bash deploy/container/smoke-test.sh "$tagged" "$RELEASE_TAG"
+            --label "org.opencontainers.image.version=$RELEASE_TAG" -f deploy/container/web-tools.Dockerfile .
+          sudo python3 -I -B tests/marketplace-workspace/environments.py "$profile" "$tagged"
 
           signed_in=$(mktemp -d)
           trap 'rm -rf -- "$signed_in"' EXIT
           printf '%s' "$GHCR_TOKEN" | docker --config "$signed_in" login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
           unset GHCR_TOKEN
+          docker --config "$signed_in" push "$profile"
+          profile_ref=$(docker image inspect --format '{{range .RepoDigests}}{{println .}}{{end}}' "$profile" |
+            awk -v repo="$repository" 'index($0, repo "@sha256:") == 1 {print}')
+          [[ "${profile_ref#"$repository"@}" =~ ^sha256:[0-9a-f]{64}$ ]]
+          printf 'web_tools=%s\n' "$profile_ref" >> "$GITHUB_OUTPUT"
+          build_engine --label "io.symphony.web-tools.image=$profile_ref"
           docker --config "$signed_in" push "$tagged"
           ref=$(docker image inspect --format '{{range .RepoDigests}}{{println .}}{{end}}' "$tagged" |
             awk -v repo="$repository" 'index($0, repo "@sha256:") == 1 {print}')
@@ -280,6 +298,7 @@ jobs:
       contents: read
     outputs:
       image: ${{ steps.verify.outputs.image }}
+      web_tools: ${{ steps.verify.outputs.web_tools }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -290,6 +309,7 @@ jobs:
         shell: bash
         env:
           PUBLISHED_IMAGE: ${{ needs.publish-container.outputs.image }}
+          WEB_TOOLS_IMAGE: ${{ needs.publish-container.outputs.web_tools }}
         run: |
           set -euo pipefail
           ref=${PUBLISHED_IMAGE:?Missing published image digest}
@@ -313,6 +333,12 @@ jobs:
           printf '%s  %s\n' "${ref##*:}" "$anonymous/manifest" | sha256sum -c -
           docker --config "$anonymous" pull --platform linux/amd64 "$ref"
           bash deploy/container/smoke-test.sh "$ref" "$RELEASE_TAG"
+          [[ "${WEB_TOOLS_IMAGE%@*}" == "$repository" && "${WEB_TOOLS_IMAGE##*@}" =~ ^sha256:[0-9a-f]{64}$ ]]
+          [[ "$(docker image inspect --format '{{index .Config.Labels "io.symphony.web-tools.image"}}' "$ref")" == "$WEB_TOOLS_IMAGE" ]]
+          docker --config "$anonymous" pull --platform linux/amd64 "$WEB_TOOLS_IMAGE"
+          docker run --rm --network none --entrypoint php "$WEB_TOOLS_IMAGE" \
+            -r 'exit(PHP_VERSION === "8.5.13" && extension_loaded("pcntl") && extension_loaded("pdo_sqlite") ? 0 : 1);'
+          printf 'web_tools=%s\n' "$WEB_TOOLS_IMAGE" >> "$GITHUB_OUTPUT"
           printf 'image=%s\n' "$ref" >> "$GITHUB_OUTPUT"
 
   package-azure-marketplace:
@@ -335,9 +361,11 @@ jobs:
         env:
           MARKETPLACE_TRACKING_ID: ${{ vars.MARKETPLACE_TRACKING_ID }}
           SYMPHONY_IMAGE: ${{ needs.verify-container.outputs.image }}
+          WEB_TOOLS_IMAGE: ${{ needs.verify-container.outputs.web_tools }}
         run: |
           python3 deploy/azure-marketplace/package.py --tracking-id "$MARKETPLACE_TRACKING_ID" --out artifacts/marketplace --symphony-image "${SYMPHONY_IMAGE:?Missing published image digest}"
           printf '%s\n' "$SYMPHONY_IMAGE" > artifacts/marketplace/symphony-container-image.txt
+          printf '%s\n' "$WEB_TOOLS_IMAGE" > artifacts/marketplace/symphony-web-tools-image.txt
           cd artifacts/marketplace
           sha256sum symphony-marketplace.zip > symphony-marketplace.zip.sha256
 
@@ -353,6 +381,7 @@ jobs:
             artifacts/marketplace/symphony-marketplace.zip
             artifacts/marketplace/symphony-marketplace.zip.sha256
             artifacts/marketplace/symphony-container-image.txt
+            artifacts/marketplace/symphony-web-tools-image.txt
           if-no-files-found: error
 
   publish-release:

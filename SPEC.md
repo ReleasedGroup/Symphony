@@ -1011,7 +1011,13 @@ The Marketplace image includes the full .NET 10 SDK. For a .NET build or test, t
 
 For browser checks, Codex can run Playwright Test configurations and Node test suites in the disposable copy. The runner can optionally restore a .NET project or solution from NuGet.org and a locked npm project from `registry.npmjs.org:443`. The test phase can start application servers on loopback and exercise installed desktop browsers and emulated mobile devices. The tool returns the phase, exit code and bounded output, including browser failures.
 
-Restore and execution share a 15-minute deadline. A restore error ends the check and is returned with its diagnostics. While the installed Codex reports a .NET check in flight, stall reconciliation allows it to run up to that deadline. Turn timeout, cancellation and dispatch authority continue to apply.
+Marketplace operators can register multiple Linux container images with named commands and worktree-relative directories, and select a default. The worker selects only saved image and check identifiers. The trusted Symphony image prepares the disposable copy. The selected image runs as the worker UID with an offline network and receives only that copy. The bundled Web tools image is pinned to the engine release and supports Node, PHP, Composer and Python checks. npm restore uses the fixed public registry transport. A trusted importer can save a generated npm lockfile to the assigned worktree at its expected revision.
+
+A Marketplace operator can connect existing published Codex Cloud environments to a remote Git branch. Cloud task submission uses the selected ChatGPT account. Issue workers require opt-in for each environment and can read the status and bounded diff of tasks they submitted. A durable request receipt prevents duplicate remote submissions after retries and records uncertain outcomes. Local worktree changes and publication remain under the issue worker's normal workflow.
+
+A worktree reader may page UTF-8 text or binary data by byte offset and whole-file SHA-256 revision. An edit to a byte range requires the previous revision. The GitHub publisher accepts generated files by relative path and expected SHA-256, verifies their bytes from the assigned issue, and snapshots them before remote mutation. Native and external publication bind those bytes to the reviewed manifest. A stale revision fails the request. Retrying an accepted request key reuses the snapshot or its recorded receipt. The file cap is 8 MiB and a proposal can reference up to 16 MiB of worktree content.
+
+Restore and execution share a 15-minute deadline. A restore error ends the check and is returned with its diagnostics. While the installed Codex reports a long repository check in flight, stall reconciliation allows it to run up to that deadline. Turn timeout, cancellation and dispatch authority continue to apply.
 
 For a failed check on an assigned PR, Codex can read the configured repository's current base and published PR head at their observed Git SHAs. The repository context service lists changed paths, browses directories and reads individual files independently of merge conflicts. It verifies the repository, issue branch and both remote refs. A moved ref requires a fresh read. Hosted checks verify the repaired PR revision.
 
@@ -2168,6 +2174,11 @@ Unless otherwise noted, Sections 17.1 through 17.7 are `Core Conformance`. Bulle
 - `before_remove` hook runs on cleanup and failures/timeouts are ignored
 - Workspace path sanitization and root containment invariants are enforced before agent launch
 - Agent launch uses the per-issue workspace path as cwd and rejects out-of-root paths
+
+- The Marketplace broker executes a registered image and named command against a disposable copy. The command cannot select a different image, worktree mount or registry transport. The release-matched Web tools image runs scoped npm, PHP and Python checks offline after restore.
+- Only the trusted lockfile importer may write the selected output, and it rejects a changed manifest or lock revision.
+- Codex Cloud tasks use the connected account and saved remote branch. Worker opt-in, per-issue receipt ownership and durable reservations are enforced across retries and simultaneous submissions.
+- Large-file pages reconstruct the original bytes across UTF-8 boundaries. A changed revision, escaping path or linked file is rejected. Both publication modes commit the captured worktree bytes and preserve idempotent receipts.
 
 ### 17.3 Issue Tracker Client
 

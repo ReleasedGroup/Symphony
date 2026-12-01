@@ -14,6 +14,7 @@ from urllib.parse import urlsplit
 host_bundle = Path(__file__).resolve().parent / "marketplace-host"
 sys.path.insert(0, str(host_bundle if host_bundle.is_dir() else Path(__file__).resolve().parents[1] / "azure-marketplace"))
 from git_reconciliation import trusted_workflow_paths
+from workspace_policy import development_environments
 
 WORKTREES = Path("/var/lib/symphony/workspaces/worktrees")
 CATALOG = Path(os.environ.get("SYMPHONY_TOOL_CATALOG", "/config/tools/tool-catalog.json"))
@@ -65,10 +66,11 @@ def read_catalog(path=CATALOG):
 
 def validate_catalog(catalog):
     required = {"mcpServers", "webHosts"}
-    if (not isinstance(catalog, dict) or not required <= catalog.keys() <= required | {"trustedWorkflowPaths"}
+    if (not isinstance(catalog, dict) or not required <= catalog.keys() <= required | {"trustedWorkflowPaths", "developmentEnvironments"}
             or not isinstance(catalog["mcpServers"], dict)):
         raise ValueError("Supply mcpServers and webHosts in the tool catalog.")
     trusted_workflow_paths(catalog)
+    development_environments(catalog)
     servers = catalog["mcpServers"]
     for name, server in servers.items():
         if not re.fullmatch(r"[a-z][a-z0-9_]{0,47}", name) or name in RESERVED:
@@ -285,6 +287,14 @@ if __name__ == "__main__":
                     "If a blocker update is required, post it once using its statusRequestKey. Skip it when statusCommentState is applied or applying. "
                     "Reuse the earlier test results and status receipts while the relevant revisions and blocker are unchanged.")
         instructions = settings.get("developer_instructions", "") + "\n" + recovery
+        environments = development_environments(catalog)
+        if environments.get("images"):
+            instructions += ("\nUse list_tool_catalog to find the project’s development images and named checks. "
+                             "Run the appropriate check in its saved environment and report the exit code.")
+        if any(target["allowWorkers"] for target in environments.get("cloud", [])):
+            instructions += ("\nWhen a task needs a configured Codex Cloud environment, use codex_cloud_task on its saved "
+                             "remote branch. Record and reuse the request key to read the status and diff. Verify changes "
+                             "through the assigned worktree and the normal GitHub publication process.")
         if os.environ.get("SYMPHONY_CLEANUP_GRANT"):
             instructions += ("\nThis session reconciles leftover work. Continue an existing open issue PR or "
                              "create a follow-up when the earlier PR is closed and useful changes remain. "
