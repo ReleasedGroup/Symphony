@@ -31,10 +31,13 @@ case ${1:-} in
     if [[ -f $worker ]] && ! cmp -s -- "$worker" "$bundle/workspace_broker.py"; then
       install -m 0600 -- "$worker" "$previous"
     fi
+    install -d -m 0700 -- /etc/symphony-marketplace/registry
     install -d -m 0755 -- "$(dirname -- "$override")"
     cat > "$override" <<'UNIT'
 [Service]
 RuntimeMaxSec=950
+Environment=DOCKER_CONFIG=/etc/symphony-marketplace/registry
+Environment=DOCKER_HOST=unix:///var/run/docker.sock
 LoadCredential=catalog:/var/lib/symphony-marketplace/tools/tool-catalog.json
 UNIT
     for registry in nuget npm; do

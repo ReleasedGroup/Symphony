@@ -1,9 +1,10 @@
 """Exercise the bundled and custom development images through the production broker on a disposable issue volume."""
-from contextlib import ExitStack
+from contextlib import contextmanager, ExitStack
 import hashlib
 import json
 import os
 from pathlib import Path
+import secrets
 import socket
 import subprocess
 import sys
@@ -14,6 +15,50 @@ from unittest.mock import patch
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "deploy/azure-marketplace"))
 import workspace_broker as broker
+
+
+@contextmanager
+def private_check_image(web_image):
+    """Test the same root-owned Docker credential configuration the VM broker uses."""
+    with tempfile.TemporaryDirectory() as temporary, ExitStack() as cleanup:
+        directory = Path(temporary)
+        credentials = directory / "registry"
+        credentials.mkdir(mode=0o700)
+        anonymous = directory / "anonymous"
+        anonymous.mkdir()
+        password = secrets.token_urlsafe(32)
+        hashed = subprocess.check_output(["docker", "run", "--rm", "-i", "--network", "none", "--entrypoint", "php",
+            web_image, "-r", "echo password_hash(trim(stream_get_contents(STDIN)), PASSWORD_BCRYPT);"], input=password.encode())
+        users = directory / "users"
+        users.write_bytes(b"runner:" + hashed + b"\n")
+        registry = subprocess.check_output(["docker", "create", "-p", "127.0.0.1::5000",
+            "-e", "REGISTRY_AUTH=htpasswd", "-e", "REGISTRY_AUTH_HTPASSWD_REALM=fixture",
+            "-e", "REGISTRY_AUTH_HTPASSWD_PATH=/tmp/users", "registry:2"], text=True).strip()
+        cleanup.callback(subprocess.run, ["docker", "rm", "-fv", registry], check=True, stdout=subprocess.DEVNULL)
+        subprocess.run(["docker", "cp", str(users), registry + ":/tmp/users"], check=True)
+        subprocess.run(["docker", "start", registry], check=True, stdout=subprocess.DEVNULL)
+        address = subprocess.check_output(["docker", "port", registry, "5000/tcp"], text=True).strip()
+        client = ["docker", "--config", str(credentials)]
+        for _ in range(20):
+            login = subprocess.run([*client, "login", "--username", "runner", "--password-stdin", address],
+                                   input=password.encode(), capture_output=True, timeout=10)
+            if login.returncode == 0:
+                break
+            time.sleep(.25)
+        else:
+            raise RuntimeError("The loopback registry did not accept its test credential.")
+        source = "python:3.13-alpine"
+        subprocess.run(["docker", "pull", "--platform", "linux/amd64", source], check=True, stdout=subprocess.DEVNULL)
+        ref = address + "/toolchains/python:verify"
+        subprocess.run(["docker", "tag", source, ref], check=True)
+        cleanup.callback(subprocess.run, ["docker", "image", "rm", ref], check=False, stdout=subprocess.DEVNULL)
+        subprocess.run([*client, "push", ref], check=True, stdout=subprocess.DEVNULL)
+        denied = subprocess.run(["docker", "--config", str(anonymous), "pull", ref], capture_output=True)
+        if denied.returncode == 0:
+            raise AssertionError("The test registry unexpectedly allowed an anonymous pull.")
+        with patch.dict(os.environ, {"DOCKER_CONFIG": str(credentials)}):
+            yield ref
+
 
 
 def main(web_image, engine=None):
@@ -60,16 +105,18 @@ def main(web_image, engine=None):
         web_id = subprocess.check_output(["docker", "image", "inspect", "--format", "{{.Id}}", web_image], text=True).strip()
         # The release manifest digest exists after pushing. Use the exact locally built image in pre-publication checks.
         stack.enter_context(patch.object(broker, "release_web_image", return_value=web_id))
+        python_image = stack.enter_context(private_check_image(web_image))
         catalog = {"developmentEnvironments": {"default": "web", "images": [
             {"id": "web", "name": "Web tools", "image": "builtin:web-tools", "checks": []},
-            {"id": "python", "name": "Python", "image": "python:3.13-alpine", "checks": [
+            {"id": "python", "name": "Python", "image": python_image, "checks": [
                 {"name": "Unit tests", "directory": "tests", "command": "python verify.py"}]}]}}
         (work / "tests/verify.py").write_text(
             "import os, pathlib, sys\n"
             "assert sys.version_info[:2] == (3, 13) and os.getuid() != 0\n"
             "assert pathlib.Path.cwd().name == 'tests' and not pathlib.Path('/work').exists()\n"
             "assert not pathlib.Path('/run/symphony-workspace/broker.sock').exists()\n"
-            "assert not os.getenv('GITHUB_TOKEN') and not os.getenv('OPENAI_API_KEY')\n"
+            "assert not any(os.getenv(k) for k in ('GITHUB_TOKEN', 'OPENAI_API_KEY', 'DOCKER_CONFIG'))\n"
+            "assert not pathlib.Path('/etc/symphony-marketplace/registry').exists()\n"
             "pathlib.Path('check-output').write_text('disposable')\n")
         (work / "tests/verify.py").chmod(0o644)
 

@@ -383,7 +383,7 @@ dialog input { margin-top: 4px; }
   .issue-back { display: inline-flex; min-height: 36px; margin-bottom: 6px; }
 }
 @media (max-width: 570px) {
-  .dashboard-rail nav { justify-content: space-between; gap: 1px; }
+  .dashboard-rail nav { display: grid; grid-template-columns: repeat(4, minmax(0,1fr)); gap: 2px; }
   .dashboard-rail nav a { flex-direction: column; gap: 3px; min-height: 44px; padding: 6px 3px; font-size: 10.5px; }
   .page-heading { align-items: start; }.page-heading p { font-size: 12px; }
   #page-actions { gap: 7px; }.button { min-height: 38px; }
