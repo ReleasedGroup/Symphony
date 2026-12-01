@@ -59,59 +59,48 @@ public sealed partial class GitWorktreeWorkspaceManager(
                 sharedClonePath,
                 cancellationToken);
 
+            var exists = Directory.Exists(worktreePath);
+            if (request.RequireExisting && !exists)
+                throw new InvalidOperationException("The assigned workspace no longer exists.");
+
             await EnsureSharedCloneAsync(sharedClonePath, request.RemoteRepositoryUrl, cancellationToken);
             var baseBranchSnapshotRef = await EnsureLatestFromOriginAsync(
                 sharedClonePath,
                 request.BaseBranch,
                 cancellationToken);
 
-            if (Directory.Exists(worktreePath))
+            var hasLocalBranch = exists || await HasLocalBranchAsync(sharedClonePath, branchName, cancellationToken);
+            if (!exists)
             {
-                logger.LogInformation(
-                    "Reusing existing workspace {WorkspacePath} for issue {IssueIdentifier}.",
-                    worktreePath,
-                    request.IssueIdentifier);
-
-                return new WorkspacePreparationResult(worktreePath, branchName, CreatedNow: false);
+                try
+                {
+                    if (hasLocalBranch)
+                        await RunGitAsync(sharedClonePath, ["worktree", "add", worktreePath, branchName], cancellationToken);
+                    else
+                        await RunGitAsync(sharedClonePath,
+                            ["worktree", "add", "--no-track", "-b", branchName, worktreePath, baseBranchSnapshotRef],
+                            cancellationToken);
+                }
+                catch
+                {
+                    if (Directory.Exists(worktreePath))
+                        _ = await RemoveWorktreePathAsync(sharedClonePath, worktreePath, CancellationToken.None);
+                    throw;
+                }
+                logger.LogInformation("Prepared workspace {WorkspacePath} (branch {BranchName}) for issue {IssueIdentifier}.",
+                    worktreePath, branchName, request.IssueIdentifier);
             }
 
-            try
-            {
-                var hasLocalBranch = await HasLocalBranchAsync(sharedClonePath, branchName, cancellationToken);
-                if (hasLocalBranch)
-                {
-                    await RunGitAsync(sharedClonePath, ["worktree", "add", worktreePath, branchName], cancellationToken);
-                }
-                else
-                {
-                    await RunGitAsync(
-                        sharedClonePath,
-                        ["worktree", "add", "--no-track", "-b", branchName, worktreePath, baseBranchSnapshotRef],
-                        cancellationToken);
-                }
-            }
-            catch
-            {
-                if (Directory.Exists(worktreePath))
-                {
-                    _ = await RemoveWorktreePathAsync(sharedClonePath, worktreePath, CancellationToken.None);
-                }
-
-                throw;
-            }
+            var refresh = hasLocalBranch
+                ? await RefreshRegisteredWorktreeAsync(sharedClonePath, worktreePath, branchName, baseBranchSnapshotRef,
+                    request.IssueIdentifier, cancellationToken)
+                : null;
+            return new WorkspacePreparationResult(worktreePath, branchName, CreatedNow: !exists) { BaseRefresh = refresh };
         }
         finally
         {
             sharedCloneLock.Release();
         }
-
-        logger.LogInformation(
-            "Prepared workspace {WorkspacePath} (branch {BranchName}) for issue {IssueIdentifier}.",
-            worktreePath,
-            branchName,
-            request.IssueIdentifier);
-
-        return new WorkspacePreparationResult(worktreePath, branchName, CreatedNow: true);
     }
 
     public async Task<WorkspaceCleanupResult> CleanupIssueWorkspaceAsync(
@@ -233,6 +222,7 @@ public sealed partial class GitWorktreeWorkspaceManager(
         EnsureDirectoryPathAvailable(sharedClonePath, "workspace.shared_clone_path");
 
         var gitDirectoryPath = Path.Combine(sharedClonePath, ".git");
+        WorkspacePathSafety.EnsureNoReparsePoints(gitDirectoryPath);
         if (Directory.Exists(gitDirectoryPath))
         {
             await EnsureRemoteUrlAsync(sharedClonePath, remoteRepositoryUrl, cancellationToken);
@@ -409,17 +399,7 @@ public sealed partial class GitWorktreeWorkspaceManager(
         WorkspacePathSafety.EnsureNoReparsePoints(gitFile);
         if (File.Exists(gitFile))
         {
-            var gitReference = (await File.ReadAllTextAsync(gitFile, cancellationToken)).Trim();
-            if (!gitReference.StartsWith("gitdir: ", StringComparison.Ordinal))
-                throw new InvalidOperationException("Workspace does not have a Git worktree reference.");
-            var gitPath = Path.GetFullPath(gitReference[8..], worktreePath);
-            WorkspacePathSafety.EnsurePathIsWithinRoot(Path.Combine(sharedClonePath, ".git", "worktrees"), gitPath);
-            var backpointer = Path.Combine(gitPath, "gitdir");
-            WorkspacePathSafety.EnsureNoReparsePoints(backpointer);
-            var registeredGitFile = (await File.ReadAllTextAsync(backpointer, cancellationToken)).Trim();
-            var comparison = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
-            if (!Path.GetFullPath(registeredGitFile, gitPath).Equals(gitFile, comparison))
-                throw new InvalidOperationException("Workspace reference belongs to a different registered worktree.");
+            await ReadRegisteredGitDirectoryAsync(sharedClonePath, worktreePath, cancellationToken);
             var status = await RunGitAsync(worktreePath, ["status", "--porcelain", "--untracked-files=all"],
                 cancellationToken, throwOnNonZeroExitCode: false);
             // Branch refs are retained, but detached commits would lose their worktree anchor.
@@ -594,6 +574,8 @@ public sealed partial class GitWorktreeWorkspaceManager(
             CreateNoWindow = true
         };
 
+        // Git reports checkout collisions on stderr. Keep diagnostics stable across host locales.
+        startInfo.Environment["LC_ALL"] = "C";
         foreach (var arg in arguments)
         {
             startInfo.ArgumentList.Add(arg);
