@@ -10,14 +10,14 @@ from playwright.async_api import async_playwright, expect
 host = import_module("verify-dispatch").host
 
 
-async def verify(base, supported):
+async def verify(base, directory=None):
     async with async_playwright() as playwright:
         browser = await playwright.chromium.launch(executable_path=shutil.which("google-chrome") or shutil.which("chromium"))
         page = await browser.new_page(viewport={"width": 1280, "height": 800})
         await page.goto(base + "/#instance")
         await page.get_by_role("link", name="Updates", exact=True).click()
         await expect(page.get_by_role("heading", name="Release status")).to_be_visible()
-        if not supported:
+        if directory is None:
             await expect(page.get_by_text("Self-managed", exact=True)).to_be_visible()
             await expect(page.locator("#updates-policy")).to_be_hidden()
             await browser.close()
@@ -69,6 +69,18 @@ async def verify(base, supported):
         await save.click()
         await expect(start).to_be_hidden()
         assert (await (await page.request.get(api)).json())["policy"]["channel"] == "manual"
+
+        # A replacement engine may resume only when the host's read-only status mount is accessible and clear.
+        public = directory / "public"
+        hold = public / "switch-in-progress"
+        assert (await page.request.post(base + "/api/v1/management/pause")).ok
+        hold.touch()
+        assert (await page.request.post(base + "/api/v1/management/resume")).status == 409
+        hold.unlink()
+        public.rename(directory / "offline-status")
+        assert (await page.request.post(base + "/api/v1/management/resume")).status == 503
+        (directory / "offline-status").rename(public)
+        assert (await page.request.post(base + "/api/v1/management/resume")).ok
         await browser.close()
 
 
@@ -81,6 +93,6 @@ if __name__ == "__main__":
         (root / "public/status.json").write_text(json.dumps({"phase": "available", "availableVersion": "v1.0.2",
                                                            "lastCheckedAt": "2026-10-14T13:02:00+00:00"}))
         with host({"MarketplaceUpdates__Directory": tmp}) as url:
-            asyncio.run(verify(url, True))
+            asyncio.run(verify(url, root))
     with host() as url:
-        asyncio.run(verify(url, False))
+        asyncio.run(verify(url))

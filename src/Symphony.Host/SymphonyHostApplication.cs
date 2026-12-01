@@ -574,9 +574,7 @@ internal static class SymphonyHostApplication
             RefreshSignalService refreshSignal,
             CancellationToken cancellationToken) =>
         {
-            if (updates.SwitchingImage)
-                return Results.Conflict(new { error = new { code = "update_in_progress",
-                    message = "The Marketplace updater is verifying the installation. Dispatch can resume after verification." } });
+            if (updates.CheckResume() is { } blocked) return blocked;
             try
             {
                 var status = await control.SetPausedAsync(false, cancellationToken);

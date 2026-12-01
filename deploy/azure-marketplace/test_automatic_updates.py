@@ -25,6 +25,18 @@ def published(tag, **fields):
 
 
 class ReleaseTests(unittest.TestCase):
+    def test_expired_cdn_redirect_retries_the_same_release_asset(self):
+        url = feed.DOWNLOAD + "v1.2.3/" + feed.MANIFEST
+        with patch.object(feed, "urlopen", side_effect=[HTTPError(url, 618, "jwt:expired", None, io.BytesIO()),
+                                                        io.BytesIO(b"asset")]) as get:
+            self.assertEqual(feed.fetch(url), b"asset")
+            self.assertEqual(get.call_args_list[0].args[0].full_url, url)
+            self.assertTrue(get.call_args_list[1].args[0].full_url.startswith(url + "?retry="))
+        with patch.object(feed, "urlopen", side_effect=HTTPError(url, 403, "Forbidden", None, None)) as get:
+            with self.assertRaises(HTTPError):
+                feed.fetch(url)
+            get.assert_called_once()
+
     def test_latest_uses_githubs_selection_and_never_downgrades(self):
         for tag, fields, expected in (("v2.0.0", {}, "v2.0.0"), ("V2.0.0", {}, "V2.0.0"), ("2.0.0", {}, "2.0.0"),
                                       ("V00.01.034", {}, None), ("v0.1.34", {}, None),

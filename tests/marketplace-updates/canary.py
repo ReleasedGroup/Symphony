@@ -69,6 +69,7 @@ class CanaryHost(MarketplaceHost):
         root.chmod(0o711)
         root.joinpath("public").mkdir(mode=0o755)
         self.public = root / "public"
+        self.public.chmod(0o755)
         self.stage.mkdir(parents=True)
         for directory in (self.stage.parent, self.stage):
             directory.chmod(0o711)

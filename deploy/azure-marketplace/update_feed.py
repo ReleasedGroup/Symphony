@@ -8,6 +8,7 @@ import subprocess
 import tempfile
 from urllib.request import Request, urlopen
 from urllib.error import HTTPError
+from uuid import uuid4
 
 REPO = "ReleasedGroup/Symphony"
 REGISTRY = "ghcr.io/releasedgroup/symphony-marketplace"
@@ -35,9 +36,20 @@ def version(tag):
     return tuple(map(int, match.groups()))
 
 
+def open_url(url, timeout, accept):
+    headers = {"User-Agent": "Symphony-Marketplace-Updater", "Accept": accept}
+    try:
+        return urlopen(Request(url, headers=headers), timeout=timeout)
+    except HTTPError as error:
+        if error.code != 618 or not url.startswith("https://github.com/"):
+            raise
+        error.close()
+        # GitHub's cached release redirect has expired. Keep the asset path and request a fresh redirect.
+        return urlopen(Request(url + "?retry=" + uuid4().hex, headers=headers), timeout=timeout)
+
+
 def fetch(url, limit=LIMIT):
-    request = Request(url, headers={"User-Agent": "Symphony-Marketplace-Updater", "Accept": "application/json"})
-    with urlopen(request, timeout=25) as response:
+    with open_url(url, 25, "application/json") as response:
         content = response.read(limit + 1)
     if len(content) > limit:
         raise ValueError("The release response exceeded its size limit.")
@@ -112,7 +124,7 @@ def verifier(directory):
     try:
         digest = hashlib.sha256()
         total = 0
-        with urlopen(url, timeout=60) as response, path.open("wb") as out:
+        with open_url(url, 60, "application/octet-stream") as response, path.open("wb") as out:
             while chunk := response.read(LIMIT):
                 total += len(chunk)
                 if total > 200 * LIMIT:

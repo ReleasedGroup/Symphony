@@ -12,9 +12,23 @@ internal sealed class MarketplaceUpdates(IConfiguration configuration, TimeProvi
     private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web);
     private readonly SemaphoreSlim writes = new(1);
     private readonly string? directory = configuration["MarketplaceUpdates:Directory"];
-    internal bool SwitchingImage => !string.IsNullOrWhiteSpace(directory)
-        && File.Exists(Path.Combine(directory, "public", "switch-in-progress"));
     private static string Installed => SymphonyProductInfo.ReleaseTag ?? SymphonyProductInfo.DisplayVersion;
+
+    internal IResult? CheckResume()
+    {
+        if (string.IsNullOrWhiteSpace(directory)) return null;
+        try
+        {
+            File.GetAttributes(Path.Combine(directory, "public", "switch-in-progress"));
+            return Results.Conflict(new { error = new { code = "update_in_progress",
+                message = "The Marketplace updater is verifying the installation. Dispatch can resume after verification." } });
+        }
+        catch (FileNotFoundException) { return null; }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+        {
+            return Error(503, "The engine cannot read the Marketplace update state. Check the updater status mount before resuming.");
+        }
+    }
 
     internal static void Map(WebApplication app)
     {
