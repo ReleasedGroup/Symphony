@@ -1017,6 +1017,8 @@ For a failed check on an assigned PR, Codex can read the configured repository's
 
 The Marketplace publisher protects GitHub Actions workflows by default. An operator may allow individual YAML files directly under `.github/workflows/` in the installed repository using the instance tool catalog's `trustedWorkflowPaths` list. File changes and conflict resolutions require an exact path match. The publisher checks the current grant before executing a pending action. Before merging it checks the full change between the observed base and head, including both paths of a rename. The GitHub integration must have permission to write workflows. Issue-local Codex settings cannot change these grants.
 
+An open dependency-maintenance issue from a repository writer may assign all Dependabot PRs or name a single PR. The Marketplace worker can enumerate open same-repository Dependabot PRs for the configured base, read their pinned source revisions and request a merge. The broker recognizes GitHub’s Dependabot account, independently verifies the live assignment, checks the exact base and head, and requires successful head checks and zero unresolved review threads across all pages. Each merge uses its own receipt and a fresh base. Workers cannot create or expand this authority through their issue-writing tools. Only issue-owned Symphony branches can receive source edits and conflict-resolution pushes.
+
 ## 10. Agent Runner Protocol (Coding Agent Integration)
 
 This section defines the language-neutral contract for integrating a coding agent app-server.

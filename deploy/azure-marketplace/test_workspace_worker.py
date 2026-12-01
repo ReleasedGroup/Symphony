@@ -38,6 +38,21 @@ class WorkspaceWorkerTests(unittest.TestCase):
             self.assertEqual(json.loads(connection.sendall.call_args.args[0]),
                              {"workspace": "33", "action": "github_pr_source", "arguments": arguments})
 
+    def test_dependency_discovery_and_targeted_retries_route_through_the_workspace_mcp(self):
+        module = load("dependency_mcp", "workspace-mcp.py")
+        advertised = {tool["name"]: tool["inputSchema"] for tool in module.TOOLS}
+        self.assertIn("cursor", advertised["github_dependency_pull_requests"]["properties"])
+        self.assertIn("number", advertised["github_resume_work"]["properties"])
+        for name, args, channel in (("github_dependency_pull_requests", {"cursor": "next"}, "context.sock"),
+                                    ("github_resume_work", {"number": 20}, "publication.sock")):
+            with self.subTest(name=name), patch("socket.socket") as client:
+                peer = client.return_value.__enter__.return_value
+                peer.makefile.return_value.__enter__.return_value.readline.return_value = b'{"result":{}}\n'
+                module.call("12", name, args)
+                self.assertTrue(peer.connect.call_args.args[0].endswith(channel))
+                request = json.loads(peer.sendall.call_args.args[0])
+                self.assertEqual((request["workspace"], request["action"], request["arguments"]), ("12", name, args))
+
     def test_codex_discovers_check_logs_and_reads_them_through_the_context_socket(self):
         arguments = {"number": 17, "headSha": "a" * 40, "jobId": 141814949812}
         frames = [{"jsonrpc": "2.0", "id": 1, "method": "tools/list"},

@@ -372,6 +372,48 @@ def github_check_logs(get, window, token, args):
     return result
 
 
+DEPENDENCY_PULL_REQUESTS = """query($owner: String!, $repo: String!, $base: String!, $ref: String!, $after: String) {
+  repository(owner: $owner, name: $repo) {
+    id nameWithOwner ref(qualifiedName: $ref) { target { oid } }
+    pullRequests(states: OPEN, baseRefName: $base, first: 50, after: $after) {
+      nodes { number title url isDraft headRefName headRefOid baseRefName headRepository { id }
+              author { __typename ... on Bot { databaseId } } }
+      pageInfo { hasNextPage endCursor }
+    }
+  }
+}"""
+
+
+def dependency_pull_requests(graphql, config, cursor=None):
+    if cursor is not None and (not isinstance(cursor, str) or not 1 <= len(cursor) <= 512):
+        raise ValueError("Use the nextCursor from the previous dependency PR page.")
+    base = config["baseBranch"]
+    variables = {"owner": config["githubOwner"], "repo": config["githubRepo"], "base": base,
+                 "ref": "refs/heads/" + base, "after": cursor}
+    document = graphql(DEPENDENCY_PULL_REQUESTS, variables)
+    repo = (document.get("data") or {}).get("repository") or {}
+    if document.get("errors") or repo.get("nameWithOwner", "").casefold() != (variables["owner"] + "/" + variables["repo"]).casefold():
+        raise ValueError("GitHub could not list dependency pull requests for the configured repository.")
+    base_sha = ((repo.get("ref") or {}).get("target") or {}).get("oid")
+    connection = repo.get("pullRequests") or {}
+    page = connection.get("pageInfo") or {}
+    if (not repo.get("id") or not isinstance(base_sha, str) or not git_reconciliation.SHA.fullmatch(base_sha)
+            or not isinstance(connection.get("nodes"), list) or type(page.get("hasNextPage")) is not bool
+            or (page["hasNextPage"] and (not isinstance(page.get("endCursor"), str)
+                                         or not page["endCursor"] or page["endCursor"] == cursor))):
+        raise ValueError("GitHub returned an incomplete dependency PR page.")
+    rows = []
+    for pr in connection["nodes"]:
+        author = pr.get("author") or {}
+        if (author.get("__typename") == "Bot" and author.get("databaseId") == git_reconciliation.DEPENDABOT_USER_ID
+                and (pr.get("headRepository") or {}).get("id") == repo["id"] and pr["baseRefName"] == base
+                and git_reconciliation.dependabot_ref(pr["headRefName"])):
+            rows.append({"number": pr["number"], "title": pr["title"], "url": pr["url"], "draft": pr["isDraft"],
+                         "headRef": pr["headRefName"], "headSha": pr["headRefOid"]})
+    return {"repositoryId": repo["id"], "base": base, "baseSha": base_sha, "pullRequests": rows,
+            "nextCursor": page["endCursor"] if page["hasNextPage"] else None}
+
+
 def github_context(action, number, config, token, page=1, check_args=None):
     base = "https://api.github.com/repos/" + "/".join(quote(config[k], safe="") for k in ("githubOwner", "githubRepo"))
     headers = {"Accept": "application/vnd.github+json", "X-GitHub-Api-Version": "2022-11-28"}
@@ -386,6 +428,8 @@ def github_context(action, number, config, token, page=1, check_args=None):
         response = fetch("https://api.github.com/graphql", {"api.github.com"}, {**headers, "Content-Type": "application/json"}, payload)
         return json.loads(response[2])
 
+    if action == "github_dependency_pull_requests":
+        return dependency_pull_requests(graphql, config, (check_args or {}).get("cursor"))
     if action == "github_check_logs":
         def window(job_id, offset, size):
             return job_log_window(base, headers, job_id, offset, size)
@@ -536,6 +580,7 @@ def main():
             result = git_reconciliation.preview(GitHub(token), token, git_reconciliation.publication_config(creds),
                                                 request["workspace"], args, source=action == "github_pr_source")
         elif (action == "github_base_branch" and not args or
+              action == "github_dependency_pull_requests" and isinstance(args, dict) and set(args) <= {"cursor"} or
               action in {"github_issue", "github_pull_request"} and {"number"} <= set(args) <= {"number", "page"} or
               action == "github_check_logs" and {"number", "headSha"} <= set(args) <= {"number", "headSha", "runId", "jobId", "page", "offset"}):
             result = github_context(action, args.get("number"), json.loads((creds / "config").read_text()),
