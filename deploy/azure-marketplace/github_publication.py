@@ -14,7 +14,9 @@ import struct
 import sys
 import time
 from pathlib import Path
+from urllib.error import HTTPError
 from urllib.parse import quote
+from urllib.request import Request
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import git_reconciliation as reconciliation
@@ -317,6 +319,28 @@ def complete(db, identifier, fingerprint, receipt):
         return view(lookup(db, identifier))
 
 
+class MissingWorkflowScope(ValueError):
+    """GitHub reported a missing scope before the publisher attempted a write."""
+
+
+def require_workflow_scope(repository, token):
+    # Fine-grained and installation tokens use repository permissions. GitHub enforces
+    # those at the write endpoint. Classic tokens advertise their actual OAuth scopes.
+    if not isinstance(token, str) or not (token.startswith(("ghp_", "gho_")) or re.fullmatch(r"[0-9a-f]{40}", token)):
+        return
+    request = Request("https://api.github.com/repos/" + repository, headers={
+        "Authorization": "Bearer " + token, "Accept": "application/vnd.github+json", "User-Agent": "Symphony-publisher",
+    })
+    try:
+        with GitHub(token).opener.open(request, timeout=10) as response:
+            scopes = response.headers.get("X-OAuth-Scopes")
+    except HTTPError as exc:
+        raise ValueError(f"GitHub could not verify the workflow credential (HTTP {exc.code}).") from None
+    if scopes is not None and "workflow" not in {scope.strip() for scope in scopes.split(",")}:
+        raise MissingWorkflowScope("GitHub reports that the configured token lacks the workflow scope. "
+                                   "Enable workflow on the setup PAT or configured publication token, then retry this request.")
+
+
 def verify_merge_workflows(api, repository, base, pr, details, token, trusted):
     head_sha, base_sha = details["headSha"], details["baseSha"]
     try:
@@ -331,15 +355,19 @@ def verify_merge_workflows(api, repository, base, pr, details, token, trusted):
         with reconciliation.open_plan(repository, pr["head"]["ref"], base, head_sha, base_sha, token, inspect_merge=False) as plan:
             names = plan.git("diff", "--name-only", "--no-renames", "--no-ext-diff", "--no-textconv", "-z", f"{base_sha}...{head_sha}",
                              "--", ":(icase).github/workflows").stdout
-            for name in names.split(b"\0")[:-1]:
-                reconciliation.require_trusted_workflow(name.decode("utf-8", errors="backslashreplace"), trusted)
-        return
-    for change in changes:
-        for key in (("previous_filename", "filename") if change.get("status") == "renamed" else ("filename",)):
-            name = change.get(key)
-            if not isinstance(name, str) or not name:
-                raise ValueError("GitHub returned an incomplete changed path for the reviewed revisions.")
-            reconciliation.require_trusted_workflow(name, trusted)
+            paths = [name.decode("utf-8", errors="backslashreplace") for name in names.split(b"\0")[:-1]]
+    else:
+        paths = []
+        for change in changes:
+            for key in (("previous_filename", "filename") if change.get("status") == "renamed" else ("filename",)):
+                name = change.get(key)
+                if not isinstance(name, str) or not name:
+                    raise ValueError("GitHub returned an incomplete changed path for the reviewed revisions.")
+                paths.append(name)
+    for path in paths:
+        reconciliation.require_trusted_workflow(path, trusted)
+    if any(path in trusted for path in paths):
+        require_workflow_scope(repository, token)
 
 
 def execute(api, manifest, fingerprint, repository, repository_id, base, check_api=None, *, git_token=None, before_push=None, trusted=()):
@@ -358,6 +386,8 @@ def execute(api, manifest, fingerprint, repository, repository_id, base, check_a
     meta = api("GET", root)
     if meta["node_id"] != repository_id or meta["full_name"].casefold() != repository.casefold():
         raise ValueError("GitHub repository identity changed.")
+    if any(row["path"] in trusted for row in d.get("files", d.get("resolutions", []))):
+        require_workflow_scope(repository, git_token)
     issue = manifest["issue"]
     prefix = f"symphony/issue-{issue}-"
     branch = prefix + manifest["id"]
@@ -834,8 +864,8 @@ def publish_once(exported, fingerprint, repository, repository_id, base, api, jo
         try:
             result = execute(api, exported["manifest"], fingerprint, repository, repository_id, base, check_api=api,
                              git_token=getattr(api, "token", None), trusted=trusted)
-        except reconciliation.UntrustedWorkflow:
-            # Merge path checks precede the remote write. A new grant can safely retry this digest.
+        except (reconciliation.UntrustedWorkflow, MissingWorkflowScope):
+            # Path and credential checks precede the remote write. A new grant can safely retry this digest.
             with db:
                 db.execute("DELETE FROM attempts WHERE digest=? AND receipt IS NULL", (fingerprint,))
             raise

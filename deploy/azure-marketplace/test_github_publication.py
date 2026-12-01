@@ -266,6 +266,27 @@ class GithubPublicationTests(unittest.TestCase):
             execute.assert_called_once()
             self.assertEqual(execute.call_args.kwargs["trusted"], {path})
 
+    def test_classic_workflow_scope_is_checked_before_any_remote_mutation(self):
+        path = ".github/workflows/release.yml"
+        claimed = self.approved("update_pull_request", {"number": 9, "headSha": HEAD, "message": "release",
+                                "files": [{"path": path, "text": "name: Release"}]}, {**CONFIG, "trustedWorkflowPaths": [path]})
+        api = Mock(token="ghp_fixture", return_value={"full_name": REPO, "node_id": REPO_ID})
+        response = Mock(headers={"X-OAuth-Scopes": "repo, read:org"})
+        with patch.object(publication, "GitHub") as client:
+            client.return_value.opener.open.return_value = nullcontext(response)
+            args = claimed, claimed["digest"], REPO, REPO_ID, "main", api, self.root / "journal.sqlite"
+            with self.assertRaisesRegex(publication.MissingWorkflowScope, "Enable workflow"):
+                publication.publish_once(*args, trusted={path})
+            api.assert_called_once_with("GET", "/repos/" + REPO)
+            request = client.return_value.opener.open.call_args.args[0]
+            self.assertEqual(request.full_url, "https://api.github.com/repos/" + REPO)
+            response.headers["X-OAuth-Scopes"] = "repo, workflow"
+            publication.require_workflow_scope(REPO, api.token)
+            client.reset_mock()
+            publication.require_workflow_scope(REPO, "github_pat_fixture")
+            publication.require_workflow_scope(REPO, "ghs_fixture")
+            client.assert_not_called()
+
     def test_external_merge_denial_can_retry_without_repeating_a_write(self):
         path = ".github/workflows/release.yml"
         claimed = self.approved("merge_pull_request", {"number": 9, "headSha": HEAD, "baseSha": BASE})
