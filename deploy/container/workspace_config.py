@@ -5,9 +5,15 @@ import json
 import os
 from pathlib import Path
 import re
+import sys
 import tempfile
 import tomllib
 from urllib.parse import urlsplit
+
+# Use the same path policy as the Marketplace publisher in the image and source checkout.
+host_bundle = Path(__file__).resolve().parent / "marketplace-host"
+sys.path.insert(0, str(host_bundle if host_bundle.is_dir() else Path(__file__).resolve().parents[1] / "azure-marketplace"))
+from git_reconciliation import trusted_workflow_paths
 
 WORKTREES = Path("/var/lib/symphony/workspaces/worktrees")
 CATALOG = Path(os.environ.get("SYMPHONY_TOOL_CATALOG", "/config/tools/tool-catalog.json"))
@@ -58,8 +64,11 @@ def read_catalog(path=CATALOG):
 
 
 def validate_catalog(catalog):
-    if not isinstance(catalog, dict) or set(catalog) != {"mcpServers", "webHosts"} or not isinstance(catalog["mcpServers"], dict):
+    required = {"mcpServers", "webHosts"}
+    if (not isinstance(catalog, dict) or not required <= catalog.keys() <= required | {"trustedWorkflowPaths"}
+            or not isinstance(catalog["mcpServers"], dict)):
         raise ValueError("Supply mcpServers and webHosts in the tool catalog.")
+    trusted_workflow_paths(catalog)
     servers = catalog["mcpServers"]
     for name, server in servers.items():
         if not re.fullmatch(r"[a-z][a-z0-9_]{0,47}", name) or name in RESERVED:
@@ -196,7 +205,6 @@ def validate_instance(text, baseline, catalog):
 
 
 if __name__ == "__main__":
-    import sys
     if sys.argv[1:] == ["--upgrade-default-instructions"]:
         upgrade_default_instructions(Path(os.environ["CODEX_HOME"]) / "config.toml", BASELINE)
         sys.exit(0)

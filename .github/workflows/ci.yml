@@ -44,6 +44,7 @@ jobs:
           "$RUNNER_TEMP/dashboard-browser/bin/python" tests/dashboard/verify-codex-account.py
           "$RUNNER_TEMP/dashboard-browser/bin/python" tests/dashboard/verify-project-colour.py
           "$RUNNER_TEMP/dashboard-browser/bin/python" tests/dashboard/verify-updates.py
+          "$RUNNER_TEMP/dashboard-browser/bin/python" tests/dashboard/verify-trusted-workflows.py
 
       - name: Build and smoke-test the Symphony Linux container
         if: runner.os == 'Linux'

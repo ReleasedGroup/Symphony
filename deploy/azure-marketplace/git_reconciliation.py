@@ -1,5 +1,6 @@
 """Inspect an owned PR's three-way merge and advance its head to a resolved two-parent commit."""
 import base64
+import json
 from contextlib import contextmanager
 import os
 import re
@@ -14,14 +15,50 @@ TEXT_LIMIT = 256 * 1024
 SUPPORTED_CONFLICTS = {"CONFLICT (contents)", "CONFLICT (modify/delete)", "CONFLICT (binary)"}
 
 
+WORKFLOW_DIRECTORY = ".github/workflows"
+WORKFLOW_FILE = re.compile(r"\.github/workflows/[A-Za-z0-9_. -]+\.ya?ml")
+
+
 class RefRejected(ValueError):
     """The remote returned a definite rejection for the one ref we tried to update."""
 
 
-def editable_path(path):
+class UntrustedWorkflow(ValueError):
+    """The operator's current path policy denied a proposed GitHub write."""
+
+
+def trusted_workflow_paths(catalog):
+    paths = catalog.get("trustedWorkflowPaths", [])
+    if (not isinstance(paths, list)
+            or any(not isinstance(p, str) or len(p) > 512 or not WORKFLOW_FILE.fullmatch(p) for p in paths)
+            or len(set(paths)) != len(paths)):
+        raise ValueError("Trusted workflows must be distinct, exact .yml or .yaml paths directly under .github/workflows/.")
+    return frozenset(paths)
+
+
+def publication_config(credentials):
+    config = json.loads((credentials / "config").read_bytes())
+    path = credentials / "catalog"
+    catalog = json.loads(path.read_bytes()) if path.is_file() else {}
+    # Only the operator catalog carried by systemd can grant workflow publication.
+    config["trustedWorkflowPaths"] = catalog.get("trustedWorkflowPaths", [])
+    return config
+
+
+def workflow_path(path):
+    return isinstance(path, str) and (path.casefold() == WORKFLOW_DIRECTORY
+                                       or path.casefold().startswith(WORKFLOW_DIRECTORY + "/"))
+
+
+def require_trusted_workflow(path, trusted):
+    if workflow_path(path) and path not in trusted:
+        raise UntrustedWorkflow(f"Workflow path {path!r} is protected. Add its exact path to Trusted workflows in the operator tool catalog.")
+
+
+def editable_path(path, trusted=()):
     return (isinstance(path, str) and bool(re.fullmatch(r"[A-Za-z0-9_. /-]{1,512}", path))
             and all(part.casefold() not in {"", ".", "..", ".git", ".codex", ".agents"} for part in path.split("/"))
-            and not path.casefold().startswith(".github/workflows/"))
+            and (not workflow_path(path) or path in trusted))
 
 
 def owned_branch(pr, repository_id, base, issue, head_sha, *, allow_closed=False):
@@ -38,14 +75,15 @@ def owned_branch(pr, repository_id, base, issue, head_sha, *, allow_closed=False
     return branch
 
 
-def validate_resolutions(rows):
+def validate_resolutions(rows, trusted=()):
     if not isinstance(rows, list) or len(rows) > 32:
         raise ValueError("Supply up to 32 conflict resolutions.")
     seen = set()
     for row in rows:
         if not isinstance(row, dict) or set(row) not in ({"path", "text"}, {"path", "take"}):
             raise ValueError("Resolve each path with UTF-8 text or take its head or base version.")
-        if not editable_path(row["path"]) or row["path"] in seen:
+        require_trusted_workflow(row["path"], trusted)
+        if not editable_path(row["path"], trusted) or row["path"] in seen:
             raise ValueError("Invalid, duplicate or protected resolution path.")
         seen.add(row["path"])
         if "take" in row and row["take"] not in ("head", "base"):
@@ -59,10 +97,11 @@ def validate_resolutions(rows):
 
 
 class MergePlan:
-    def __init__(self, directory, env, head, base, timeout=110):
+    def __init__(self, directory, env, head, base, timeout=110, *, trusted=()):
         self.directory, self.env = directory, env
         self.head, self.base = head, base
         self.deadline = time.monotonic() + timeout
+        self.trusted = trusted
 
     def git(self, *args, data=None, accepted=(0,), env=None):
         try:
@@ -110,7 +149,7 @@ class MergePlan:
         if len(self.conflicts) > 32:
             self.unsupported.add("more than 32 conflicted paths")
         for path, stages in self.conflicts.items():
-            if not editable_path(path) or any(mode not in REGULAR for mode, _ in stages.values()):
+            if not editable_path(path, self.trusted) or any(mode not in REGULAR for mode, _ in stages.values()):
                 self.unsupported.add("protected path or non-regular file")
 
     def preview(self, path=None, side="merged"):
@@ -118,7 +157,7 @@ class MergePlan:
                    "unsupported": sorted(self.unsupported)}
         if path is None:
             return summary
-        if path not in self.conflicts or not editable_path(path) or side not in ("merged", "ancestor", "head", "base"):
+        if path not in self.conflicts or not editable_path(path, self.trusted) or side not in ("merged", "ancestor", "head", "base"):
             raise ValueError("Choose a reported conflict path and a valid side.")
         stage = self.conflicts[path]
         if any(mode not in REGULAR for mode, _ in stage.values()):
@@ -195,7 +234,7 @@ class MergePlan:
                 "nextOffset": offset + 50 if len(rows) > offset + 50 else None}
 
     def resolve(self, resolutions, number, base_name, created):
-        validate_resolutions(resolutions)
+        validate_resolutions(resolutions, self.trusted)
         if self.unsupported:
             raise ValueError("This merge needs a structural or protected-file resolution: " + ", ".join(sorted(self.unsupported)))
         if set(self.conflicts) != {row["path"] for row in resolutions}:
@@ -240,7 +279,7 @@ class MergePlan:
 
 
 @contextmanager
-def open_plan(repository, branch, base_name, head, base, token, timeout=110, *, inspect_merge=True):
+def open_plan(repository, branch, base_name, head, base, token, timeout=110, *, inspect_merge=True, trusted=()):
     if (not re.fullmatch(r"[A-Za-z0-9-]+/[A-Za-z0-9_.-]+", repository) or repository.split("/")[1] in (".", "..")
             or not re.fullmatch(r"symphony/issue-[1-9][0-9]*-[0-9a-f]{32}", branch) or branch == base_name
             or not SHA.fullmatch(head) or not SHA.fullmatch(base)):
@@ -257,7 +296,7 @@ def open_plan(repository, branch, base_name, head, base, token, timeout=110, *, 
         for name in ("https_proxy", "HTTPS_PROXY", "no_proxy", "NO_PROXY"):
             if name in os.environ:
                 env[name] = os.environ[name]
-        plan = MergePlan(directory, env, head, base, timeout)
+        plan = MergePlan(directory, env, head, base, timeout, trusted=trusted)
         plan.git("init", "--bare", "--quiet")
         plan.git("check-ref-format", "refs/heads/" + base_name)
         plan.git("remote", "add", "origin", url)
@@ -285,5 +324,6 @@ def preview(api, token, config, workspace, args, *, source=False):
     branch = owned_branch(pr, identity["node_id"], base_name, workspace, args["headSha"])
     if api("GET", root + "/git/ref/heads/" + quote(base_name, safe="/"))["object"]["sha"] != args["baseSha"]:
         raise ValueError("The configured base moved. Read github_base_branch again.")
-    with open_plan(repo, branch, base_name, args["headSha"], args["baseSha"], token, timeout=45, inspect_merge=not source) as plan:
+    with open_plan(repo, branch, base_name, args["headSha"], args["baseSha"], token, timeout=45, inspect_merge=not source,
+                   trusted=trusted_workflow_paths(config)) as plan:
         return plan.source(args) if source else plan.preview(args.get("path"), args.get("side", "merged"))

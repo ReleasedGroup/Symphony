@@ -130,6 +130,8 @@ Use **TOML source** to edit the service account’s `config.toml` directly, incl
 
 Open **Configuration** for workflow YAML and instructions, the host’s `appsettings.json`, and the Marketplace tool catalog. Switching files keeps unsaved drafts. Leave masked credentials at their original keys to preserve their values. If another operator saves first, copy your draft and reload the current file before reapplying it.
 
+For an Azure Marketplace project that maintains its own GitHub Actions, choose **Configuration → tool-catalog.json → Trusted workflows**. Enter one full workflow path per line, such as `.github/workflows/cd-release.yml`. Choose **Apply to draft**, then **Save changes**. Workers can publish those files on their assigned PRs using the configured repository credential. Give that credential workflow write access. Clear the list and save to protect every workflow again.
+
 `tracker.api_key` supports `$ENV_VAR` indirection. Symphony validates that required secrets exist without logging their values.
 
 If you see `missing_tracker_api_key`, the workflow value usually looks correct and the problem is that the current host process does not have the referenced environment variable. This often happens when:

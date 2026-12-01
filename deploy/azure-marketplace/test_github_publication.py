@@ -29,8 +29,8 @@ class GithubPublicationTests(unittest.TestCase):
     def propose(self, action, details, key="test-request"):
         return publication.propose(self.db, "11", key, action, details, CONFIG, "generation-one")
 
-    def approved(self, action, details):
-        status = self.propose(action, details)
+    def approved(self, action, details, config=CONFIG):
+        status = publication.propose(self.db, "11", "test-request", action, details, config, "generation-one")
         record = status["id"], status["digest"]
         publication.transition(self.db, *record, "pending", "approved", repository_id=REPO_ID)
         publication.transition(self.db, *record, "approved", "requested", workspace="11")
@@ -93,6 +93,8 @@ class GithubPublicationTests(unittest.TestCase):
                 return {"data": {"node": {"pullRequest": {"headRefOid": HEAD, "baseRef": {"target": {"oid": BASE}},
                     "isDraft": False, "mergeable": "MERGEABLE", "mergeStateStatus": "CLEAN",
                     "commits": {"nodes": [{"commit": {"oid": HEAD, "statusCheckRollup": {"state": "SUCCESS"}}}]}}}}}
+            if path == f"/repos/{REPO}/compare/{BASE}...{HEAD}?per_page=1":
+                return {"files": [{"filename": "obsolete.txt", "status": "removed"}, {"filename": "image.bin", "status": "added"}]}
             if method == "PUT" and path.endswith("/pulls/24/merge"):
                 writes.append("merge")
                 return {"merged": True, "sha": MERGE}
@@ -219,6 +221,106 @@ class GithubPublicationTests(unittest.TestCase):
                 "merge_pull_request", {"number": 9, "headSha": HEAD, "baseSha": BASE, "force": True}
             )
 
+    def test_catalog_owns_trust_and_revocation_blocks_pending_file_changes(self):
+        path = ".github/workflows/cd-release.yml"
+        config = {**CONFIG, "trustedWorkflowPaths": [path]}
+        (self.root / "config").write_text(json.dumps(config))
+        def policy():
+            return publication.reconciliation.publication_config(self.root)
+        self.assertEqual(policy()["trustedWorkflowPaths"], [])
+        (self.root / "catalog").write_text(json.dumps({"trustedWorkflowPaths": [path]}))
+        files = [{"path": path, "text": "name: Release"}, {"path": "README.md", "text": "Release notes"}]
+        cases = [
+            ("publish_pull_request", {"baseSha": BASE, "message": "release", "title": "Release", "body": "Changes", "files": files}),
+            ("update_pull_request", {"number": 9, "headSha": HEAD, "message": "release", "files": files}),
+            ("reconcile_pull_request", {"number": 9, "baseSha": BASE, "headSha": HEAD, "resolutions": [{"path": path, "take": "head"}]}),
+        ]
+        for other in (".github/workflows/deploy.yml", ".GITHUB/WORKFLOWS/cd-release.yml", ".git/config", ".codex/config.toml"):
+            with self.subTest(path=other), self.assertRaises(ValueError):
+                publication.validate("update_pull_request", {**cases[1][1], "files": [{"path": other, "text": None}]}, {path})
+        requests = [publication.propose(self.db, "11", action, action, details, policy(), "generation-one")
+                    for action, details in cases]
+        (self.root / "catalog").write_text("{}")
+        api = Mock()
+        for req in requests:
+            with self.assertRaisesRegex(ValueError, "protected"):
+                publication.execute_approved(self.db, req["id"], req["digest"], "11", policy(), "test-writer",
+                                             lambda _: api, automatic=True)
+            self.assertEqual(publication.lookup(self.db, req["id"])["state"], "pending")
+        api.assert_not_called()
+        self.assertEqual(self.db.execute("SELECT COUNT(*) FROM repository_bindings").fetchone()[0], 0)
+
+    def test_external_publisher_can_retry_denied_workflow_after_an_explicit_grant(self):
+        path = ".github/workflows/release.yaml"
+        config = {**CONFIG, "trustedWorkflowPaths": [path]}
+        claimed = self.approved("update_pull_request", {"number": 9, "headSha": HEAD, "message": "release",
+                                                        "files": [{"path": path, "text": "name: Release"}]}, config)
+        journal = self.root / "writer.sqlite"
+        args = claimed, claimed["digest"], REPO, REPO_ID, "main", Mock(), journal
+        with patch.object(publication, "execute", return_value={"number": 9, "headSha": MERGE}) as execute:
+            with self.assertRaisesRegex(ValueError, "protected"):
+                publication.publish_once(*args)
+            execute.assert_not_called()
+            receipt = publication.publish_once(*args, trusted={path})
+            self.assertEqual(publication.publish_once(*args), receipt)
+            execute.assert_called_once()
+            self.assertEqual(execute.call_args.kwargs["trusted"], {path})
+
+    def test_external_merge_denial_can_retry_without_repeating_a_write(self):
+        path = ".github/workflows/release.yml"
+        claimed = self.approved("merge_pull_request", {"number": 9, "headSha": HEAD, "baseSha": BASE})
+        meta = {"node_id": REPO_ID, "full_name": REPO, "allow_squash_merge": True}
+        pr = {"html_url": "https://github.com/example/fixture/pull/9", "state": "open", "draft": False,
+              "mergeable": True, "mergeable_state": "clean",
+              "base": {"ref": "main", "repo": meta}, "head": {"ref": BRANCH, "repo": meta, "sha": HEAD}}
+        writes = []
+        def api(method, url, body=None):
+            if method == "PUT":
+                writes.append(body)
+                return {"merged": True, "sha": MERGE}
+            if url == "/graphql":
+                return {"data": {"node": {"pullRequest": {"headRefOid": HEAD, "baseRef": {"target": {"oid": BASE}},
+                    "isDraft": False, "mergeable": "MERGEABLE", "mergeStateStatus": "CLEAN",
+                    "commits": {"nodes": [{"commit": {"oid": HEAD, "statusCheckRollup": {"state": "SUCCESS"}}}]}}}}}
+            root = "/repos/" + REPO
+            return {root: meta, root + "/pulls/9": pr, root + "/git/ref/heads/main": {"object": {"sha": BASE}},
+                    root + f"/compare/{BASE}...{HEAD}?per_page=1": {"files": [{"filename": path}]}}[url]
+        args = claimed, claimed["digest"], REPO, REPO_ID, "main", api, self.root / "journal.sqlite"
+        with self.assertRaisesRegex(ValueError, "protected"):
+            publication.publish_once(*args)
+        self.assertEqual(writes, [])
+        result = publication.publish_once(*args, trusted={path})
+        self.assertEqual(result["mergeSha"], MERGE)
+        self.assertEqual(publication.publish_once(*args), result)
+        self.assertEqual(writes, [{"sha": HEAD, "merge_method": "squash"}])
+
+    def test_merge_checks_both_workflow_names_at_immutable_revisions(self):
+        old, new = ".github/workflows/release.yml", ".github/workflows/nightly.yaml"
+        pr = {"head": {"ref": BRANCH}, "changed_files": 1}
+        details = {"headSha": HEAD, "baseSha": BASE}
+        api = Mock(return_value={"files": [{"filename": new, "previous_filename": old, "status": "renamed"}]})
+        for grant in (set(), {old}, {new}):
+            with self.subTest(grant=grant), self.assertRaisesRegex(ValueError, "protected"):
+                publication.verify_merge_workflows(api, REPO, "main", pr, details, "writer", grant)
+        publication.verify_merge_workflows(api, REPO, "main", pr, details, "writer", {old, new})
+        api.assert_called_with("GET", f"/repos/{REPO}/compare/{BASE}...{HEAD}?per_page=1")
+
+    def test_large_or_unavailable_comparison_uses_a_pinned_git_diff(self):
+        workflow = ".github/workflows/hidden.yml"
+        pr = {"head": {"ref": BRANCH}, "changed_files": 301}
+        details = {"headSha": HEAD, "baseSha": BASE}
+        plan = Mock()
+        plan.git.return_value.stdout = workflow.encode() + b"\0"
+        for api in (Mock(return_value={"files": [{"filename": "README"}] * 300}),
+                    Mock(return_value={"files": []}), Mock(side_effect=ValueError("GitHub response too large"))):
+            with patch.object(publication.reconciliation, "open_plan", return_value=nullcontext(plan)) as opened:
+                with self.assertRaisesRegex(ValueError, "protected"):
+                    publication.verify_merge_workflows(api, REPO, "main", pr, details, "writer", set())
+                opened.assert_called_once_with(REPO, BRANCH, "main", HEAD, BASE, "writer", inspect_merge=False)
+                publication.verify_merge_workflows(api, REPO, "main", pr, details, "writer", {workflow})
+        self.assertIn(f"{BASE}...{HEAD}", plan.git.call_args.args)
+        self.assertIn("--no-renames", plan.git.call_args.args)
+
     def test_native_writer_retries_share_one_claim_and_receipt(self):
         request = self.propose("create_issue", {"title": "Fixture", "body": "Details"})
         args = self.db, request["id"], request["digest"], "11", CONFIG, "fixture-token"
@@ -294,7 +396,7 @@ class GithubPublicationTests(unittest.TestCase):
 
         def apply(candidate, base=BASE, repo_id=REPO_ID):
             api = Mock(
-                side_effect=[meta, candidate, {"object": {"sha": base}}, {"merged": True, "sha": MERGE}]
+                side_effect=[meta, candidate, {"object": {"sha": base}}, {"files": [{"filename": "src/app.cs"}]}, {"merged": True, "sha": MERGE}]
             )
             self.last_api = api
             return publication.execute(api, manifest, claimed["digest"], REPO, repo_id, "main")
@@ -340,6 +442,7 @@ class GithubPublicationTests(unittest.TestCase):
                             "oid": pr["head"]["sha"], "statusCheckRollup": {"state": check_state}}}]}}}}}
             return {root: {"node_id": REPO_ID, "full_name": REPO, "allow_squash_merge": True},
                     root + "/issues/11": {"number": 11, "state": "open"}, root + "/pulls/9": pr,
+                    root + f"/compare/{BASE}...{pr['head']['sha']}?per_page=1": {"files": [{"filename": "src/app.cs"}]},
                     root + "/git/ref/heads/main": {"object": {"sha": BASE}}}[path]
 
         def resume(workspace="11", generation="generation-one", policy=config):
@@ -468,7 +571,7 @@ class GithubPublicationTests(unittest.TestCase):
             self.assertEqual(repaired, submit("repair-head", "reconcile_pull_request", rows))
             self.assertEqual((repaired["state"], repaired["receipt"]["headSha"]), ("applied", MERGE))
             self.assertEqual(publication.lookup(self.db, old["id"])["state"], "stale")
-            opened.assert_called_once_with(REPO, BRANCH, "main", HEAD, BASE, "writer")
+            opened.assert_called_once_with(REPO, BRANCH, "main", HEAD, BASE, "writer", trusted=frozenset())
             plan.push.assert_called_once()
 
     def test_competing_publish_keys_cannot_create_another_open_issue_pr(self):

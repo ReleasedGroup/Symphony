@@ -1015,6 +1015,8 @@ Restore and execution share a 15-minute deadline. A restore error ends the check
 
 For a failed check on an assigned PR, Codex can read the configured repository's current base and published PR head at their observed Git SHAs. The repository context service lists changed paths, browses directories and reads individual files independently of merge conflicts. It verifies the repository, issue branch and both remote refs. A moved ref requires a fresh read. Hosted checks verify the repaired PR revision.
 
+The Marketplace publisher protects GitHub Actions workflows by default. An operator may allow individual YAML files directly under `.github/workflows/` in the installed repository using the instance tool catalog's `trustedWorkflowPaths` list. File changes and conflict resolutions require an exact path match. The publisher checks the current grant before executing a pending action. Before merging it checks the full change between the observed base and head, including both paths of a rename. The GitHub integration must have permission to write workflows. Issue-local Codex settings cannot change these grants.
+
 ## 10. Agent Runner Protocol (Coding Agent Integration)
 
 This section defines the language-neutral contract for integrating a coding agent app-server.

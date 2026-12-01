@@ -50,7 +50,7 @@ function guidance(key, entry) {
   if (key === "codex") return entry?.managed ?
     "Choose a model and reasoning level, edit the instance TOML or add an MCP from the tool catalog. The deployment supplies the provider and sandbox." :
     "Choose a model and reasoning level, edit the service account’s TOML or add an HTTPS MCP server.";
-  if (key === "tools") return "Register HTTPS MCP endpoints and their allowed tools, and the hosts workers may read. Changes apply to subsequent tool calls and sessions.";
+  if (key === "tools") return "Choose the MCP tools and web hosts workers can use, and the GitHub Actions workflows they can publish.";
   if (key === "host") return entry?.managed ?
     "Set logging levels, coordination lease TTL and runtime defaults. Restart Symphony to apply startup settings. Azure supplies identity, storage and HTTP binding." :
     "Set host options, logging, storage and coordination. Environment overrides take precedence. Restart Symphony to apply startup settings.";
@@ -80,9 +80,10 @@ function draw() {
     ${active === "workflow" && entry?.original ? `<div class="segment" aria-label="Workflow sections">
       <button data-part="frontMatterText" aria-pressed="${field === "frontMatterText"}">Workflow YAML</button>
       <button data-part="promptTemplate" aria-pressed="${field === "promptTemplate"}">Worker instructions</button></div>` : ""}
-    ${entry?.original ? `<div class="${active === "codex" ? "source-toolbar" : "sr-only"}"><label for="config-source">${label}</label>
+    ${entry?.original ? `<div class="${["codex", "tools"].includes(active) ? "source-toolbar" : "sr-only"}"><label for="config-source">${label}</label>
       ${active === "codex" && !entry.readOnly ? `<div class="source-actions"><button class="button" data-edit="model" ${entry.busy ? "disabled" : ""}>${icon("adjustments-horizontal")} Model and reasoning</button>
-        <button class="button" data-edit="mcp" ${entry.busy ? "disabled" : ""}>${icon("plug")} Add MCP server</button></div>` : ""}</div>
+        <button class="button" data-edit="mcp" ${entry.busy ? "disabled" : ""}>${icon("plug")} Add MCP server</button></div>` : ""}
+      ${active === "tools" && !entry.readOnly ? `<button class="button" data-edit="trust-workflows" aria-haspopup="dialog" ${entry.busy ? "disabled" : ""}>${icon("git-branch")} Trusted workflows</button>` : ""}</div>
       <textarea id="config-source" class="source" spellcheck="false" autocapitalize="off" autocomplete="off" ${entry.busy || entry.readOnly ? "readonly" : ""}>
 ${html(entry.draft[field])}</textarea>
       <div class="editor-meta"><span>${icon("git-branch")} Revision <code>${html(revision?.slice(0, 9).toLowerCase() || "unknown")}</code></span>
@@ -163,6 +164,7 @@ document.addEventListener("click", event => {
   if (action === "save" || action === "validate") void write(active, action === "validate");
   if (action === "mcp" || action === "model") void editCodexDraft(action);
   if (action === "report") void reporting();
+  if (action === "trust-workflows") editTrustedWorkflows();
 });
 
 async function editCodexDraft(action) {
@@ -181,6 +183,62 @@ async function editCodexDraft(action) {
   source.focus();
   source.setSelectionRange(source.value.length, source.value.length);
   source.scrollTop = source.scrollHeight;
+}
+
+function editTrustedWorkflows() {
+  const entry = entries.get("tools");
+  if (active !== "tools" || !entry?.draft || entry.readOnly || entry.busy) return;
+  const original = entry.draft.text;
+  let catalog;
+  try {
+    catalog = JSON.parse(original);
+    if (!catalog || Array.isArray(catalog) || typeof catalog !== "object" ||
+        ("trustedWorkflowPaths" in catalog && !Array.isArray(catalog.trustedWorkflowPaths))) throw new Error();
+  } catch {
+    entry.error = true; entry.message = "Correct the tool catalog JSON before editing trusted workflows.";
+    chrome(); return;
+  }
+
+  const dialog = document.createElement("dialog");
+  dialog.className = "mcp-dialog";
+  dialog.setAttribute("aria-labelledby", "trusted-workflow-title");
+  dialog.innerHTML = `<form><h2 id="trusted-workflow-title">Trusted workflows</h2>
+    <p>Workers can publish and merge changes to each listed GitHub Actions workflow in this repository.</p>
+    <fieldset class="mcp-fields"><label for="trusted-workflow-paths">Workflow paths</label>
+      <textarea id="trusted-workflow-paths" rows="4" spellcheck="false" autocapitalize="off"
+        aria-describedby="trusted-workflow-hint" placeholder=".github/workflows/cd-release.yml"></textarea>
+      <small id="trusted-workflow-hint">Enter one exact YAML path per line. An empty list blocks workflow changes.
+        The repository credential needs permission to write workflows.</small></fieldset>
+    <p role="status"></p><div class="editor-actions"><button class="button" type="button">Cancel</button>
+      <button class="button primary" type="submit">Apply to draft</button></div></form>`;
+  const paths = dialog.querySelector("textarea"), apply = dialog.querySelector("[type=submit]");
+  paths.value = (catalog.trustedWorkflowPaths || []).join("\n");
+  dialog.querySelector("[type=button]").onclick = () => dialog.close();
+  dialog.querySelector("form").onsubmit = async event => {
+    event.preventDefault();
+    if (apply.disabled) return;
+    const changed = paths.value.split(/\r?\n/).map(line => line.trim()).filter(Boolean);
+    if (JSON.stringify(changed) === JSON.stringify(catalog.trustedWorkflowPaths || [])) {
+      dialog.close(); return;
+    }
+    apply.disabled = true; paths.readOnly = true;
+    const status = dialog.querySelector("[role=status]");
+    status.textContent = "Validating workflow paths…";
+    const text = JSON.stringify({ ...catalog, trustedWorkflowPaths: changed }, null, 2) + "\n";
+    try {
+      const result = await send(endpoint("tools") + "/validate", "POST", { text, expectedRevision: entry.original.revision });
+      if (result.valid === false) throw new Error(result.error.message);
+      if (!dialog.open || active !== "tools" || entries.get("tools") !== entry || entry.draft.text !== original) return;
+      el("config-source").value = text;
+      changeSource(text);
+      entry.message = "Trusted workflows updated in the draft. Save changes to apply them.";
+      chrome(); dialog.close();
+    } catch (error) { status.textContent = error.message; }
+    finally { apply.disabled = false; paths.readOnly = false; }
+  };
+  document.body.append(dialog);
+  dialog.addEventListener("close", () => dialog.remove(), { once: true });
+  dialog.showModal();
 }
 
 async function reporting() {

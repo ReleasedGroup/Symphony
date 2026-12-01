@@ -533,7 +533,7 @@ def main():
             if not isinstance(args, dict) or not {"number", "headSha", "baseSha"} <= set(args) <= allowed:
                 raise ValueError("Supply the current PR number, head and base revisions.")
             token = (creds / "github").read_text().strip()
-            result = git_reconciliation.preview(GitHub(token), token, json.loads((creds / "config").read_text()),
+            result = git_reconciliation.preview(GitHub(token), token, git_reconciliation.publication_config(creds),
                                                 request["workspace"], args, source=action == "github_pr_source")
         elif (action == "github_base_branch" and not args or
               action in {"github_issue", "github_pull_request"} and {"number"} <= set(args) <= {"number", "page"} or

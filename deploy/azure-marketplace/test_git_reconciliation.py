@@ -151,6 +151,16 @@ class ReconciliationTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             plan.resolve([], 1, "main", 1700000000)
 
+    def test_trusted_workflow_conflict_can_be_previewed_and_resolved(self):
+        path = ".github/workflows/release.yml"
+        plan = self.diverge({path: "name: Base"}, {path: "name: Head"})
+        trusted_plan = MergePlan(self.bare, self.env, plan.head, plan.base, trusted={path})
+        trusted_plan.inspect()
+        self.assertEqual(trusted_plan.preview()["unsupported"], [])
+        self.assertEqual(trusted_plan.preview(path, "head")["file"]["text"], "name: Head")
+        repaired = trusted_plan.resolve([{"path": path, "text": "name: Release"}], 12, "main", 1700000000)
+        self.assertEqual(self.git(self.bare, "show", repaired + ":" + path), "name: Release")
+
     def test_forks_other_issues_and_unreviewed_revisions_cannot_be_reconciled(self):
         repo = {"node_id": "R_repo"}
         pr = {"state": "open", "head": {"repo": repo, "sha": self.ancestor, "ref": self.branch},
