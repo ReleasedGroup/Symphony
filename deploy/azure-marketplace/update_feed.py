@@ -1,0 +1,142 @@
+"""Discover and authenticate public Symphony GitHub releases before using their image."""
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import subprocess
+import tempfile
+from urllib.request import Request, urlopen
+from urllib.error import HTTPError
+
+REPO = "ReleasedGroup/Symphony"
+REGISTRY = "ghcr.io/releasedgroup/symphony-marketplace"
+API = "https://api.github.com/repos/" + REPO
+DOWNLOAD = "https://github.com/" + REPO + "/releases/download/"
+WORKFLOW = "https://github.com/" + REPO + "/.github/workflows/release-packages.yml"
+ISSUER = "https://token.actions.githubusercontent.com"
+MANIFEST = "symphony-update.json"
+SIGNATURE = "symphony-update.sigstore.json"
+COSIGN_VERSION = "v3.1.6"
+COSIGN_SHA256 = "318a99ade4156a0c4113aa983b46c0a0830fa7896a096c63121ee47b610a94c6"
+STABLE = re.compile(r"v(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)", re.ASCII)
+DIGEST = re.compile(r"[0-9a-f]{64}")
+LIMIT = 1024 * 1024
+
+
+def version(tag):
+    match = STABLE.fullmatch(tag) if isinstance(tag, str) and len(tag) <= 48 else None
+    if not match:
+        raise ValueError("Expected a stable vMAJOR.MINOR.PATCH release.")
+    return tuple(map(int, match.groups()))
+
+
+def fetch(url, limit=LIMIT):
+    request = Request(url, headers={"User-Agent": "Symphony-Marketplace-Updater", "Accept": "application/json"})
+    with urlopen(request, timeout=25) as response:
+        content = response.read(limit + 1)
+    if len(content) > limit:
+        raise ValueError("The release response exceeded its size limit.")
+    return content
+
+
+def published(row):
+    tag = row.get("tag_name")
+    return not row.get("draft", True) and not row.get("prerelease", True) and isinstance(tag, str) and STABLE.fullmatch(tag)
+
+
+def discover(installed, channel, get=fetch):
+    current = version(installed)
+    if channel != "patch":
+        row = json.loads(get(API + "/releases/latest"))
+        return row["tag_name"] if published(row) and version(row["tag_name"]) > current else None
+
+    # Scan tags for the installed major/minor line even after a newer line becomes latest.
+    # Payloads for release lists include every binary asset. Matching refs are much smaller.
+    prefix = f"v{current[0]}.{current[1]}."
+    refs = json.loads(get(API + "/git/matching-refs/tags/" + prefix, 8 * LIMIT))
+    tags = [ref["ref"].removeprefix("refs/tags/") for ref in refs]
+    eligible = (t for t in tags if STABLE.fullmatch(t) and version(t)[:2] == current[:2] and version(t) > current)
+    for tag in sorted(eligible, key=version, reverse=True):
+        try:
+            row = json.loads(get(API + "/releases/tags/" + tag))
+        except HTTPError as error:
+            if error.code == 404:
+                continue
+            raise
+        if published(row) and row["tag_name"] == tag:
+            return tag
+    return None
+
+
+def validate_manifest(data, tag):
+    version(tag)
+    image = data.get("image", "")
+    files = data.get("hostFiles")
+    if (data.get("schema") != 1 or data.get("version") != tag
+            or not re.fullmatch(re.escape(REGISTRY) + r"@sha256:[0-9a-f]{64}", image)
+            or not re.fullmatch(r"[0-9a-f]{40}", data.get("revision", ""))):
+        raise ValueError("The signed manifest does not describe the requested Symphony image.")
+    if not isinstance(files, dict) or "bootstrap.sh" not in files or not 1 <= len(files) <= 128:
+        raise ValueError("The release has no valid host file manifest.")
+    for name, digest in files.items():
+        if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,127}", name) or not DIGEST.fullmatch(digest):
+            raise ValueError("Invalid host file entry in the signed release.")
+    return data
+
+
+def verifier(directory):
+    directory = Path(directory)
+    directory.mkdir(parents=True, exist_ok=True)
+    binary = directory / ("cosign-" + COSIGN_VERSION)
+    if binary.exists():
+        with binary.open("rb") as file:
+            if hashlib.file_digest(file, "sha256").hexdigest() == COSIGN_SHA256:
+                return binary
+    url = f"https://github.com/sigstore/cosign/releases/download/{COSIGN_VERSION}/cosign-linux-amd64"
+    with tempfile.NamedTemporaryFile(dir=directory, delete=False) as tmp:
+        path = Path(tmp.name)
+    try:
+        digest = hashlib.sha256()
+        total = 0
+        with urlopen(url, timeout=60) as response, path.open("wb") as out:
+            while chunk := response.read(LIMIT):
+                total += len(chunk)
+                if total > 200 * LIMIT:
+                    raise ValueError("Signature verifier exceeded its size limit.")
+                digest.update(chunk)
+                out.write(chunk)
+        if digest.hexdigest() != COSIGN_SHA256:
+            raise ValueError("Signature verifier checksum did not match the pinned distribution.")
+        path.chmod(0o755)
+        os.replace(path, binary)
+    finally:
+        path.unlink(missing_ok=True)
+    return binary
+
+
+def authenticate(tag, directory):
+    version(tag)
+    with tempfile.TemporaryDirectory(dir=directory) as tmp:
+        manifest, bundle = (Path(tmp) / name for name in (MANIFEST, SIGNATURE))
+        for path in (manifest, bundle):
+            path.write_bytes(fetch(DOWNLOAD + tag + "/" + path.name))
+        verify_signature(verifier(directory), tag, manifest, bundle)
+        return validate_manifest(json.loads(manifest.read_bytes()), tag)
+
+
+def verify_signature(binary, tag, manifest, bundle):
+    version(tag)
+    verify = [str(binary), "verify-blob", "--bundle", str(bundle),
+              "--certificate-identity", WORKFLOW + "@refs/tags/" + tag,
+              "--certificate-oidc-issuer", ISSUER, str(manifest)]
+    result = subprocess.run(verify, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=120)
+    if result.returncode:
+        raise ValueError("Release signature did not verify against Symphony's tagged GitHub release workflow.")
+
+
+if __name__ == "__main__":
+    import argparse
+    parser = argparse.ArgumentParser(description="Install the pinned Sigstore verifier for this release workflow.")
+    parser.add_argument("directory", type=Path)
+    print(verifier(parser.parse_args().directory))

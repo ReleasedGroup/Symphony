@@ -11,7 +11,8 @@ import zipfile
 ROOT = Path(__file__).resolve().parent
 HOST_COMPONENTS = ("bootstrap.sh", "docs_draft_broker.py", "docs_intake.py", "docs_isolation.py",
                    "docs_service.py", "github_publication.py", "git_reconciliation.py", "markdown_drafts.py", "tool-catalog.json",
-                   "workspace_broker.py", "workspace_context.py", "workspace-checks.sh")
+                   "workspace_broker.py", "workspace_context.py", "workspace-checks.sh",
+                   "install-updater.sh", "marketplace_update.py", "update_feed.py", "update_host.py", "update_volume.py")
 DEFAULT_INSTRUCTIONS = (ROOT.parent / 'package' / 'default-instructions.md').read_text(encoding='utf-8').strip()
 NETWORK = '2024-05-01'
 COMPUTE = '2024-11-01'
@@ -206,6 +207,8 @@ def resources():
     config = {
         'fqdn': public_ip_fqdn(), 'tenantId': 'subscription().tenantId', 'dispatchMode': p('dispatchMode'),
         'githubPublicationMode': p('githubPublicationMode'), 'codexAuthentication': p('codexAuthentication'),
+        'updateChannel': p('updateChannel'), 'maintenanceStartUtc': p('maintenanceStartUtc'),
+        'maintenanceDurationMinutes': p('maintenanceDurationMinutes'),
         'identityClientId': f"reference({resolved_identity}, '{IDENTITY}').clientId",
         'labels': f"if(empty({p('executionLabels')}), json('[]'), split({p('executionLabels')}, ','))",
         **{x: p(x) for x in SPECS if x not in {'dnsLabel', 'sshPublicKey', 'identityResourceId', 'executionLabels', *SECRET_INPUTS}},
@@ -248,6 +251,12 @@ def main_template(symphony_image=None):
     params['recoverySshKeyResourceId'] = dict(type='string', defaultValue='',
         metadata=dict(description='Azure SSH public key resource ID. Used only if no public key text is supplied.'))
     params['credentialMode'] = dict(type='string', defaultValue='existing', allowedValues=['provision', 'existing'])
+    params['updateChannel'] = dict(type='string', defaultValue='manual', allowedValues=['manual', 'latest', 'patch'],
+        metadata=dict(description='Opt in to verified Symphony GitHub releases during a daily maintenance window.'))
+    params['maintenanceStartUtc'] = dict(type='string', defaultValue='02:00', minLength=5, maxLength=5,
+        metadata=dict(description='Daily maintenance start in UTC, HH:MM.'))
+    params['maintenanceDurationMinutes'] = dict(type='int', defaultValue=120, allowedValues=[60, 120, 240, 360],
+        metadata=dict(description='Minutes available to drain an instance before deferring the update.'))
     params['codexAuthentication'] = dict(type='string', defaultValue='apiKey', allowedValues=['apiKey', 'chatgpt'],
         metadata=dict(description='Use an OpenAI API key or connect a ChatGPT subscription in Symphony after deployment.'))
     params['dispatchMode'] = dict(type='string', defaultValue='standalone', allowedValues=['standalone', 'managed'],
@@ -304,6 +313,24 @@ def ui(symphony_image=None):
             validationMessage='Use 1 to 32 characters for the Linux recovery username.')))
     outputs = {'location': '[location()]', 'vmSize': "[steps('hosting').vmSize]",
                'recoveryAdminUsername': "[steps('hosting').recoveryAdminUsername]"}
+    release_channel = "steps('images').updateChannel"
+    automatic = expr(f"not(equals({release_channel}, 'manual'))")
+    built['images']['elements'].extend([
+        dict(name='updateChannel', type='Microsoft.Common.DropDown', label='Symphony updates',
+             defaultValue='Manual', toolTip='Choose which verified GitHub releases the VM installs automatically.',
+             constraints=dict(required=True, allowedValues=[dict(label='Manual', value='manual'),
+                 dict(label='Latest stable release', value='latest'), dict(label='Current patch line', value='patch')])),
+        dict(name='maintenanceStartUtc', type='Microsoft.Common.TextBox', label='Window start (UTC)',
+             defaultValue='02:00', visible=automatic, toolTip='The daily maintenance window starts at this UTC time.',
+             constraints=dict(required=automatic, regex=r'^([01][0-9]|2[0-3]):[0-5][0-9]$',
+                              validationMessage='Enter a UTC time in 24-hour HH:MM format.')),
+        dict(name='maintenanceDurationMinutes', type='Microsoft.Common.DropDown', label='Window length',
+             defaultValue='2 hours', visible=automatic, toolTip='Defer an upgrade if workers are still busy when the window closes.',
+             constraints=dict(required=automatic, allowedValues=[dict(label=f'{h} hour' if h == 1 else f'{h} hours',
+                              value=str(h * 60)) for h in (1, 2, 4, 6)]))])
+    outputs['updateChannel'] = expr(release_channel)
+    outputs['maintenanceStartUtc'] = expr(f"if(equals({release_channel}, 'manual'), '02:00', steps('images').maintenanceStartUtc)")
+    outputs['maintenanceDurationMinutes'] = expr(f"if(equals({release_channel}, 'manual'), 120, int(steps('images').maintenanceDurationMinutes))")
     id_step = built['identity']['elements']
     id_step.append(dict(name='entraSetupHelp', type='Microsoft.Common.InfoBox', options=dict(icon='Info',
         text='Use an existing single-tenant app and operator group, or first run the tenant-admin Entra setup helper. The wizard does not grant directory permissions.',

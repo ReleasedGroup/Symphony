@@ -41,13 +41,18 @@ jobs:
           "$RUNNER_TEMP/dashboard-browser/bin/python" tests/dashboard/verify-dispatch.py
           "$RUNNER_TEMP/dashboard-browser/bin/python" tests/dashboard/verify-codex-account.py
           "$RUNNER_TEMP/dashboard-browser/bin/python" tests/dashboard/verify-project-colour.py
+          "$RUNNER_TEMP/dashboard-browser/bin/python" tests/dashboard/verify-updates.py
 
       - name: Build and smoke-test the Symphony Linux container
         if: runner.os == 'Linux'
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
-          docker build --build-arg SYMPHONY_RELEASE_TAG=v0.0.0-ci-fixture --platform linux/amd64 --tag symphony:ci .
-          bash deploy/container/smoke-test.sh symphony:ci v0.0.0-ci-fixture
+          docker build --build-arg SYMPHONY_RELEASE_TAG=v999.0.0 --platform linux/amd64 --tag symphony:ci \
+            --label org.opencontainers.image.version=v999.0.0 --label "org.opencontainers.image.revision=$GITHUB_SHA" .
+          bash deploy/container/smoke-test.sh symphony:ci v999.0.0
           sudo python3 -I -B tests/marketplace-workspace/smoke.py symphony:ci
+          python3 tests/marketplace-updates/canary.py symphony:ci --fixture-version v999.0.0
 
       - name: Test Azure Marketplace package
         if: runner.os == 'Linux'

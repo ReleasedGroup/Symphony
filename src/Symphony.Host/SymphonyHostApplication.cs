@@ -188,6 +188,7 @@ internal static class SymphonyHostApplication
         services.AddSymphonyWorkspaceServices();
         services.AddSingleton<IIssueExecutionCoordinator, IssueExecutionCoordinator>();
         services.AddSingleton<RefreshSignalService>();
+        services.AddSingleton<MarketplaceUpdates>();
         services.AddSingleton<WorkspaceCleanupWorker>();
         services.AddHostedService(provider => provider.GetRequiredService<WorkspaceCleanupWorker>());
         services.AddSingleton<ManagedLeaseRuntime>();
@@ -423,6 +424,7 @@ internal static class SymphonyHostApplication
         });
 
         ProjectAppearance.Map(app);
+        MarketplaceUpdates.Map(app);
         LogRoutes.Map(app);
         var configs = app.MapGroup("/api/v1/config").AddEndpointFilter(OperatorAccess.Filter)
             .WithMetadata(new Microsoft.AspNetCore.Mvc.RequestSizeLimitAttribute(2 * 1024 * 1024));
@@ -568,9 +570,13 @@ internal static class SymphonyHostApplication
 
         app.MapPost("/api/v1/management/resume", async (
             ManagedControlService control,
+            MarketplaceUpdates updates,
             RefreshSignalService refreshSignal,
             CancellationToken cancellationToken) =>
         {
+            if (updates.SwitchingImage)
+                return Results.Conflict(new { error = new { code = "update_in_progress",
+                    message = "The Marketplace updater is verifying the installation. Dispatch can resume after verification." } });
             try
             {
                 var status = await control.SetPausedAsync(false, cancellationToken);

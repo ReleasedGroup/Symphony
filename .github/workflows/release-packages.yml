@@ -30,6 +30,7 @@ jobs:
       version: ${{ steps.release.outputs.version }}
       version_prefix: ${{ steps.release.outputs.version_prefix }}
       version_suffix: ${{ steps.release.outputs.version_suffix }}
+      promote: ${{ steps.updater.outputs.promote }}
     steps:
       - name: Checkout release tooling
         uses: actions/checkout@v4
@@ -54,6 +55,31 @@ jobs:
             exit 1
           fi
           printf 'release_id=%s\ncommit=%s\n' "$release_id" "$commit" >> "$GITHUB_OUTPUT"
+      - name: Checkout the verified source for update eligibility
+        if: github.repository == 'ReleasedGroup/Symphony' && steps.release.outputs.version_suffix == ''
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ steps.release.outputs.commit }}
+          persist-credentials: false
+      - name: Require tag identity for stable update promotion
+        if: github.repository == 'ReleasedGroup/Symphony' && steps.release.outputs.version_suffix == ''
+        id: updater
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          [[ -f deploy/azure-marketplace/release_update_assets.py && "$RELEASE_TAG" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]] || exit 0
+          release=$(gh api "repos/$GITHUB_REPOSITORY/releases/tags/$RELEASE_TAG")
+          jq -e '.draft == false and .prerelease == false' <<<"$release" >/dev/null || exit 0
+          if [[ "$GITHUB_REF" != "refs/tags/$RELEASE_TAG" ]]; then
+            echo "::error::Run release recovery with --ref $RELEASE_TAG so the signer has the tagged workflow identity."
+            exit 1
+          fi
+          if jq -e '.assets | any(.name == "symphony-update.json")' <<<"$release" >/dev/null; then
+            echo "::error::This version has already been promoted. Publish a new version to change its image."
+            exit 1
+          fi
+          echo 'promote=true' >> "$GITHUB_OUTPUT"
 
   validate:
     needs: resolve-release
@@ -358,3 +384,77 @@ jobs:
             exit 1
           fi
           gh release upload "$RELEASE_TAG" release-assets/* --repo "$GITHUB_REPOSITORY" --clobber
+
+  verify-update:
+    if: needs.resolve-release.outputs.promote == 'true'
+    needs: [resolve-release, verify-container, publish-release]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.resolve-release.outputs.commit }}
+          persist-credentials: false
+      - name: Verify the published package and rehearse upgrade and rollback
+        env:
+          GH_TOKEN: ${{ github.token }}
+          IMAGE: ${{ needs.verify-container.outputs.image }}
+          REVISION: ${{ needs.resolve-release.outputs.commit }}
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/package"
+          gh release download "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --dir "$RUNNER_TEMP/package" \
+            -p symphony-marketplace.zip -p symphony-marketplace.zip.sha256 -p symphony-container-image.txt
+          (cd "$RUNNER_TEMP/package" && sha256sum -c symphony-marketplace.zip.sha256)
+          [[ "$(cat "$RUNNER_TEMP/package/symphony-container-image.txt")" == "$IMAGE" ]]
+          python3 deploy/azure-marketplace/release_update_assets.py "$RUNNER_TEMP/package/symphony-marketplace.zip" \
+            "$RELEASE_TAG" "$REVISION" "$IMAGE" "$RUNNER_TEMP/promotion"
+          docker pull --platform linux/amd64 "$IMAGE"
+          python3 tests/marketplace-updates/canary.py "$IMAGE" --manifest "$RUNNER_TEMP/promotion/symphony-update.json"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: verified-update
+          path: ${{ runner.temp }}/promotion
+          if-no-files-found: error
+
+  promote-update:
+    needs: [resolve-release, verify-update]
+    if: needs.resolve-release.outputs.promote == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      id-token: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.resolve-release.outputs.commit }}
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: verified-update
+          path: promotion
+      - name: Sign, verify and attach the stable update manifest
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EXPECTED_RELEASE_ID: ${{ needs.resolve-release.outputs.release_id }}
+          REVISION: ${{ needs.resolve-release.outputs.commit }}
+        run: |
+          set -euo pipefail
+          verifier=$(python3 deploy/azure-marketplace/update_feed.py "$RUNNER_TEMP/verifier")
+          export PYTHONPATH="$PWD/deploy/azure-marketplace"
+          cd promotion
+          "$verifier" sign-blob --yes --bundle symphony-update.sigstore.json symphony-update.json
+          "$verifier" sign-blob --yes --bundle symphony-enroll-updates.sigstore.json symphony-enroll-updates.sh
+          for asset in symphony-update.json symphony-enroll-updates.sh; do
+            python3 -c 'import sys; from update_feed import verify_signature; verify_signature(*sys.argv[1:])' \
+              "$verifier" "$RELEASE_TAG" "$asset" "${asset%.*}.sigstore.json"
+          done
+          sha256sum symphony-enroll-updates.sh > symphony-enroll-updates.sh.sha256
+          release=$(gh api "repos/$GITHUB_REPOSITORY/releases/tags/$RELEASE_TAG")
+          jq -e --arg tag "$RELEASE_TAG" --arg id "$EXPECTED_RELEASE_ID" \
+            '.tag_name == $tag and (.id|tostring) == $id and .draft == false and .prerelease == false
+             and (.assets | all(.name != "symphony-update.json"))' <<<"$release" >/dev/null
+          [[ "$(gh api "repos/$GITHUB_REPOSITORY/commits/refs/tags/$RELEASE_TAG" --jq '.sha')" == "$REVISION" ]]
+          gh release upload "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --clobber \
+            symphony-update.sigstore.json symphony-enroll-updates.sh symphony-enroll-updates.sh.sha256 symphony-enroll-updates.sigstore.json
+          # The manifest is the promotion marker. Readers can already retrieve its verified signature.
+          gh release upload "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" symphony-update.json

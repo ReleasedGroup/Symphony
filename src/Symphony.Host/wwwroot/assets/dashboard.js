@@ -4,6 +4,7 @@ import { openConfig, hasDraft } from "./configuration.js";
 import { showLogs } from "./logs.js";
 import { intervalRates, renderRates } from "./rates.js";
 import { refreshDispatchStatus } from "./dispatch.js";
+import { showUpdates, refreshUpdates } from "./updates.js";
 
 const pages = {
   overview: ["Overview", "Current workload and agent activity."],
@@ -11,7 +12,8 @@ const pages = {
   logs: ["Live logs", "Browse recent host and worker events, or follow them as they arrive."],
   config: ["Configuration", "Edit the files that configure this instance."],
   instance: ["Instance", "Host health and coordination leases."],
-  rates: ["Rates & limits", "Codex token throughput and the latest provider quotas."]
+  rates: ["Rates & limits", "Codex token throughput and the latest provider quotas."],
+  updates: ["Updates", "Symphony releases and the maintenance window for this instance."]
 };
 const refreshableViews = ["overview", "issues", "instance", "rates"];
 let view, activeNav, snapshot, recentRates, runtime, health, detail, issueError, selected, syncing = false, automatic = true;
@@ -34,12 +36,12 @@ function route() {
   const [path, search] = location.hash.slice(1).split("?");
   const [page, identifier] = path.split("/");
   if (page === "main" && view) return;
-  const next = page === "instance" && identifier === "rates" ? "rates" :
+  const next = page === "instance" && ["rates", "updates"].includes(identifier) ? identifier :
     page === "issue" ? "issues" : Object.hasOwn(pages, page) ? page : "overview";
   const issuePage = page === "issue" && !!identifier;
   const listWasHidden = el("view-issues").classList.contains("show-detail");
   el("view-issues").classList.toggle("show-detail", issuePage);
-  const nav = next === "rates" ? "instance" : next === "config" && identifier === "codex" ? "codex" : next;
+  const nav = ["rates", "updates"].includes(next) ? "instance" : next === "config" && identifier === "codex" ? "codex" : next;
   const moved = nav !== activeNav || next !== view;
   activeNav = nav;
   view = next;
@@ -60,6 +62,7 @@ function route() {
   actions();
   const logParams = new URLSearchParams(search);
   showLogs(view === "logs", logParams.get("issue") || "", logParams.get("detail"));
+  showUpdates(view === "updates");
   if (view === "config") void openConfig(identifier);
   if (view === "issues") {
     let id;
@@ -79,7 +82,7 @@ function route() {
 }
 
 function actions() {
-  const operational = refreshableViews.includes(view);
+  const operational = refreshableViews.includes(view) || view === "updates";
   el("page-actions").hidden = !operational;
   el("dashboard-loading").hidden = !operational || !!snapshot || !syncing;
   el("refresh").setAttribute("aria-disabled", String(syncing));
@@ -228,7 +231,10 @@ function instance(version) {
     empty("server-2", "No coordination leases recorded")));
 }
 
-document.addEventListener("click", event => { if (event.target.closest("#refresh")) void load(view !== "rates"); });
+el("refresh").addEventListener("click", () => {
+  if (view === "updates") void refreshUpdates();
+  else void load(view !== "rates");
+});
 document.querySelector(".skip").addEventListener("click", event => { event.preventDefault(); el("main").focus(); });
 document.addEventListener("change", event => { if (event.target.id === "auto-refresh") automatic = event.target.checked; });
 window.addEventListener("hashchange", route);
@@ -240,6 +246,7 @@ document.addEventListener("visibilitychange", () => {
 });
 setInterval(() => {
   if (!automatic || document.hidden) return;
+  if (view === "updates") void refreshUpdates();
   if (refreshableViews.includes(view)) void load();
   else { void refreshDispatchStatus(); void refreshProjectColour(); }
 }, 15000);

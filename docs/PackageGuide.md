@@ -30,6 +30,10 @@ This rebuilds the installers and Marketplace image from the commit identified by
 the release tag and attaches the verified assets to the same GitHub release.
 GitHub’s **Re-run jobs** button uses the workflow from the original run.
 
+For updater-enabled stable releases, run recovery with `--ref "$tag" -f release_tag="$tag"`.
+The tagged workflow signs the automatic update after verifying the published image and rehearsing an upgrade and rollback.
+Customers can enroll their Marketplace VMs from the signed release assets. [Azure Marketplace update guide](../deploy/azure-marketplace/README.md#automatic-updates-from-github-releases)
+
 ## First-Run Setup
 
 If your workflow hooks, Git credential helper, or agent commands use GitHub CLI (`gh`), install it and run `gh auth status` under the account and environment that will execute them. If an environment token is invalid, replace it through the existing secret configuration: for GitHub.com, `GH_TOKEN` takes precedence over `GITHUB_TOKEN`, and both override stored credentials. Use `gh auth login` locally for missing or invalid authentication only when no environment token overrides stored credentials. Run `gh auth status` again before starting unattended work. Do not blindly unset `GITHUB_TOKEN`, because Symphony's tracker may depend on it. For WSL, do this inside the same distribution and Linux account as Symphony. See the [GitHub CLI authentication prerequisite](UserGuide.md#github-cli-authentication-prerequisite) for environment-based authentication and the distinction from Symphony's configured GitHub token. The installer checks listed below cover Codex readiness, not `gh` authentication.
