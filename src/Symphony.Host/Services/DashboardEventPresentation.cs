@@ -6,12 +6,14 @@ namespace Symphony.Host.Services;
 
 internal static class DashboardEventPresentation
 {
-    // Filter before paging. Historical Codex versions used the same Information-level
-    // placeholder for successful and failed tools, so only suppress a known routine outcome.
+    // Filter before paging. For legacy completions with blank messages, use the
+    // protocol payload to distinguish routine activity from tool outcomes.
     internal static IQueryable<EventLogEntity> Significant(SymphonyDbContext db) =>
         db.EventLog.FromSqlRaw("""
             SELECT * FROM event_log
             WHERE CASE
+                WHEN EventName COLLATE NOCASE IN ('item/completed', 'turn/started')
+                     AND Message COLLATE NOCASE = EventName THEN 0
                 WHEN Level COLLATE NOCASE IN ('Warning', 'Error', 'Critical') THEN 1
                 WHEN Level COLLATE NOCASE IN ('Trace', 'Debug') THEN 0
                 WHEN EventName COLLATE NOCASE IN (

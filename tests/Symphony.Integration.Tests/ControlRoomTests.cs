@@ -270,11 +270,13 @@ public class ControlRoomTests
         }
 
         var dispatched = Add("issue_dispatched");
+        var started = Add("turn/started", message: "Started reviewing the pull request.");
         var completed = Add("item/completed", message: "Finished reviewing the issue.");
         var warning = Add("thread/status/changed", "wArNiNg", "Connection interrupted.");
-        EventLogEntity Completion(object item)
+        var completionError = Add("item/completed", "Error", "The build failed.");
+        EventLogEntity Completion(object item, string message = "")
         {
-            var row = Add("item/completed");
+            var row = Add("item/completed", message: message);
             row.DataJson = JsonSerializer.Serialize(new { @params = new { item } });
             return row;
         }
@@ -283,8 +285,11 @@ public class ControlRoomTests
             status = "completed", result = new { isError = true } });
         var check = Completion(new { type = "mcpToolCall", server = "symphony_workspace", tool = "run_check", status = "completed" });
         var externalTool = Completion(new { type = "mcpToolCall", server = "custom_mcp", tool = "read_file", status = "completed" });
-        var legacy = Add("item/completed");
+        var legacy = Add("item/completed", message: "");
         legacy.DataJson = "invalid historical payload";
+        Completion(new { type = "mcpToolCall", server = "custom_mcp", tool = "read_file", status = "completed" }, "item/completed");
+        Add("turn/started", message: "TURN/STARTED");
+        Add("item/completed", "Warning");
         Completion(new { type = "reasoning" });
         Completion(new { type = "mcpToolCall", server = "symphony_workspace", tool = "read_file", status = "completed" });
         Add("issue_dispatched", issue: "#320");
@@ -292,41 +297,51 @@ public class ControlRoomTests
         Add("diagnostic", "Debug");
         string[] minor = ["thread/status/changed", "item/agentMessage/delta", "RaTe_LiMiTs_UpDaTeD",
             "account/rateLimits/updated", "thread/tokenUsage/updated", "item/commandExecution/outputDelta",
-            "serverRequest/resolved", "item/started", "approval_auto_approved"];
+            "serverRequest/resolved", "item/started", "approval_auto_approved", "item/completed", "turn/started"];
         for (var i = 0; i < 205; i++) Add(minor[i % minor.Length]);
         await db.SaveChangesAsync(ct);
 
         const string issueFilter = "issue=%2332";
         using var significant = await client.GetFromJsonAsync<JsonDocument>("/api/v1/logs?" + issueFilter, ct);
-        long[] significantIds = [legacy.Id, externalTool.Id, check.Id, toolError.Id, failed.Id, warning.Id, completed.Id, dispatched.Id];
+        long[] significantIds = [legacy.Id, externalTool.Id, check.Id, toolError.Id, failed.Id,
+            completionError.Id, warning.Id, completed.Id, started.Id, dispatched.Id];
         Assert.Equal(significantIds, significant!.RootElement.GetProperty("entries")
             .EnumerateArray().Select(e => e.GetProperty("id").GetInt64()).ToArray());
         using var all = await client.GetFromJsonAsync<JsonDocument>("/api/v1/logs?detail=all&" + issueFilter, ct);
         var raw = all!.RootElement.GetProperty("entries").EnumerateArray().ToArray();
         Assert.Equal(200, raw.Length);
         Assert.All(raw, e => Assert.Equal("#32", e.GetProperty("issue").GetString()));
+        foreach (var name in new[] { "item/completed", "turn/started" })
+            Assert.Contains(raw, e => e.GetProperty("event").GetString() == name && e.GetProperty("message").GetString() == name);
 
-        var exported = (await client.GetStringAsync("/api/v1/logs/export?detail=significant&" + issueFilter, ct))
-            .Split('\n', StringSplitOptions.RemoveEmptyEntries);
-        Assert.Equal(significantIds.Reverse(), exported.Select(line =>
+        static long ExportedId(string line)
         {
             using var entry = JsonDocument.Parse(line);
             return entry.RootElement.GetProperty("id").GetInt64();
-        }));
+        }
+        var exported = await client.GetStringAsync("/api/v1/logs/export?detail=significant&" + issueFilter, ct);
+        Assert.Equal(significantIds.Reverse(), exported.Split('\n', StringSplitOptions.RemoveEmptyEntries).Select(ExportedId));
         var fullExport = await client.GetStringAsync("/api/v1/logs/export?detail=all&" + issueFilter, ct);
-        Assert.Equal(217, fullExport.Split('\n', StringSplitOptions.RemoveEmptyEntries).Length);
+        var allIds = await db.EventLog.Where(row => row.IssueIdentifier == "#32")
+            .OrderBy(row => row.Id).Select(row => row.Id).ToListAsync(ct);
+        Assert.Equal(allIds, fullExport.Split('\n', StringSplitOptions.RemoveEmptyEntries).Select(ExportedId));
         foreach (var route in new[] { "", "/stream", "/export" })
             Assert.Equal(HttpStatusCode.BadRequest, (await client.GetAsync($"/api/v1/logs{route}?detail=unknown", ct)).StatusCode);
 
         var cursor = significant.RootElement.GetProperty("cursor").GetInt64();
-        var hidden = Add("rate_limits_updated");
+        var hidden = new[] { Add("rate_limits_updated"), Add("item/completed"), Add("turn/started") };
         await db.SaveChangesAsync(ct);
         using var stream = await client.GetAsync($"/api/v1/logs/stream?{issueFilter}&after={cursor}",
             HttpCompletionOption.ResponseHeadersRead, ct);
         using var reader = new StreamReader(await stream.Content.ReadAsStreamAsync(ct));
         string? line;
-        do { line = await reader.ReadLineAsync(ct); Assert.NotNull(line); } while (line != "event: cursor");
-        Assert.Equal($"id: {hidden.Id}", await reader.ReadLineAsync(ct));
+        do
+        {
+            line = await reader.ReadLineAsync(ct);
+            Assert.NotNull(line);
+            Assert.DoesNotContain(hidden, row => line == $"id: {row.Id}");
+        } while (line != "event: cursor");
+        Assert.Equal($"id: {hidden[^1].Id}", await reader.ReadLineAsync(ct));
         var failure = Add("turn_failed", "Error", "Worker failed.");
         await db.SaveChangesAsync(ct);
         do { line = await reader.ReadLineAsync(ct); Assert.NotNull(line); } while (line != $"id: {failure.Id}");
@@ -335,7 +350,10 @@ public class ControlRoomTests
         using var rawStream = await client.GetAsync($"/api/v1/logs/stream?detail=all&{issueFilter}&after={cursor}",
             HttpCompletionOption.ResponseHeadersRead, ct);
         using var rawReader = new StreamReader(await rawStream.Content.ReadAsStreamAsync(ct));
-        do { line = await rawReader.ReadLineAsync(ct); Assert.NotNull(line); } while (line != $"id: {hidden.Id}");
-        Assert.Contains("rate_limits_updated", await rawReader.ReadLineAsync(ct));
+        foreach (var row in hidden)
+        {
+            do { line = await rawReader.ReadLineAsync(ct); Assert.NotNull(line); } while (line != $"id: {row.Id}");
+            Assert.Contains(row.EventName, await rawReader.ReadLineAsync(ct));
+        }
     }
 }

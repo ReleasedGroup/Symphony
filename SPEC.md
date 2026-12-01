@@ -1491,6 +1491,8 @@ If implemented:
 - The dashboard activity feed, issue timeline and operator journal default to significant events.
   Include warnings, errors, critical events and meaningful work transitions. Routine protocol
   notifications, streamed fragments and debug output remain available in the journal's all-events view.
+  An `item/completed` or `turn/started` notification is routine when its message
+  repeats the event name.
 - Apply journal detail and exact issue filters consistently to snapshots, live updates and exports.
   Select matching records before enforcing the display limit. Resume live delivery across filtered
   records using the durable journal cursor.
