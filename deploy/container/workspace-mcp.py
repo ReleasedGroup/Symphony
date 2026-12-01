@@ -56,8 +56,13 @@ TOOLS = [
           "jobId": {"type": "integer", "minimum": 1}, "page": {"type": "integer", "minimum": 1},
           "offset": {"type": "integer", "minimum": 0}}, ["number", "headSha"]),
     tool("read_web", "Fetch a public HTTPS page or small image from an approved web host.", {"url": STRING}, ["url"]),
-    tool("run_check", "Run a check on a disposable worktree copy. .NET restores from NuGet.org, then builds or tests offline. Optionally select a relative project or solution.",
-         {"check": {"type": "string", "enum": ["dotnet_build", "dotnet_test", "npm_test", "node_test", "python_unittest"]}, "target": STRING},
+    tool("run_check", "Run a check in an isolated worktree copy. For .NET, target a relative solution or project. "
+         "For playwright_test, use the root Playwright configuration, target a playwright.config file, or select a Node .test.cjs/.test.mjs/.test.js suite. "
+         "Optionally supply npmProject (directory containing package-lock.json) and dotnetTarget (project or solution) to restore dependencies. "
+         "The suite can start its own loopback servers. Chromium, Firefox, WebKit and mobile emulation are installed, plus Chrome and Edge on x64. "
+         "Use the returned exit code and test output when reporting browser results.",
+         {"check": {"type": "string", "enum": ["dotnet_build", "dotnet_test", "npm_test", "node_test", "python_unittest", "playwright_test"]},
+          "target": STRING, "npmProject": STRING, "dotnetTarget": STRING},
          ["check"]),
 ]
 
@@ -83,7 +88,7 @@ def call(worktree, name, arguments):
     if len(frame) > MAX_FRAME:
         raise ValueError("Workspace request too large.")
     with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as connection:
-        connection.settimeout(960 if name == "run_check" and arguments.get("check") in ("dotnet_build", "dotnet_test") else 290)
+        connection.settimeout(960 if name == "run_check" and arguments.get("check") in ("dotnet_build", "dotnet_test", "playwright_test") else 290)
         connection.connect(endpoint)
         connection.sendall(frame)
         with connection.makefile("rb") as reader:

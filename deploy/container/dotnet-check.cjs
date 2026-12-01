@@ -1,9 +1,8 @@
 'use strict';
 
 const fs = require('node:fs');
-const net = require('node:net');
 const path = require('node:path');
-const { spawn, execFileSync } = require('node:child_process');
+const { copyWorkspace, packageRelay, run } = require('./check-restore.cjs');
 
 function selectTarget(requested) {
   const root = process.cwd();
@@ -29,29 +28,14 @@ async function main() {
   process.umask(0o077);
   let relay;
   if (phase === 'restore') {
-    fs.mkdirSync(process.env.TMPDIR, { recursive: true });
-    execFileSync('cp', ['-RP', '/work/.', '.'], { stdio: 'inherit' });
-    // NuGet authenticates the HTTPS peer itself. The VM socket has a single fixed destination.
-    relay = net.createServer(client => {
-      const upstream = net.connect('/run/symphony-nuget.sock');
-      client.on('error', () => upstream.destroy());
-      upstream.on('error', () => client.destroy());
-      client.on('close', () => upstream.destroy());
-      upstream.on('close', () => client.destroy());
-      client.pipe(upstream).pipe(client);
-    });
-    await new Promise((resolve, reject) => relay.once('error', reject).listen(443, '127.0.0.1', resolve));
+    copyWorkspace();
+    relay = await packageRelay('127.0.0.1', '/run/symphony-nuget.sock');
   }
   try {
     const args = [phase, selectTarget(requested), '--nologo'];
     if (phase === 'restore') args.push('-p:Configuration=Release');
     else args.push('--no-restore', '--configuration', 'Release');
-    const child = spawn('dotnet', args, { stdio: 'inherit' });
-    const code = await new Promise((resolve, reject) => {
-      child.once('error', reject);
-      child.once('exit', (code, signal) => resolve(signal ? 1 : code));
-    });
-    process.exitCode = code;
+    process.exitCode = await run('dotnet', args);
   } finally {
     if (relay) relay.close();
   }

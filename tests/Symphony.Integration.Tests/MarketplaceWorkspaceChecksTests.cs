@@ -8,7 +8,7 @@ public class MarketplaceWorkspaceChecksTests
 {
     [Fact]
     [Trait("Spec", "9.6")]
-    public void OnlyOutstandingDotnetCallsDeferStallDetectionUntilTheirBrokerDeadline()
+    public void LongWorkspaceChecksDeferStallDetectionUntilTheirBrokerDeadline()
     {
         var checks = new MarketplaceWorkspaceChecks();
         var start = DateTimeOffset.UtcNow;
@@ -27,7 +27,8 @@ public class MarketplaceWorkspaceChecksTests
         Assert.True(checks.IsPending(start.AddMinutes(15)));
         Report("second", "dotnet_test", minutes: 12);
         Assert.False(checks.IsPending(start.AddMinutes(16)));
-        Report("third", "dotnet_test", minutes: 17);
+        Report("third", "playwright_test", minutes: 17);
+        Assert.True(checks.IsPending(start.AddMinutes(31)));
         checks.Observe(new AgentRunUpdate("turn_completed", start.AddMinutes(18)));
         Assert.False(checks.IsPending(start.AddMinutes(18)));
     }
