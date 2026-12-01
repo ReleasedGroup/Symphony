@@ -8,15 +8,18 @@ internal static class OperatorAccess
     {
         var request = context.HttpContext.Request;
         context.HttpContext.Response.Headers.CacheControl = "no-store";
-        var gateway = context.HttpContext.RequestServices.GetService<MarketplaceGateway>();
-        bool read = HttpMethods.IsGet(request.Method);
-        var allowed = gateway is null ? LocalRequest(request) :
-            read ? gateway.Authorized(request) : gateway.AuthorizedWrite(request);
-        return allowed ? await next(context) : Results.Json(new { error = new
+        return IsAllowed(request, write: !HttpMethods.IsGet(request.Method)) ? await next(context) : Results.Json(new { error = new
         {
             code = "operator_access_required",
             message = "Open the dashboard through the operator gateway or on the host’s loopback address."
         } }, statusCode: StatusCodes.Status403Forbidden);
+    }
+
+    internal static bool IsAllowed(HttpRequest request, bool write)
+    {
+        var gateway = request.HttpContext.RequestServices.GetService<MarketplaceGateway>();
+        if (gateway is null) return LocalRequest(request);
+        return write ? gateway.AuthorizedWrite(request) : gateway.Authorized(request);
     }
 
     private static bool LocalRequest(HttpRequest request)

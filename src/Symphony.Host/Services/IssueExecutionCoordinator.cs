@@ -113,17 +113,16 @@ public sealed class IssueExecutionCoordinator(
                 request.WorkflowDefinition.Runtime.Tracker.Owner,
                 request.WorkflowDefinition.Runtime.Tracker.Repo);
 
-            workspace = await workspaceManager.PrepareIssueWorkspaceAsync(
-                new WorkspacePreparationRequest(
-                    IssueId: request.Issue.Id,
-                    IssueIdentifier: request.Issue.Identifier,
-                    SuggestedBranchName: request.Issue.BranchName,
-                    WorkspaceRoot: request.WorkflowDefinition.Runtime.Workspace.Root,
-                    SharedClonePath: request.WorkflowDefinition.Runtime.Workspace.SharedClonePath,
-                    WorktreesRoot: request.WorkflowDefinition.Runtime.Workspace.WorktreesRoot,
-                    BaseBranch: request.WorkflowDefinition.Runtime.Workspace.BaseBranch,
-                    RemoteRepositoryUrl: remoteUrl),
-                cancellationToken);
+            var workspaceRequest = new WorkspacePreparationRequest(
+                IssueId: request.Issue.Id,
+                IssueIdentifier: request.Issue.Identifier,
+                SuggestedBranchName: request.Issue.BranchName,
+                WorkspaceRoot: request.WorkflowDefinition.Runtime.Workspace.Root,
+                SharedClonePath: request.WorkflowDefinition.Runtime.Workspace.SharedClonePath,
+                WorktreesRoot: request.WorkflowDefinition.Runtime.Workspace.WorktreesRoot,
+                BaseBranch: request.WorkflowDefinition.Runtime.Workspace.BaseBranch,
+                RemoteRepositoryUrl: remoteUrl);
+            workspace = await workspaceManager.PrepareIssueWorkspaceAsync(workspaceRequest, cancellationToken);
 
             await UpsertWorkspaceRecordAsync(
                 dbContext,
@@ -167,6 +166,9 @@ public sealed class IssueExecutionCoordinator(
                 request.Issue,
                 request.Attempt);
 
+            if (workspace.BaseRefresh is { } initialRefresh)
+                prompt += $"\n\nWorkspace preparation\n{initialRefresh.Message}";
+
             var trackerQuery = BuildTrackerQuery(
                 request.WorkflowDefinition,
                 WorkflowDispatchPreflightValidator.ValidateAndResolveApiKey(request.WorkflowDefinition));
@@ -188,7 +190,15 @@ public sealed class IssueExecutionCoordinator(
                     request.WorkflowDefinition.Runtime.Codex.ReadTimeoutMs,
                     trackerQuery,
                     AllowGitHubGraphQlTool: reporting is null,
-                    YieldForMarketplaceMerge: reporting is not null),
+                    YieldForMarketplaceMerge: reporting is not null)
+                {
+                    RefreshWorkspaceBaseAsync = reporting is null ? null : async token =>
+                    {
+                        var refreshed = await workspaceManager.PrepareIssueWorkspaceAsync(
+                            workspaceRequest with { RequireExisting = true }, token);
+                        return refreshed.BaseRefresh ?? throw new InvalidOperationException("The assigned worktree could not be refreshed.");
+                    }
+                },
                 (update, token) =>
                 {
                     checks?.Observe(update);

@@ -12,7 +12,15 @@ try {
         $zip = Join-Path $temporary 'arm-ttk.zip'
         $version = '20260213'
         $expectedHash = '2a2d21f17cc31299ba2c78caf97def3c1f9f37eb3a7bab7900cda18c95d4c657'
-        Invoke-WebRequest -Uri "https://github.com/Azure/arm-ttk/releases/download/$version/arm-ttk.zip" -OutFile $zip
+        $url = "https://github.com/Azure/arm-ttk/releases/download/$version/arm-ttk.zip"
+        try {
+            Invoke-WebRequest -Uri $url -OutFile $zip
+        }
+        catch {
+            if ([int]$_.Exception.Response.StatusCode -ne 618) { throw }
+            # A cached GitHub redirect can point to an expired asset URL. Obtain a fresh redirect for the same pinned file.
+            Invoke-WebRequest -Uri ("${url}?retry=" + [guid]::NewGuid().ToString('N')) -OutFile $zip
+        }
         if ((Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash -ne $expectedHash) {
             throw 'The downloaded Microsoft ARM test toolkit does not match the pinned release checksum.'
         }

@@ -55,6 +55,59 @@ Publishing a GitHub release runs Linux and Windows validation, builds the Linux/
 
 Before the first release, check the organization’s package inventory for a name collision. After the first upload, verify the dedicated package’s owner, source repository, revision and complete version history against the approved release. Review the image contents for secrets before making only the dedicated Marketplace package public. Use the release job’s built-in token with package write access, scoped to the Symphony repository. Keep the existing private Symphony package and organization policies unchanged. If the anonymous check stopped the first run, compare the package digest to the successful publish job summary, then rerun only the failed jobs on the same tag. The verification job pulls the recorded digest and passes it to the ZIP builder. A push to a branch or PR builds and smoke-tests the image on CI but does not push it to a registry. This workflow does not update or publish the Marketplace listing.
 
+## Automatic updates from GitHub Releases
+
+Choose **Latest stable release** during Marketplace setup to have the VM install the official Symphony image whenever a newer stable GitHub release is promoted. The VM updates in place. Publishing a new Marketplace listing governs new deployments. Existing VMs follow their own update policy.
+
+| Channel | What the VM does |
+| --- | --- |
+| Manual (default) | Shows available releases and leaves installation to the operator. |
+| Latest stable release | Follows the stable release marked latest on GitHub, including new major and minor versions. |
+| Current patch line | Installs the highest published stable patch in the installed major and minor line. For example, an instance on v1.2.3 can move to v1.2.10 while v1.3.0 is available. |
+
+On updater-enabled installations, open **Instance → Updates** to change the channel or the daily UTC maintenance window. The default window starts at 02:00 UTC and lasts two hours. Windows can cross midnight. The status panel shows the window in your local time, the installed and available versions, drain progress, the last check and the result of the last upgrade. Choosing **Manual** during a drain cancels the pending switch and restores dispatch.
+
+### Enroll an existing Marketplace VM
+
+Install the updater once from an updater-enabled stable release with a version equal to or newer than the VM. On a workstation with GitHub CLI and Sigstore Cosign, download the enrollment script and verify its tagged workflow signature. This example selects GitHub’s latest stable release.
+
+```bash
+repo=ReleasedGroup/Symphony
+tag=$(gh api "repos/$repo/releases/latest" --jq .tag_name)
+gh release download "$tag" --repo "$repo" \
+  -p symphony-enroll-updates.sh -p symphony-enroll-updates.sh.sha256 -p symphony-enroll-updates.sigstore.json
+sha256sum -c symphony-enroll-updates.sh.sha256
+cosign verify-blob --bundle symphony-enroll-updates.sigstore.json \
+  --certificate-identity "https://github.com/$repo/.github/workflows/release-packages.yml@refs/tags/$tag" \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com symphony-enroll-updates.sh
+```
+
+Copy the verified script to the VM and run `sudo bash symphony-enroll-updates.sh latest 02:00 120`. Alternatively, the VM owner can submit it through Azure Run Command from the workstation.
+
+```bash
+{ echo "bash -s -- latest 02:00 120 <<'SYMPHONY_ENROLL'"; cat symphony-enroll-updates.sh; echo SYMPHONY_ENROLL; } > enroll-vm.sh
+az vm run-command invoke --resource-group "$RESOURCE_GROUP" --name "$VM_NAME" \
+  --command-id RunShellScript --scripts @enroll-vm.sh
+```
+
+Use `patch` to follow the installed version line. Supported window lengths are 60, 120, 240 and 360 minutes. Enrollment installs a local systemd timer while the current engine continues running. An older engine gains **Instance → Updates** when it first upgrades. Until then, rerun the verified enrollment script to change its policy, or inspect `systemctl status symphony-updates.timer` and `journalctl -u symphony-updates.service`.
+
+### What happens during an upgrade
+
+The VM checks the public GitHub release feed hourly and retries an incomplete promotion after ten minutes. During the selected window, it pulls the exact GHCR image digest from the signed release manifest. It verifies the image version, source commit and packaged host files before pausing dispatch. Existing workers and cleanup continue to completion. If the window ends before they finish, the VM defers the upgrade and restores the previous dispatch state. Queued retries keep their place.
+
+The host stops the drained engine, takes a private snapshot of SQLite, the workflow, application settings, Codex configuration and host service files, then starts the replacement. It checks the health endpoint, running image digest, reported release tag and persisted pause before dispatch can resume. Worktrees and Codex sign-in data stay on their existing volumes. An instance that was already paused stays paused. Managed instances still require a valid managed lease to resume.
+
+If installation or health verification fails, the timer restores the previous service files, image and database before restoring dispatch. It holds the failed version until a newer eligible release arrives. A durable transaction on the VM lets the timer continue recovery after a reboot. Recovery failures are visible in **Instance → Updates** and the systemd journal.
+
+Updates use public GitHub API and release asset endpoints, GHCR and Sigstore’s public trust services over HTTPS. The customer’s tracker PAT and Azure credentials stay out of release discovery and verification. The public feed supports the official x64 Marketplace image and recognizes stable tags such as `v1.2.3`, `V1.2.3` and `1.2.3`. Signature verification uses the exact published spelling.
+
+### Promote a release
+
+The tagged release workflow verifies the anonymously pullable GHCR digest and Marketplace ZIP, rehearses a real engine upgrade and rollback from a previous stable image, and signs the manifest and enrollment script with GitHub Actions OIDC. It uploads the signature bundle before the manifest. The VM verifies the workflow identity for the exact release tag. Drafts, prereleases, downgrades and unpromoted images are ineligible.
+
+To recover an interrupted promotion, run `gh workflow run release-packages.yml --repo ReleasedGroup/Symphony --ref "$tag" -f release_tag="$tag"`. Publish a new tag to change an already promoted image.
+
 ## Issue dispatch
 
 | Mode | First poll | Azure credentials |
@@ -142,6 +195,8 @@ When the worker requests a merge, the publisher verifies the assigned issue, rep
 | Draft | Wait for the PR to become ready for review. |
 | Failed checks | Read the failed job and step with `github_check_logs`. Compare the affected files on the current base and published head using `github_pr_source`, repair the existing PR, and verify the new head with GitHub checks. Other providers supply check links and annotations through `github_pull_request`. |
 | Pending checks, pending mergeability or required review | Finish the turn and recheck the submitted head and base on the configured polling interval. |
+
+When a dependency merges into the configured base during an issue run, Codex can call `workspace_refresh_base` with `{}`. Symphony fetches the base, verifies the assigned branch, and fast-forwards the live checkout when Git can preserve local work. The result identifies the revision on success or explains what prevented the update. A subsequent issue attempt performs the same check automatically.
 
 The `github_pr_source` tool fetches the configured private repository and verifies the assigned PR head and base SHAs. Omit `path` to list the files that differ between the two revisions, or read a repository-relative path with `side` set to `base` or `head`. Use `.` to browse the root and `nextOffset` for directory or change-list pages. Regular files up to 256 KiB return UTF-8 text or base64 bytes. These reads preserve pending edits in the issue worktree. A successful disposable worktree build and a successful hosted check each apply to the source they actually tested.
 

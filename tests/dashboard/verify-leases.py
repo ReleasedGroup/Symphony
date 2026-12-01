@@ -73,6 +73,15 @@ async def verify(base, db):
         await expect(unknown_worker).to_contain_text(run_id(50)[:8] + "…")
         await expect(unknown_worker).to_contain_text("Expired")
 
+        symbol = summary.locator(".lease-symbol")
+        original_colour = await symbol.evaluate("(node) => getComputedStyle(node).color")
+        await page.get_by_role("button", name="Project colour", exact=True).click()
+        dialog = page.get_by_role("dialog", name="Project colour")
+        await dialog.locator("label").filter(has_text="Cobalt").click()
+        await expect(symbol).not_to_have_css("color", original_colour)
+        await dialog.get_by_role("button", name="Save colour").click()
+        await expect(dialog).not_to_be_visible()
+
         custom = rows.filter(has=page.locator(".lease-title", has_text=CUSTOM))
         await custom.locator("summary").click()
         await expect(custom.locator(".lease-details code").first).to_have_text(CUSTOM)

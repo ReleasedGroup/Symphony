@@ -8,4 +8,7 @@ public sealed record WorkspacePreparationRequest(
     string SharedClonePath,
     string WorktreesRoot,
     string BaseBranch,
-    string RemoteRepositoryUrl);
+    string RemoteRepositoryUrl)
+{
+    public bool RequireExisting { get; init; }
+}

@@ -1,9 +1,11 @@
 import { el, html, icon, number, eventAge, timeUntil, dateTime, duration, clock, badge, empty, head, link, facts, request } from "./ui.js";
+import { refreshProjectColour } from "./project-colour.js";
 import { openConfig, hasDraft } from "./configuration.js";
 import { showLogs } from "./logs.js";
 import { intervalRates, renderRates } from "./rates.js";
 import { refreshDispatchStatus } from "./dispatch.js";
 import { renderLeases } from "./leases.js";
+import { showUpdates, refreshUpdates } from "./updates.js";
 
 const pages = {
   overview: ["Overview", "Current workload and agent activity."],
@@ -11,7 +13,8 @@ const pages = {
   logs: ["Live logs", "Browse recent host and worker events, or follow them as they arrive."],
   config: ["Configuration", "Edit the files that configure this instance."],
   instance: ["Instance", "Host health and coordination leases."],
-  rates: ["Rates & limits", "Codex token throughput and the latest provider quotas."]
+  rates: ["Rates & limits", "Codex token throughput and the latest provider quotas."],
+  updates: ["Updates", "Symphony releases and the maintenance window for this instance."]
 };
 const refreshableViews = ["overview", "issues", "instance", "rates"];
 let view, activeNav, snapshot, recentRates, runtime, health, detail, issueError, selected, syncing = false, automatic = true;
@@ -34,12 +37,12 @@ function route() {
   const [path, search] = location.hash.slice(1).split("?");
   const [page, identifier] = path.split("/");
   if (page === "main" && view) return;
-  const next = page === "instance" && identifier === "rates" ? "rates" :
+  const next = page === "instance" && ["rates", "updates"].includes(identifier) ? identifier :
     page === "issue" ? "issues" : Object.hasOwn(pages, page) ? page : "overview";
   const issuePage = page === "issue" && !!identifier;
   const listWasHidden = el("view-issues").classList.contains("show-detail");
   el("view-issues").classList.toggle("show-detail", issuePage);
-  const nav = next === "rates" ? "instance" : next === "config" && identifier === "codex" ? "codex" : next;
+  const nav = ["rates", "updates"].includes(next) ? "instance" : next === "config" && identifier === "codex" ? "codex" : next;
   const moved = nav !== activeNav || next !== view;
   activeNav = nav;
   view = next;
@@ -60,6 +63,7 @@ function route() {
   actions();
   const logParams = new URLSearchParams(search);
   showLogs(view === "logs", logParams.get("issue") || "", logParams.get("detail"));
+  showUpdates(view === "updates");
   if (view === "config") void openConfig(identifier);
   if (view === "issues") {
     let id;
@@ -79,7 +83,7 @@ function route() {
 }
 
 function actions() {
-  const operational = refreshableViews.includes(view);
+  const operational = refreshableViews.includes(view) || view === "updates";
   el("page-actions").hidden = !operational;
   el("dashboard-loading").hidden = !operational || !!snapshot || !syncing;
   el("refresh").setAttribute("aria-disabled", String(syncing));
@@ -91,6 +95,7 @@ async function load(refresh = false) {
   syncing = true; ++loadGeneration;
   actions();
   void refreshDispatchStatus();
+  void refreshProjectColour();
   try {
     if (refresh) await request("/api/v1/refresh", { method: "POST" });
     const [r, s, h] = await Promise.allSettled(["runtime", "state", "health"].map(name => request("/api/v1/" + name)));
@@ -136,13 +141,13 @@ function overview() {
   const { counts, retrying, codex_totals: totals } = snapshot;
   const limit = runtime.workflow?.agent.maxConcurrentAgents ?? runtime.runtimeDefaults.agent.maxConcurrentAgents;
   const cards = [
-    ["cpu", "Running agents", counts.running, `${number(limit)} slots configured`, "mint"],
-    ["clock-hour-4", "Retry queue", counts.retrying, retrying.length ? "Next retry " + timeUntil(retrying[0].due_at, snapshot.generated_at) : "No retries scheduled", "amber"],
-    ["stack-2", "Tracked issues", counts.tracked, "In the tracker cache", "blue"],
-    ["coins", "Total tokens", totals.total_tokens, number(totals.input_tokens) + " in · " + number(totals.output_tokens) + " out", "violet"]
+    ["cpu", "Running agents", counts.running, `${number(limit)} slots configured`],
+    ["clock-hour-4", "Retry queue", counts.retrying, retrying.length ? "Next retry " + timeUntil(retrying[0].due_at, snapshot.generated_at) : "No retries scheduled"],
+    ["stack-2", "Tracked issues", counts.tracked, "In the tracker cache"],
+    ["coins", "Total tokens", totals.total_tokens, number(totals.input_tokens) + " in · " + number(totals.output_tokens) + " out"]
   ];
-  renderPanel("metric-grid", cards.map(([glyph, label, value, note, tone]) =>
-    `<article class="metric"><div class="metric-label"><span class="metric-icon ${tone}">${icon(glyph)}</span>${html(label)}</div><strong>${number(value)}</strong><small>${html(note)}</small></article>`).join(""));
+  renderPanel("metric-grid", cards.map(([glyph, label, value, note]) =>
+    `<article class="metric"><div class="metric-label"><span class="metric-icon">${icon(glyph)}</span>${html(label)}</div><strong>${number(value)}</strong><small>${html(note)}</small></article>`).join(""));
   const utilization = limit ? Math.min(100, Math.round(counts.running * 100 / limit)) : 0;
   renderPanel("capacity", `${head("Agent capacity", '<span class="capacity-icon">' + icon("activity") + '</span>')}
     <div class="capacity-data"><div class="capacity-value">${number(utilization)}<span>%</span></div><div class="capacity-note">of available slots in use</div></div>
@@ -226,16 +231,22 @@ function instance(version) {
   renderLeases(snapshot, dispatchLease, instanceId);
 }
 
-document.addEventListener("click", event => { if (event.target.closest("#refresh")) void load(view !== "rates"); });
+el("refresh").addEventListener("click", () => {
+  if (view === "updates") void refreshUpdates();
+  else void load(view !== "rates");
+});
 document.querySelector(".skip").addEventListener("click", event => { event.preventDefault(); el("main").focus(); });
 document.addEventListener("change", event => { if (event.target.id === "auto-refresh") automatic = event.target.checked; });
 window.addEventListener("hashchange", route);
 window.addEventListener("beforeunload", event => { if (hasDraft()) { event.preventDefault(); event.returnValue = ""; } });
 route();
 void load();
-document.addEventListener("visibilitychange", () => { if (!document.hidden) void refreshDispatchStatus(); });
+document.addEventListener("visibilitychange", () => {
+  if (!document.hidden) { void refreshDispatchStatus(); void refreshProjectColour(); }
+});
 setInterval(() => {
   if (!automatic || document.hidden) return;
+  if (view === "updates") void refreshUpdates();
   if (refreshableViews.includes(view)) void load();
-  else void refreshDispatchStatus();
+  else { void refreshDispatchStatus(); void refreshProjectColour(); }
 }, 15000);

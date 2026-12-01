@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="theme-color" content="#12392f">
+  <meta name="theme-color" content="#247956">
   <title>Symphony Control Room</title>
   <link rel="icon" href="/assets/symphony.png" type="image/png">
   <link rel="stylesheet" href="/assets/dashboard.css">
@@ -13,7 +13,7 @@
   <div class="dashboard-shell">
     <aside class="dashboard-rail">
       <div class="brand-block">
-        <a class="brand" href="#overview" aria-describedby="brand-version"><img src="/assets/symphony.png" width="36" height="36" alt=""><span>Symphony</span></a>
+        <a class="brand" href="#overview" aria-describedby="brand-version"><span class="brand-mark"><img src="/assets/symphony.png" width="36" height="36" alt=""></span><span>Symphony</span></a>
         <small id="brand-version" hidden><span class="sr-only">Version </span><span id="brand-version-value"></span></small>
       </div>
       <nav aria-label="Main navigation">
@@ -27,7 +27,10 @@
       <div class="rail-foot"><i class="icon i-server-2" aria-hidden="true"></i><div>Connected instance<strong id="rail-instance">Loading…</strong></div></div>
     </aside>
     <div class="workspace">
-      <header class="topbar"><div class="breadcrumbs"><i class="icon i-git-branch" aria-hidden="true"></i><span id="repository">Repository</span><span class="slash">/</span><span>Control room</span></div>
+      <header class="topbar"><div class="breadcrumbs">
+        <button class="project-trigger" type="button" data-open-project-colour aria-label="Project colour" aria-describedby="repository" aria-haspopup="dialog" title="Project colour">
+          <span class="project-mark"><i class="icon i-git-branch" aria-hidden="true"></i></span><span id="repository">Repository</span><i class="icon i-chevron-right project-chevron" aria-hidden="true"></i>
+        </button><span class="slash">/</span><span>Control room</span></div>
         <div class="topbar-actions"><span class="badge" id="health"><span class="dot"></span>Connecting</span>
           <div class="dispatch-controls" role="group" aria-label="Issue dispatch">
             <button class="button" id="dispatch-pause" type="button" aria-label="Pause Symphony" title="Pause new work and let active runs finish" disabled><i class="icon i-player-pause" aria-hidden="true"></i><span>Pause</span></button>
@@ -47,6 +50,7 @@
         <nav id="instance-navigation" aria-label="Instance pages" hidden>
           <a href="#instance" data-instance-view="instance">Host &amp; coordination</a>
           <a href="#instance/rates" data-instance-view="rates">Rates &amp; limits</a>
+          <a href="#instance/updates" data-instance-view="updates">Updates</a>
         </nav>
         <div id="view-overview" data-view="overview">
           <section id="metric-grid" class="metrics" aria-label="Workload metrics"></section>
@@ -93,6 +97,25 @@
             <div id="lease-empty" class="empty" hidden><span class="empty-glyph"><i class="icon i-server-2" aria-hidden="true"></i></span><strong>No coordination leases recorded</strong></div>
           </section>
         </div>
+        <div id="view-updates" data-view="updates" hidden>
+          <p id="updates-feedback" role="status" hidden></p>
+          <div class="issue-grid" id="updates-panels" hidden>
+            <section class="panel"><div class="panel-head"><h2>Release status</h2><span id="updates-phase" class="badge"></span></div>
+              <div id="updates-status" aria-live="polite"></div></section>
+            <section class="panel" id="updates-policy-panel"><div class="panel-head"><h2>Automatic updates</h2></div>
+              <form id="updates-policy" class="updates-form">
+                <label>Release channel<select name="channel"><option value="manual">Manual</option><option value="latest">Latest stable release</option><option value="patch">Current patch line</option></select></label>
+                <p id="updates-channel-help" class="panel-note"></p>
+                <div id="updates-window-fields" class="updates-window">
+                  <label>Window start (UTC)<input type="time" name="startUtc" required></label>
+                  <label>Window length<select name="durationMinutes"><option value="60">1 hour</option><option value="120">2 hours</option><option value="240">4 hours</option><option value="360">6 hours</option></select></label>
+                </div>
+                <div class="editor-actions"><button type="submit" class="button primary" id="updates-save" disabled>Save settings</button>
+                  <button type="button" class="button" id="updates-reload">Reload settings</button></div>
+              </form>
+            </section>
+          </div>
+        </div>
         <div id="view-rates" class="rates-grid" data-view="rates" hidden>
           <section id="recent-throughput" class="capacity"></section>
           <section id="lifetime-throughput" class="panel"></section>
@@ -107,6 +130,20 @@
       </aside>
     </div>
   </div>
+  <dialog id="project-colour-dialog" class="colour-dialog" aria-labelledby="colour-title" aria-describedby="colour-description">
+    <form>
+      <header><h2 id="colour-title">Project colour</h2><p id="colour-description"></p></header>
+      <fieldset id="colour-options" disabled><legend class="sr-only">Primary colour</legend></fieldset>
+      <div id="colour-preview" hidden>
+        <div class="palette-caption"><strong id="colour-name"></strong><span>Palette preview</span></div>
+        <div class="palette-strip" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i></div>
+      </div>
+      <p class="colour-feedback" id="colour-feedback" role="status"></p>
+      <footer class="editor-actions"><button class="button" id="colour-cancel" type="button">Cancel</button>
+        <button class="button primary" id="colour-save" type="submit" disabled>Save colour</button></footer>
+    </form>
+  </dialog>
+  <p class="sr-only" id="colour-announcement" role="status"></p>
   <noscript>Enable JavaScript to use the Symphony Control Room.</noscript>
   <script type="module" src="/assets/dashboard.js"></script>
 </body>
