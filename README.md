@@ -104,7 +104,7 @@ The small label beneath the Symphony wordmark shows the running host’s release
 
 ![Symphony overview showing the host version beneath the wordmark, two running agents and one scheduled retry](docs/images/control-room.png)
 
-**Overview** shows agent capacity, the work queue and recent activity. **Issues** opens the tracker record, worktree, retries and session history. **Instance** shows coordination leases and storage. Open **Instance → Rates & limits** for recent input and output tokens per minute, lifetime throughput per agent minute and the latest provider quotas. Each reported quota window shows its utilization and reset time when available.
+**Overview** shows agent capacity, the work queue and recent activity. The **Total tokens** card abbreviates counts from one million upward. Select it to see the full total, input and output counts. **Issues** opens the tracker record, worktree, retries and session history. **Instance** shows coordination leases and storage. Open **Instance → Rates & limits** for recent input and output tokens per minute, lifetime throughput per agent minute and the latest provider quotas. Each reported quota window shows its utilization and reset time when available.
 
 **Codex settings → Model and reasoning** lists the OpenAI models reported by the installed Codex CLI. Choose a model and one of its supported reasoning levels, then select **Apply to draft** and **Save changes**. The selections apply to new Codex sessions. The page also opens `$CODEX_HOME/config.toml` for direct editing and offers **Add MCP server** for HTTPS tools. Codex defaults to the service account’s `.codex` directory.
 

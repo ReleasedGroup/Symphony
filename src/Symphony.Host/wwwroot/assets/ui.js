@@ -5,11 +5,17 @@ export function html(value) {
 }
 export const icon = name => `<i class="icon i-${name}" aria-hidden="true"></i>`;
 const numbers = new Intl.NumberFormat();
+const compactNumbers = new Intl.NumberFormat(undefined, { notation: "compact", maximumFractionDigits: 1 });
 const relativeTimes = new Intl.RelativeTimeFormat(undefined, { numeric: "auto" });
 const times = new Intl.DateTimeFormat(undefined, { hour: "2-digit", minute: "2-digit", second: "2-digit", hour12: false });
 const dates = new Intl.DateTimeFormat(undefined, { month: "short", day: "numeric" });
 const timestamps = new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "medium" });
 export const number = value => numbers.format(value ?? 0);
+export const compactNumber = value => Math.abs(value) >= 1_000_000 ? compactNumbers.format(value) : number(value);
+export function numberMarkup(value, formatter = numbers) {
+  return formatter.formatToParts(value ?? 0)
+    .map(part => html(part.value) + (part.type === "group" ? "<wbr>" : "")).join("");
+}
 function relativeSeconds(seconds) {
   if (!Number.isFinite(seconds)) return "—";
   for (const [unit, size] of [["day", 86400], ["hour", 3600], ["minute", 60], ["second", 1]])

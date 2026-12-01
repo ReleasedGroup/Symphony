@@ -117,9 +117,11 @@ dialog input { accent-color: var(--accent); }
 #dashboard-alert:not(:empty), .notice.error { background: #fce8e5; color: #842f36; }
 .notice.success { background: #e6f3e9; color: #26573b; }
 .metrics { display: grid; grid-template-columns: repeat(4,minmax(0,1fr)); gap: 14px; margin-bottom: 18px; }
-.metric, .panel, .capacity { border: 1px solid var(--line); border-radius: 13px; background: var(--surface); box-shadow: 0 2px 5px rgb(20 25 30 / 3%); }
+.metric, .panel, .capacity { border: 1px solid var(--line); border-radius: 13px; background: var(--surface); box-shadow: 0 2px 5px rgb(20 25 30 / 3%); overflow-wrap: anywhere; }
 .metric { padding: 17px 19px; min-width: 0; }
 .metric-label { display: flex; align-items: center; gap: 9px; color: var(--muted); font-weight: 600; font-size: 13px; }
+.token-metric .metric-label > span:last-child { color: var(--accent); text-decoration: underline; text-decoration-color: var(--tint-strong); text-underline-offset: .2em; }
+.token-metric:hover, .token-metric:focus-visible { background: var(--canvas); border-color: var(--tint-strong); }
 .metric-icon, .file-icon { display: inline-grid; place-items: center; border-radius: 8px; background: var(--tint); color: var(--accent); width: 29px; height: 29px; }
 .metric-icon .icon { font-size: 18px; }
 .metric > strong { display: block; font-size: clamp(26px,2.55vw,38px); font-weight: 610; line-height: 1.2; letter-spacing: -.05em; font-variant-numeric: tabular-nums; margin: 10px 0 3px; overflow-wrap: anywhere; }
@@ -128,6 +130,7 @@ dialog input { accent-color: var(--accent); }
 .overview-grid { align-items: stretch; }
 .panel { overflow: hidden; }
 .panel-head { padding: 17px 20px; border-bottom: 1px solid var(--fine-line); }
+.panel-head > .text-link { flex-shrink: 0; }
 .text-link { display: inline-flex; align-items: center; gap: 3px; color: var(--accent); font-weight: 630; font-size: 12px; }
 .text-link .icon { font-size: 15px; }
 .text-link:hover { text-decoration: underline; }
@@ -191,11 +194,11 @@ dialog input { accent-color: var(--accent); }
 .throughput-value { display: flex; flex-wrap: wrap; align-items: baseline; gap: 9px; margin: 15px 0; }
 .throughput-value strong { font-size: clamp(33px,4vw,51px); line-height: 1.05; letter-spacing: -.055em; font-weight: 610; overflow-wrap: anywhere; }
 .throughput-value span, .throughput-caption, .throughput-split dt { color: var(--on-rail-muted); font-size: 12px; }
-.throughput-split { display: flex; gap: 28px; border-top: 1px solid var(--rail-line); padding-top: 12px; }
+.throughput-split { display: flex; flex-wrap: wrap; gap: 10px 28px; border-top: 1px solid var(--rail-line); padding-top: 12px; }
 .throughput-split dd { font-size: 18px; font-weight: 610; }.throughput-caption { margin-top: 11px; }
-.rate-table { width: calc(100% - 40px); margin: 6px 20px 0; font-variant-numeric: tabular-nums; }
+.rate-table { width: calc(100% - 40px); table-layout: fixed; margin: 6px 20px 0; font-variant-numeric: tabular-nums; }
 .rate-table th, .rate-table td { text-align: right; padding: 7px 4px; border-bottom: 1px solid var(--line); }
-.rate-table th:first-child { text-align: left; }.rate-table thead th { color: var(--muted); font-size: 12px; font-weight: 580; }
+.rate-table th:first-child { width: 20%; text-align: left; }.rate-table thead th { color: var(--muted); font-size: 12px; font-weight: 580; }
 .rate-table tbody th, .rate-table tbody tr:first-child td { font-weight: 630; }.rate-table td { overflow-wrap: anywhere; }
 .panel-note.rate-foot { padding-block: 10px 13px; font-size: 12px; }
 .quota-windows { display: grid; grid-template-columns: repeat(auto-fit,minmax(min(100%,245px),1fr)); gap: 14px; padding: 17px 20px 8px; }
@@ -260,16 +263,16 @@ dialog input { accent-color: var(--accent); }
 .source { display: block; width: 100%; height: clamp(260px,44vh,570px); resize: vertical; padding: 16px; border-radius: 8px; border: 1px solid var(--rail-line); background: var(--rail); color: var(--on-rail); caret-color: var(--chart); font: 13px/1.65 var(--mono); tab-size: 2; }
 .editor-meta { display: flex; justify-content: space-between; gap: 8px; color: var(--muted); margin: 8px 0 15px; }
 .editor-meta .icon { font-size: 13px; vertical-align: middle; }.spacer { flex: 1; }
-dialog { width: min(430px,90vw); border: 1px solid var(--line); border-radius: 13px; padding: 22px; color: var(--ink); margin: auto; }
+dialog { width: min(430px,90vw); border: 1px solid var(--line); border-radius: 13px; padding: 22px; color: var(--ink); margin: auto; overflow-wrap: anywhere; }
 dialog::backdrop { background: rgb(12 18 22 / 44%); }
-dialog fieldset { margin: 16px 0; border: 0; }
+dialog fieldset { min-width: 0; margin: 16px 0; border: 0; }
 dialog legend { font-size: 12px; color: var(--muted); }
 dialog label { display: flex; align-items: start; gap: 9px; padding: 7px 0; }
 dialog input { margin-top: 4px; }
 .mcp-dialog { max-height: 90dvh; overflow: auto; box-shadow: 0 16px 60px rgb(12 18 22 / 19%); }
 .mcp-dialog form > p, .mcp-fields small, .mcp-fields output { color: var(--muted); font-size: 13px; }
 .mcp-dialog form > p { margin-top: 5px; }
-.mcp-fields { display: grid; gap: 5px; }
+.mcp-fields { display: grid; grid-template-columns: minmax(0,1fr); gap: 5px; }
 .mcp-fields > label { display: block; padding: 5px 0 0; }
 .mcp-fields > input, .mcp-fields select { width: 100%; min-width: 0; margin: 0 0 3px; padding: 8px 10px; border: 1px solid var(--tint-strong); border-radius: 6px; background: var(--surface); color: var(--ink); }
 .mcp-fields output { overflow-wrap: anywhere; font-family: var(--mono); font-size: 12px; }
