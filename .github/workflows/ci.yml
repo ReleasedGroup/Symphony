@@ -33,13 +33,14 @@ jobs:
       - name: Test
         run: dotnet test Symphony.slnx --configuration Release --no-build
 
-      - name: Test dashboard dispatch and Codex sign-in in Chrome
+      - name: Test dashboard controls in Chrome
         if: runner.os == 'Linux'
         run: |
           python3 -m venv "$RUNNER_TEMP/dashboard-browser"
           "$RUNNER_TEMP/dashboard-browser/bin/pip" -q install playwright==1.62.0
           "$RUNNER_TEMP/dashboard-browser/bin/python" tests/dashboard/verify-dispatch.py
           "$RUNNER_TEMP/dashboard-browser/bin/python" tests/dashboard/verify-codex-account.py
+          "$RUNNER_TEMP/dashboard-browser/bin/python" tests/dashboard/verify-project-colour.py
 
       - name: Build and smoke-test the Symphony Linux container
         if: runner.os == 'Linux'

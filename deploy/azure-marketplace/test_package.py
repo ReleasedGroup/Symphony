@@ -44,6 +44,8 @@ class MarketplacePackageTest(unittest.TestCase):
         script = self.bootstrap.read_text()
         self.assertIn('request_header -X-Symphony-Options-Proof', script)
         self.assertIn('@operatorSettings path /api/v1/workflow /api/v1/workflow/validate /api/v1/reporting-options', script)
+        matcher = next(line.split() for line in script.splitlines() if line.strip().startswith('@operatorSettings path '))
+        self.assertIn('/api/v1/appearance', matcher)
         self.assertIn('request_header @operatorSettings X-Symphony-Options-Proof {env.SYMPHONY_OPTIONS_PROOF}', script)
         self.assertIn('reverse_proxy symphony-mp-auth:4180', script)
         self.assertIn('target=/config/installed-WORKFLOW.md,readonly', script)

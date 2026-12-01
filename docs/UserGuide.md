@@ -138,6 +138,8 @@ If you see `missing_tracker_api_key`, the workflow value usually looks correct a
 - the variable name in `WORKFLOW.md` does not exactly match the environment variable name
 - the variable is present but empty or whitespace
 
+Select the repository name in the Control Room header, or **Configuration → Project colour**, to choose from ten primary colours. Selecting a swatch previews its shades on the dashboard. **Save colour** shares the choice with everyone viewing that repository on this instance. **Cancel** restores the saved palette. The colour survives host restarts and switching repositories. New projects start with Forest. Health, warnings and errors retain their status colours.
+
 ## Runtime API
 
 Use **Pause** in the Control Room header to hold new issues and queued retries. Active runs can finish, and the dashboard shows how many are still running. The pause survives a host restart. Select **Resume** (the play icon) to enable dispatch and check for work immediately. Both buttons are available on every dashboard page.
@@ -151,6 +153,7 @@ Symphony exposes these HTTP endpoints:
 - `POST /api/v1/workflow/validate`: validate a draft's YAML and prompt syntax without changing the file
 - `PUT /api/v1/workflow`: validate and atomically save a draft with `expectedRevision` (or the `contentRevision` returned by GET); stale revisions return HTTP 409 with `workflow_revision_conflict`, and a missing revision returns HTTP 428
 - `GET /api/v1/config` lists the instance files. `GET /api/v1/config/{kind}` returns their text and revision. Use `host`, `codex` or Marketplace `tools`.
+- `GET /api/v1/appearance` returns the current repository, its saved primary colour and all ten choices. Operators can send `projectId`, `expectedColour` and `primaryColour` to `PUT /api/v1/appearance`. A stale repository or selection returns HTTP 409.
 - `POST /api/v1/config/{kind}/validate` and `PUT /api/v1/config/{kind}` accept `{"text":"…","expectedRevision":"…"}`.
 - `GET /api/v1/logs` returns the newest 200 matching records and a cursor. `GET /api/v1/logs/stream?after=N` streams SSE and resumes from `Last-Event-ID`. `GET /api/v1/logs/export` downloads matching retained records as NDJSON. All three accept `detail=significant` (default) or `detail=all`, a search term (`q`), a log level (`level`) and an exact issue identifier (`issue`). Encode the hash in a GitHub issue identifier, for example `/api/v1/logs?issue=%2332&detail=all`.
 - `GET /api/v1/state` returns running sessions, retries, tracked issue counts, recent activity, lease state, token and runtime totals, and the latest provider payload in `rate_limits`. The nullable `rate_limits_reported_at` contains its recorded timestamp while the source event is retained.
