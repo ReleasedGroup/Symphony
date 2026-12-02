@@ -189,6 +189,7 @@ internal static class SymphonyHostApplication
         services.AddSingleton<IIssueExecutionCoordinator, IssueExecutionCoordinator>();
         services.AddSingleton<RefreshSignalService>();
         services.AddSingleton<MarketplaceUpdates>();
+        services.AddScoped<IssueAttachments>();
         services.AddSingleton<WorkspaceCleanupWorker>();
         services.AddHostedService(provider => provider.GetRequiredService<WorkspaceCleanupWorker>());
         services.AddSingleton<ManagedLeaseRuntime>();
@@ -425,6 +426,7 @@ internal static class SymphonyHostApplication
 
         ProjectAppearance.Map(app);
         MarketplaceUpdates.Map(app);
+        IssueAttachments.Map(app);
         LogRoutes.Map(app);
         var configs = app.MapGroup("/api/v1/config").AddEndpointFilter(OperatorAccess.Filter)
             .WithMetadata(new Microsoft.AspNetCore.Mvc.RequestSizeLimitAttribute(2 * 1024 * 1024));

@@ -15,7 +15,7 @@ from playwright.async_api import async_playwright, expect
 
 
 @contextmanager
-def host(extra_env=None, *, database_path=None):
+def host(extra_env=None, *, database_path=None, tracker_endpoint="http://127.0.0.1:1/graphql"):
     repo = Path(__file__).resolve().parents[2]
     dll = repo / "src/Symphony.Host/bin/Release/net10.0/Symphony.dll"
     with tempfile.TemporaryDirectory() as tmp:
@@ -25,10 +25,10 @@ def host(extra_env=None, *, database_path=None):
             port = sock.getsockname()[1]
         base = f"http://127.0.0.1:{port}"
         workflow = root / "WORKFLOW.md"
-        workflow.write_text("""---
+        workflow.write_text(f"""---
 tracker:
   kind: github
-  endpoint: http://127.0.0.1:1/graphql
+  endpoint: {tracker_endpoint}
   api_key: disposable
   owner: fixture
   repo: dispatch

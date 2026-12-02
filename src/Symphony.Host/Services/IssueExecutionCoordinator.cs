@@ -173,6 +173,16 @@ public sealed class IssueExecutionCoordinator(
                 request.WorkflowDefinition,
                 WorkflowDispatchPreflightValidator.ValidateAndResolveApiKey(request.WorkflowDefinition));
 
+            Func<string, JsonElement, CancellationToken, Task<AgentAttachmentContent>>? attachmentTools = null;
+            if (IssueAttachments.IssueNumber(request.Issue.Identifier, out var issueNumber) &&
+                scope.ServiceProvider.GetService<IssueAttachments>() is { } inputs &&
+                Symphony.Infrastructure.Tracker.GitHub.AttachmentScope.ForIssue(trackerQuery.Endpoint, trackerQuery.Owner, trackerQuery.Repo,
+                    issueNumber, request.WorkflowDefinition.Runtime.Workspace.Root) is { } attachmentScope)
+            {
+                attachmentTools = (tool, args, ct) => inputs.CallAsync(attachmentScope, trackerQuery.ApiKey, tool, args, ct);
+                prompt += "\n\nFor GitHub attachments use github_list_attachments and github_download_attachment. " +
+                          "Read the complete downloaded file in checks or page its contents with github_read_attachment.";
+            }
             var checks = reporting is null ? null : _workspaceChecks.GetOrAdd(request.RunId, _ => new());
             var result = await agentRunner.RunIssueAsync(
                 new AgentRunRequest(
@@ -192,6 +202,7 @@ public sealed class IssueExecutionCoordinator(
                     AllowGitHubGraphQlTool: reporting is null,
                     YieldForMarketplaceMerge: reporting is not null)
                 {
+                    IssueAttachmentsAsync = attachmentTools,
                     RefreshWorkspaceBaseAsync = reporting is null ? null : async token =>
                     {
                         var refreshed = await workspaceManager.PrepareIssueWorkspaceAsync(

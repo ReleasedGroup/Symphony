@@ -6,6 +6,7 @@ import { showLogs } from "./logs.js";
 import { intervalRates, renderRates } from "./rates.js";
 import { refreshDispatchStatus } from "./dispatch.js";
 import { renderLeases } from "./leases.js";
+import { showIssueAttachments } from "./issue-attachments.js";
 import { showCredentials } from "./credentials.js";
 import { showUpdates, refreshUpdates } from "./updates.js";
 
@@ -69,6 +70,7 @@ function route() {
   showLogs(view === "logs", logParams.get("issue") || "", logParams.get("detail"));
   showUpdates(view === "updates");
   showCredentials(view === "credentials");
+  if (view !== "issues") showIssueAttachments(null);
   void showEnvironments(view === "environments");
   if (view === "config") void openConfig(identifier);
   if (view === "issues") {
@@ -198,6 +200,7 @@ async function selectIssue(id) {
   const generation = ++issueGeneration;
   if (selected !== id) detail = null;
   selected = id; issueError = "";
+  showIssueAttachments(id);
   if (snapshot && view === "issues") issues();
   try {
     const response = await request("/api/v1/" + encodeURIComponent(id));

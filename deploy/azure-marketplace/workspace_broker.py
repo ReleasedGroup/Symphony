@@ -1,4 +1,5 @@
 """Run one fixed operation in a disposable container scoped to an assigned worktree."""
+import hashlib
 import json
 import os
 import pwd
@@ -47,6 +48,21 @@ def assigned_subpath(root, key):
     if path.resolve(strict=True) != path or not path.is_dir():
         raise ValueError("An existing, physical issue worktree is required.")
     return relative.as_posix()
+
+
+def attachment_mount(root, volume, workspace, repository):
+    if not repository or not re.fullmatch(r"[1-9][0-9]*", workspace):
+        return []
+    namespace = hashlib.sha256(("https://github.com/" + repository.lower()).encode()).hexdigest()
+    subpath = Path("workspaces", "issue-attachments", namespace, workspace)
+    path = root / subpath
+    if not path.exists():
+        return []
+    if path.resolve(strict=True) != path or not path.is_dir():
+        raise ValueError("Invalid issue attachment directory.")
+    target = "/var/lib/symphony/" + subpath.as_posix()
+    return ["--mount", f"type=volume,source={volume},target={target},volume-subpath={subpath.as_posix()},volume-nocopy,readonly",
+            "-e", "SYMPHONY_ATTACHMENTS_DIR=" + target]
 
 
 class CheckSummary:
@@ -149,7 +165,7 @@ def resolve_runner(ref, peer, deadline):
     return resolved
 
 
-def project_check(check, options, peer, uid, engine, mount, feed_socket, npm_socket, *, selected_image=None, recipe=None):
+def project_check(check, options, peer, uid, engine, mount, feed_socket, npm_socket, *, selected_image=None, recipe=None, inputs=()):
     # Docker seeds the empty volume with private, worker-owned source and home directories.
     scratch = "symphony-check-" + secrets.token_hex(12)
     deadline = time.monotonic() + DOTNET_CHECK_SECONDS
@@ -178,6 +194,7 @@ def project_check(check, options, peer, uid, engine, mount, feed_socket, npm_soc
             if browser:
                 command += ["--shm-size", "256m", "-e", "CI=true", "-e", "PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD=1",
                             "-e", "PATH=/opt/symphony-playwright/node_modules/.bin:/usr/local/bin:/usr/bin:/bin"]
+            command.extend(inputs)
             if phase == "restore":
                 command += ["--mount", mount, "--sysctl", "net.ipv4.ip_unprivileged_port_start=443"]
                 if check in DOTNET_CHECKS or "dotnetTarget" in options:
@@ -304,7 +321,7 @@ def publication_blob(request, volume=DATA_VOLUME):
     return content
 
 
-def execute(request, peer, uid, image, volume=DATA_VOLUME, feed_socket=NUGET_SOCKET, npm_socket=NPM_SOCKET, *, catalog=None):
+def execute(request, peer, uid, image, volume=DATA_VOLUME, feed_socket=NUGET_SOCKET, npm_socket=NPM_SOCKET, *, catalog=None, repository=None):
     if not isinstance(request, dict) or set(request) != {"workspace", "action", "arguments"}:
         raise ValueError("Invalid workspace request.")
     action, args = request["action"], request["arguments"]
@@ -340,11 +357,12 @@ def execute(request, peer, uid, image, volume=DATA_VOLUME, feed_socket=NUGET_SOC
     mount = f"type=volume,source={volume},target=/work,volume-subpath={subpath},volume-nocopy"
     if check or action in {"read_file", "list_directory"}:
         mount += ",readonly"
+    inputs = attachment_mount(root, volume, request["workspace"], repository) if check else []
     if project:
         if selected == WEB_TOOLS:
             selected = release_web_image(image)
         return project_check(check_name, options, peer, uid, image, mount, feed_socket, npm_socket,
-                             selected_image=selected, recipe=recipe)
+                             selected_image=selected, recipe=recipe, inputs=inputs)
     name = "symphony-workspace-" + secrets.token_hex(12)
     command = ["docker", "run", "--name", name, "--rm", "-i", "--network", "none", "--read-only",
                "--cap-drop", "ALL", "--security-opt", "no-new-privileges", "--log-driver", "none",
@@ -352,6 +370,7 @@ def execute(request, peer, uid, image, volume=DATA_VOLUME, feed_socket=NUGET_SOC
                "--memory", "1g" if check else "128m", "--tmpfs", "/tmp:nosuid,nodev,size=384m",
                "--mount", mount, "--pull", "never"]
     if check:
+        command.extend(inputs)
         command += ["-e", "HOME=/tmp/home", "-e", "DOTNET_CLI_HOME=/tmp/home",
                     "-e", "DOTNET_CLI_TELEMETRY_OPTOUT=1", "--entrypoint", "/bin/sh",
                     image, "-ec", CHECK_SCRIPT, "check", *CHECKS[check_name]]
@@ -384,11 +403,13 @@ def main():
             peer.sendall(json.dumps({"size": len(content)}).encode() + b"\n" + content)
             return
         credentials = Path(os.environ["CREDENTIALS_DIRECTORY"])
-        image = json.loads((credentials / "config").read_text())["symphonyImage"]
+        config = json.loads((credentials / "config").read_text())
+        image = config["symphonyImage"]
         catalog = None
         if request.get("action") == "run_check" and request.get("arguments", {}).get("check") in PROFILE_CHECKS | {"environment_check"}:
             catalog = json.loads((credentials / "catalog").read_text())
-        print(json.dumps({"result": execute(request, peer, uid, image, catalog=catalog)}), flush=True)
+        print(json.dumps({"result": execute(request, peer, uid, image, catalog=catalog,
+                                             repository=config["githubOwner"] + "/" + config["githubRepo"])}), flush=True)
 
 
 if __name__ == "__main__":

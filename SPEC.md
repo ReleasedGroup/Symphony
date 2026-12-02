@@ -1838,6 +1838,7 @@ Recommended additional hardening for ports:
 - Support `$VAR` indirection in workflow config.
 - Do not log API tokens or secret env values.
 - Validate presence of secrets without printing them.
+- GitHub attachments belong to the assigned issue or its linked PRs. Download their original bytes to private issue storage, validate storage redirects, keep repository credentials on the verified GitHub origin and omit file bytes and signed URLs from tool event records. Authenticated operators may supply a browser-downloaded original against its discovered attachment ID.
 - On Azure Marketplace, authenticated operators may rotate the installed GitHub PAT, OpenAI API key and Entra client secret. Accept a provider-issued replacement or an existing version of the configured Key Vault secret. Require the operator gateway and same-origin writes. Return only version references and operation status.
 - Verify the candidate with its provider, pause new dispatch, drain active work and restart against the immutable version. Confirm health before restoring dispatch. On failure, recover the previous version and respect the operator’s pause state. Serialize rotation with release updates and make retries idempotent.
 
@@ -2236,6 +2237,8 @@ Unless otherwise noted, Sections 17.1 through 17.7 are `Core Conformance`. Bulle
 - If a snapshot API is implemented, timeout/unavailable cases are surfaced
 
 ### 17.5 Coding-Agent App-Server Client
+
+- Attachment tools discover paginated issue and linked PR conversations, download binary files beyond inline limits and return byte counts and hashes. Paged reads, operator uploads, terminal cleanup, origin-scoped credentials and isolated read-only mounts are covered by integration tests.
 
 - Launch command uses workspace cwd and the platform shell:
   - Windows: `cmd.exe /d /s /c <codex.command>`

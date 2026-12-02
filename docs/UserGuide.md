@@ -222,6 +222,14 @@ Overview and issue activity use the host snapshot clock to show elapsed time. A 
 
 The workflow editor writes back to `WORKFLOW.md` after validating the updated YAML and prompt body, so broken edits are rejected before they replace the on-disk workflow file. Validation and management errors contain codes and generic messages so inline secret values are not returned.
 
+### GitHub issue attachments
+
+Codex can download the original bytes of any GitHub upload on its assigned issue, including comments, linked pull requests and reviews. `github_list_attachments` returns the issue’s uploads and linked PR numbers. Pass `pullRequest` to list that PR’s uploads. `github_download_attachment` returns a private local path, byte count and SHA-256 digest. `github_read_attachment` reads UTF-8 or base64 in pages, or opens a supported image for the model.
+
+Open **Issues → your issue → GitHub attachments → View attachments** to inspect the same sources. **Download** uses the instance’s GitHub credential. If GitHub requires your browser session, open the file link from the panel, save the original and choose **Upload original** on its row. The worker can use it on the next download. **Remove copy** clears a saved file from this instance.
+
+Symphony stores each file outside the Git worktree. Isolated Marketplace checks can read the returned path or use `SYMPHONY_ATTACHMENTS_DIR`. Terminal issue cleanup removes the saved inputs. Uploads are streamed up to GitHub’s 100 MiB attachment limit. [GitHub’s file attachment documentation](https://docs.github.com/en/get-started/writing-on-github/working-with-advanced-formatting/attaching-files)
+
 ### Rotate Marketplace credentials
 
 Open **Instance → Credentials** to see which Key Vault versions the instance currently uses. Choose **Rotate** beside **GitHub token**, **OpenAI API key** or **Microsoft Entra client secret**. Paste a fresh provider-issued value into the masked field, or select **Existing Key Vault version** to activate a version already stored in the configured vault. For an Entra client secret, use the **Value** from the existing app registration. A ChatGPT-only installation manages Codex sign-in under **Codex settings → Codex account**.

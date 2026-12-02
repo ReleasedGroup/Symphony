@@ -158,6 +158,13 @@ public sealed partial class OrchestrationTickService
                 }
                 return;
             }
+            if (IssueAttachments.IssueNumber(identifier, out var issueNumber))
+            {
+                var config = currentWorkflow.Runtime.Tracker;
+                if (Symphony.Infrastructure.Tracker.GitHub.AttachmentScope.ForIssue(config.Endpoint, config.Owner, config.Repo,
+                        issueNumber, currentWorkflow.Runtime.Workspace.Root) is { } attachmentScope)
+                    Symphony.Infrastructure.Tracker.GitHub.IssueAttachmentStore.Cleanup(attachmentScope);
+            }
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
