@@ -7,6 +7,9 @@ public static class ServiceCollectionExtensions
 {
     public static IServiceCollection AddSymphonyGitHubTrackerClient(this IServiceCollection services)
     {
+        services.AddHttpClient<GitHubAttachmentClient>(client => client.Timeout = TimeSpan.FromSeconds(60))
+            .RemoveAllLoggers()
+            .ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler { AllowAutoRedirect = false, UseCookies = false });
         services.AddHttpClient<GitHubTrackerClient>(client =>
         {
             client.Timeout = TimeSpan.FromSeconds(30);

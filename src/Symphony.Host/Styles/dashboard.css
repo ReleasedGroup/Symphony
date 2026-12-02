@@ -534,3 +534,14 @@ dialog input { margin-top: 4px; }
   .credential-list { padding-inline: 14px; }
   .credential-row { column-gap: 8px; }
 }
+
+#issue-attachments { margin-top: 14px; }
+.attachment-body { padding: 12px 18px; }
+.attachment-row, .attachment-actions, .attachment-source { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.attachment-row { justify-content: space-between; padding: 12px 0; border-bottom: 1px solid var(--fine-line); }
+.attachment-row > div:first-child { min-width: 0; overflow-wrap: anywhere; }
+.attachment-row small { display: block; color: var(--muted); }
+.attachment-body [role=status]:not(:empty) { margin-block: 8px; }
+.attachment-upload { position: relative; cursor: pointer; overflow: hidden; }
+.attachment-upload input { position: absolute; inset: 0; opacity: 0; width: 100%; cursor: pointer; }
+.attachment-upload:focus-within { outline: 2px solid var(--accent); }

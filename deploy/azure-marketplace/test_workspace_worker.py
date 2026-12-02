@@ -28,6 +28,21 @@ mcp = load("worker_mcp", "workspace-mcp.py")
 
 
 class WorkspaceWorkerTests(unittest.TestCase):
+    def test_checks_mount_only_the_assigned_issues_downloaded_attachments_read_only(self):
+        import hashlib
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            namespace = hashlib.sha256(b"https://github.com/example/repo").hexdigest()
+            subpath = Path("workspaces/issue-attachments") / namespace / "7"
+            (root / subpath).mkdir(parents=True)
+            args = broker.attachment_mount(root, "fixture", "7", "Example/Repo")
+            self.assertIn("volume-subpath=" + subpath.as_posix() + ",volume-nocopy,readonly", args[1])
+            self.assertEqual(args[-1], "SYMPHONY_ATTACHMENTS_DIR=/var/lib/symphony/" + subpath.as_posix())
+            self.assertEqual(broker.attachment_mount(root, "fixture", "8", "Example/Repo"), [])
+            (root / subpath.parent / "9").symlink_to(root / subpath, target_is_directory=True)
+            with self.assertRaises(ValueError):
+                broker.attachment_mount(root, "fixture", "9", "Example/Repo")
+
     def test_current_source_reads_use_the_repository_context_socket(self):
         arguments = {"number": 118, "headSha": "a" * 40, "baseSha": "b" * 40, "path": "AdminClient.cs", "side": "base"}
         with patch.object(mcp.socket, "socket") as sock:

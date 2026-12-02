@@ -479,6 +479,52 @@ public sealed class CodexAgentRunnerTests
 
     [Fact]
     [Trait("Spec", "17.5")]
+    public async Task MarketplaceIssue_AdvertisesAttachmentToolsAndKeepsTheirBytesOutOfEvents()
+    {
+        var workspace = Directory.CreateTempSubdirectory("symphony-attachments-tool-").FullName;
+        var python = OperatingSystem.IsWindows() ? "python" : "python3";
+        using var harness = new AppServerHarness(workspace, $"{python} -u attachments-app-server.py");
+        await File.WriteAllTextAsync(Path.Combine(workspace, "attachments-app-server.py"), """
+            import json, sys
+            def send(x): print(json.dumps(x), flush=True)
+            for line in sys.stdin:
+                req = json.loads(line)
+                method = req["method"]
+                if method == "initialize":
+                    assert req["params"]["capabilities"]["experimentalApi"]
+                    send({"id":req["id"],"result":{}})
+                elif method == "thread/start":
+                    names = [t["name"] for t in req["params"]["dynamicTools"]]
+                    assert names == ["workspace_refresh_base","github_list_attachments","github_download_attachment","github_read_attachment"]
+                    send({"id":req["id"],"result":{"thread":{"id":"thread"}}})
+                elif method == "turn/start":
+                    send({"id":req["id"],"result":{"turn":{"id":"turn"}}})
+                    for tool in names[1:]:
+                        send({"id":"tool","method":"item/tool/call","params":{"threadId":"thread","turnId":"turn","tool":tool,"arguments":{}}})
+                        r=json.loads(sys.stdin.readline())["result"]
+                        assert r["success"] and r["contentItems"][0]["text"]=="disposable-file-bytes"
+                        send({"method":"item/completed","params":{"item":{"type":"dynamicToolCall","tool":tool,"contentItems":r["contentItems"]}}})
+                    send({"method":"turn/completed","params":{"turn":{"id":"turn","status":"completed"}}})
+                elif method == "shutdown":
+                    send({"id":req["id"],"result":{}})
+                    break
+            """);
+        var updates = new List<AgentRunUpdate>();
+        var request = CreateRequest("fixture-att", "#7", workspace, harness.Command, 30000, maxTurns: 1) with
+        {
+            AllowGitHubGraphQlTool = false,
+            RefreshWorkspaceBaseAsync = _ => Task.FromResult(new WorkspaceBaseRefreshResult(true, "Ready")),
+            IssueAttachmentsAsync = (_, _, _) => Task.FromResult(new AgentAttachmentContent("disposable-file-bytes"))
+        };
+        var result = await CreateRunner().RunIssueAsync(request, (update, _) => { updates.Add(update); return Task.CompletedTask; });
+        Assert.True(result.Success, result.Stderr);
+        Assert.Equal(3, updates.Count(x => x.EventType == "tool_call_succeeded"));
+        Assert.DoesNotContain(updates, u => (u.Message + u.DataJson).Contains("disposable-file-bytes"));
+        Assert.DoesNotContain("disposable-file-bytes", result.Stdout);
+    }
+
+    [Fact]
+    [Trait("Spec", "17.5")]
     public async Task MarketplaceIssue_CanRefreshItsAssignedWorktreeWithoutSupplyingGitArguments()
     {
         var workspace = Directory.CreateTempSubdirectory("symphony-workspace-tool-").FullName;

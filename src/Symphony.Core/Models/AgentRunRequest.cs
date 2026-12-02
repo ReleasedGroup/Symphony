@@ -18,5 +18,8 @@ public sealed record AgentRunRequest(
     bool YieldForMarketplaceMerge = false)
 {
     public Func<CancellationToken, Task<WorkspaceBaseRefreshResult>>? RefreshWorkspaceBaseAsync { get; init; }
+    public Func<string, System.Text.Json.JsonElement, CancellationToken, Task<AgentAttachmentContent>>? IssueAttachmentsAsync { get; init; }
     public WorkspaceCleanupReview? CleanupReview { get; init; }
 }
+
+public sealed record AgentAttachmentContent(string Text, string? ImageUrl = null, bool Success = true);

@@ -270,6 +270,9 @@ public sealed partial class CodexAgentRunner(
             };
             if (request.CleanupReview is not null)
                 threadStartParameters["dynamicTools"] = (object[])[..BuildAdvertisedTools(request), CleanupEvidenceTool];
+            else if (request.IssueAttachmentsAsync is not null)
+                threadStartParameters["dynamicTools"] = (object[])[..BuildAdvertisedTools(request),
+                    ..(request.RefreshWorkspaceBaseAsync is null ? Array.Empty<object>() : new[] { WorkspaceRefreshBaseTool }), ..AttachmentTools];
             else if (request.RefreshWorkspaceBaseAsync is not null)
                 threadStartParameters["dynamicTools"] = new[] { WorkspaceRefreshBaseTool };
             await SendRequestAsync(
@@ -716,7 +719,7 @@ public sealed partial class CodexAgentRunner(
                         : unsupportedToolCall
                             ? $"Tool call '{toolCall.Name}' is not supported."
                             : $"Tool call '{toolCall.Name}' failed.",
-                    DataJson = SecretRedactor.Redact(JsonSerializer.Serialize(toolResult), request.TrackerQuery?.ApiKey)
+                    DataJson = AttachmentToolName(toolCall.Name) ? null : SecretRedactor.Redact(JsonSerializer.Serialize(toolResult), request.TrackerQuery?.ApiKey)
                 },
                 cancellationToken);
             return;
@@ -757,6 +760,8 @@ public sealed partial class CodexAgentRunner(
         ToolCallRequest toolCall,
         CancellationToken cancellationToken)
     {
+        if (request.CleanupReview is null && request.IssueAttachmentsAsync is not null && AttachmentToolName(toolCall.Name))
+            return await ReadIssueAttachmentAsync(request, toolCall.Name, toolCall.InputJson, cancellationToken);
         if (toolCall.Name == "workspace_refresh_base" && request.CleanupReview is null && request.RefreshWorkspaceBaseAsync is { } refresh)
             return await RefreshWorkspaceBaseAsync(refresh, toolCall.InputJson, cancellationToken);
 
@@ -936,7 +941,7 @@ public sealed partial class CodexAgentRunner(
 
     private static object BuildCapabilities(AgentRunRequest request)
     {
-        if (request.CleanupReview is not null || request.RefreshWorkspaceBaseAsync is not null)
+        if (request.CleanupReview is not null || request.RefreshWorkspaceBaseAsync is not null || request.IssueAttachmentsAsync is not null)
             return new { experimentalApi = true, tools = BuildAdvertisedTools(request) };
         return !request.AllowGitHubGraphQlTool || request.TrackerQuery is null
             ? new { }
@@ -1221,19 +1226,20 @@ public sealed partial class CodexAgentRunner(
     {
         TryExtractUsage(message, eventName, out var usage);
         TryExtractRateLimitsJson(message, out var rateLimitsJson);
+        bool attachment = AttachmentProtocolEvent(message);
 
         return new AgentRunUpdate(
             EventType: string.IsNullOrWhiteSpace(eventName) ? "other_message" : eventName,
             Timestamp: DateTimeOffset.UtcNow,
             ThreadId: threadId,
             TurnId: turnId,
-            Message: SecretRedactor.Redact(ExtractMessage(message), knownSecret),
+            Message: attachment ? "Issue attachment operation." : SecretRedactor.Redact(ExtractMessage(message), knownSecret),
             InputTokens: usage?.InputTokens,
             OutputTokens: usage?.OutputTokens,
             TotalTokens: usage?.TotalTokens,
             TokenUsageIsDelta: usage?.IsDelta ?? false,
             RateLimitsJson: SecretRedactor.Redact(rateLimitsJson, knownSecret),
-            DataJson: SecretRedactor.Redact(message.GetRawText(), knownSecret));
+            DataJson: attachment ? null : SecretRedactor.Redact(message.GetRawText(), knownSecret));
     }
 
     private static bool TryExtractUsage(JsonElement root, string eventName, out UsageSnapshot? usage)
@@ -1839,15 +1845,20 @@ public sealed partial class CodexAgentRunner(
                 return ProtocolLine.EndOfStream();
             }
 
-            stdoutBuffer.AppendLine(line);
-
             try
             {
-                return ProtocolLine.Json(line, JsonDocument.Parse(line));
+                var document = JsonDocument.Parse(line);
+                var diagnostic = AttachmentProtocolEvent(document.RootElement) ? "Issue attachment operation." : line;
+                stdoutBuffer.AppendLine(diagnostic);
+                return ProtocolLine.Json(diagnostic, document);
             }
             catch (JsonException)
             {
-                return ProtocolLine.Text(line);
+                var diagnostic = line.Contains("github_read_attachment", StringComparison.Ordinal) ||
+                    line.Contains("github_download_attachment", StringComparison.Ordinal) ||
+                    line.Contains("github_list_attachments", StringComparison.Ordinal) ? "Invalid attachment protocol message." : line;
+                stdoutBuffer.AppendLine(diagnostic);
+                return ProtocolLine.Text(diagnostic);
             }
         }
     }
