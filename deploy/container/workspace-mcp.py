@@ -43,13 +43,15 @@ TOOLS = [
     tool("github_pr_source", "Inspect the assigned PR's current private repository source. Supply both observed SHAs. Without a path, list files changed between base and head. Select a path and side to read the actual base or head file even when Git reports no conflicts. Use . for the root directory and nextOffset for further pages.",
          {"number": {"type": "integer", "minimum": 1}, "headSha": STRING, "baseSha": STRING, "path": STRING,
           "side": {"enum": ["base", "head"]}, "offset": {"type": "integer", "minimum": 0}}, ["number", "headSha", "baseSha"]),
+    tool("github_pr_diff_check", "Run Git diff --check on the published changes in this issue’s PR. Supply the current PR head and configured base SHAs. Returns Git’s exit code, merge base and diagnostics.",
+         {"number": {"type": "integer", "minimum": 1}, "headSha": STRING, "baseSha": STRING}, ["number", "headSha", "baseSha"]),
     tool("github_merge_conflicts", "List conflicts between this issue's PR and the current base. Select one reported path to read the merged text or a Git side. Use reconcile_pull_request to publish the resolutions.",
          {"number": {"type": "integer", "minimum": 1}, "headSha": STRING, "baseSha": STRING, "path": STRING,
           "side": {"enum": ["merged", "ancestor", "head", "base"]}}, ["number", "headSha", "baseSha"]),
-    tool("github_publication_actions", "List GitHub actions and required fields. File changes use path with text, base64 bytes, or worktreeSha256 (the read_file or npm_lock revision). Set text to null to delete an existing regular file at the reviewed revision.", {}, []),
+    tool("github_publication_actions", "List GitHub actions and required fields. publish_pull_request also accepts an optional boolean draft; set it to true to open a draft. Use convert_pull_request_to_draft on an existing assigned PR. File changes use path with text, base64 bytes, or worktreeSha256 (the read_file or npm_lock revision). Set text to null to delete an existing regular file at the reviewed revision.", {}, []),
     tool("github_resume_work", "Recover this issue's previously published PR numbers and retry its explicitly submitted merge at the same head and base. Use at the start of an attempt or when waiting for checks. Supply number to resume one of several submitted PRs.",
          {"number": {"type": "integer", "minimum": 1}}, []),
-    tool("github_propose", "Execute a GitHub action on the configured VM and return its receipt. To publish a generated or large file without copying its content, include {path, worktreeSha256} in details.files. For GitHub Actions YAML, use an exact trustedWorkflowPaths entry from list_tool_catalog. External publication returns a pending proposal. Reuse the requestKey on retry.",
+    tool("github_propose", "Execute a GitHub action on the configured VM and return its receipt. To open a draft, set details.draft=true on publish_pull_request. Respect later maintainer changes to the review state. To publish a generated or large file without copying its content, include {path, worktreeSha256} in details.files. For GitHub Actions YAML, use an exact trustedWorkflowPaths entry from list_tool_catalog. External publication returns a pending proposal. Reuse the requestKey on retry.",
          {"requestKey": STRING, "operation": STRING, "details": {"type": "object"}}, ["requestKey", "operation", "details"]),
     tool("github_execute_approved", "Request execution of an independently approved action with its complete digest.",
          {"id": STRING, "digest": STRING}, ["id", "digest"]),
@@ -66,14 +68,14 @@ TOOLS = [
     tool("codex_cloud_task", "Use a saved Codex Cloud environment enabled for workers in list_tool_catalog. Submit a task on its configured Git branch with a stable requestKey and prompt. Use the same environment and key for status or a bounded diff. Local uncommitted work is not uploaded.",
          {"action": {"enum": ["submit", "status", "diff"]}, "target": STRING, "requestKey": STRING, "prompt": STRING},
          ["action", "target", "requestKey"]),
-    tool("run_check", "Run a check in an isolated worktree copy. For .NET, target a relative solution or project. "
+    tool("run_check", "Run a check in the isolated worktree. git_diff_check runs git diff --check on unstaged changes to tracked files. For a published PR use github_pr_diff_check. For .NET, target a relative solution or project. "
          "For playwright_test, use the root Playwright configuration, target a playwright.config file, or select a Node .test.cjs/.test.mjs/.test.js suite. "
          "Optionally supply npmProject (directory containing package-lock.json) and dotnetTarget (project or solution) to restore dependencies. "
          "The suite can start its own loopback servers. Chromium, Firefox, WebKit and mobile emulation are installed, plus Chrome and Edge on x64. "
          "Use the returned exit code and test output when reporting browser results. "
          "Choose an operator-configured image from list_tool_catalog using environment, or use its default. For environment_check select its named task. In a Web tools image, select workingDirectory and npm_script (script), php_lint (target directory or file), php_test (target file and optional relative inputFiles passed as positional arguments), composer_validate, or python_tests (target discovery directory and optional filename pattern). "
          "npm_lock regenerates package-lock.json from the selected package.json and saves it using the previous expectedRevision or null. Publish its returned path and revision.",
-         {"check": {"type": "string", "enum": ["dotnet_build", "dotnet_test", "npm_test", "node_test", "python_unittest", "playwright_test",
+         {"check": {"type": "string", "enum": ["git_diff_check", "dotnet_build", "dotnet_test", "npm_test", "node_test", "python_unittest", "playwright_test",
                                              "npm_script", "npm_lock", "php_lint", "php_test", "composer_validate", "python_tests", "environment_check"]},
           "environment": STRING, "task": STRING, "target": STRING, "npmProject": STRING, "dotnetTarget": STRING, "workingDirectory": STRING, "script": STRING,
           "pattern": STRING, "inputFiles": {"type": "array", "items": STRING, "maxItems": 16}, "expectedRevision": REVISION},
@@ -102,7 +104,7 @@ def call(worktree, name, arguments):
     if name in {"read_tool_config", "save_tool_config"}:
         return {"result": tool_config(worktree, arguments if name == "save_tool_config" else None)}
     endpoint = SOCKET
-    if name in {"github_issue", "github_pull_request", "github_dependency_pull_requests", "github_base_branch", "github_merge_conflicts", "github_pr_source", "github_check_logs", "read_web"}:
+    if name in {"github_issue", "github_pull_request", "github_dependency_pull_requests", "github_base_branch", "github_merge_conflicts", "github_pr_source", "github_pr_diff_check", "github_check_logs", "read_web"}:
         endpoint = "/run/symphony-workspace/context.sock"
     elif name in PUBLICATION_TOOLS:
         endpoint = "/run/symphony-workspace/publication.sock"

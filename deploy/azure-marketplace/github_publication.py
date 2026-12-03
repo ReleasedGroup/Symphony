@@ -38,6 +38,7 @@ FIELDS = {
     "create_branch": {"baseSha"},
     "publish_pull_request": {"title", "body", "message", "baseSha", "files"},
     "edit_pull_request": {"number", "title", "body", "headSha", "expectedUpdatedAt"},
+    "convert_pull_request_to_draft": {"number", "headSha", "expectedUpdatedAt"},
     "comment_pull_request": {"number", "body", "headSha"},
     "update_pull_request": {"number", "message", "headSha", "files"},
     "reconcile_pull_request": {"number", "headSha", "baseSha", "resolutions"},
@@ -178,8 +179,12 @@ def text_value(value, limit):
 
 
 def validate(action, details, trusted=()):
-    if action not in FIELDS or not isinstance(details, dict) or set(details) != FIELDS[action]:
-        raise ValueError("Supply exactly the fields required for this GitHub action.")
+    required = FIELDS.get(action)
+    optional = {"draft"} if action == "publish_pull_request" else set()
+    if required is None or not isinstance(details, dict) or not required <= details.keys() <= required | optional:
+        raise ValueError("Supply the required fields and only supported options for this GitHub action.")
+    if "draft" in details and type(details["draft"]) is not bool:
+        raise ValueError("The draft option must be a boolean.")
     for key in ("baseSha", "headSha"):
         if key in details and (
             not isinstance(details[key], str) or not re.fullmatch(r"[0-9a-f]{40}", details[key])
@@ -429,7 +434,11 @@ def complete(db, identifier, fingerprint, receipt):
         if row["state"] != "applying":
             raise ValueError("This action is not awaiting a receipt.")
         action = manifest["action"]
-        if action in {"merge_pull_request", "reconcile_pull_request", "update_pull_request"}:
+        if action == "publish_pull_request" and "draft" in manifest["details"] and receipt.get("draft") is not manifest["details"]["draft"]:
+            raise ValueError("The receipt does not confirm the requested draft state.")
+        if action == "convert_pull_request_to_draft" and (receipt.get("draft") is not True or receipt.get("headSha") != manifest["details"]["headSha"]):
+            raise ValueError("The receipt does not confirm draft conversion at the reviewed head.")
+        if action in {"merge_pull_request", "reconcile_pull_request", "update_pull_request", "convert_pull_request_to_draft"}:
             if (receipt.get("number") != manifest["details"]["number"] or not reconciliation.SHA.fullmatch(receipt.get("headSha") or "")
                     or (action == "merge_pull_request" and receipt["headSha"] != manifest["details"]["headSha"])
                     or (action == "reconcile_pull_request" and receipt.get("baseSha") != manifest["details"]["baseSha"])):
@@ -634,15 +643,35 @@ def execute(api, manifest, fingerprint, repository, repository_id, base, check_a
                 "head": branch,
                 "title": d["title"],
                 "body": d["body"] + marker,
-                "draft": False,
+                "draft": d.get("draft", False),
                 "maintainer_can_modify": False,
             },
         )
-        if result["head"]["sha"] != sha or result["base"]["ref"] != base:
-            raise ValueError("Unexpected pull request receipt.")
+        if result["head"]["sha"] != sha or result["base"]["ref"] != base or result.get("draft") is not d.get("draft", False):
+            raise ValueError("Unexpected pull request revision or draft state in the GitHub receipt.")
+        receipt["draft"] = result["draft"]
     else:
         pr = reviewed_pr()
         path = root + f"/pulls/{d['number']}"
+        if action == "convert_pull_request_to_draft":
+            if pr.get("number") != d["number"] or type(pr.get("draft")) is not bool or not pr.get("node_id"):
+                raise ValueError("GitHub returned an unexpected pull request.")
+            if not pr["draft"]:
+                if pr.get("updated_at") != d["expectedUpdatedAt"]:
+                    raise TargetChanged("The pull request changed after review. Read its latest review state.")
+                reply = api("POST", "/graphql", {
+                    "query": """mutation($id: ID!) {
+                      convertPullRequestToDraft(input: {pullRequestId: $id}) {
+                        pullRequest { id number state isDraft headRefOid }
+                      }
+                    }""",
+                    "variables": {"id": pr["node_id"]},
+                })
+                converted = ((reply.get("data") or {}).get("convertPullRequestToDraft") or {}).get("pullRequest") or {}
+                if (reply.get("errors") or converted.get("id") != pr["node_id"] or converted.get("number") != d["number"]
+                        or converted.get("state") != "OPEN" or converted.get("headRefOid") != d["headSha"] or converted.get("isDraft") is not True):
+                    raise ValueError("GitHub did not confirm draft conversion for the reviewed pull request.")
+            return {**receipt, "number": d["number"], "headSha": d["headSha"], "draft": True, "url": pr["html_url"]}
         if action == "edit_pull_request":
             if pr["updated_at"] != d["expectedUpdatedAt"]:
                 raise ValueError("The pull request changed after review.")
@@ -764,7 +793,7 @@ def execute_approved(db, identifier, fingerprint, workspace, config, writer, api
     manifest = json.loads(row["manifest"])
     if cleanup and manifest["action"] not in CLEANUP_WRITES | {"read_issue", "read_pull_request"}:
         raise ValueError("Cleanup sessions can only maintain the assigned issue’s pull request.")
-    recovering = row["state"] == "applying" and manifest["action"] == "reconcile_pull_request" and writer
+    recovering = row["state"] == "applying" and manifest["action"] in {"reconcile_pull_request", "convert_pull_request_to_draft"} and writer
     if not recovering and row["state"] in {"requested", "applying", "applied", "existing_pull_request", "stale"}:
         return view(row)
     expected = "pending" if automatic else "approved"
@@ -776,7 +805,7 @@ def execute_approved(db, identifier, fingerprint, workspace, config, writer, api
         raise ValueError("The installed GitHub publication credential is unavailable.")
     trusted = reconciliation.trusted_workflow_paths(config)
     api = api_factory(writer) if writer else None
-    if recovering:
+    if recovering and manifest["action"] == "reconcile_pull_request":
         recovered = recover_reconciliation(db, row, manifest, config, api)
         if recovered is not None:
             return recovered
@@ -1006,12 +1035,13 @@ def publish_once(exported, fingerprint, repository, repository_id, base, api, jo
             if existing:
                 if existing[0]:
                     return json.loads(existing[0])
-                raise ValueError(
-                    "Publication was already attempted. Reconcile its effect on GitHub before recording a receipt."
-                )
+                if exported["manifest"]["action"] != "convert_pull_request_to_draft":
+                    raise ValueError(
+                        "Publication was already attempted. Reconcile its effect on GitHub before recording a receipt."
+                    )
             validate(exported["manifest"]["action"], exported["manifest"]["details"], trusted)
             blobs = external_blobs(exported)
-            db.execute("INSERT INTO attempts VALUES(?,NULL)", (fingerprint,))
+            db.execute("INSERT OR IGNORE INTO attempts VALUES(?,NULL)", (fingerprint,))
         try:
             result = execute(api, exported["manifest"], fingerprint, repository, repository_id, base, check_api=api,
                              git_token=getattr(api, "token", None), trusted=trusted, blobs=blobs)

@@ -47,6 +47,11 @@ CHECK_DIAGNOSTICS = """query($owner: String!, $repo: String!, $head: GitObjectID
 PULL_PROGRESS = """query($owner: String!, $repo: String!, $number: Int!) {
   repository(owner: $owner, name: $repo) { pullRequest(number: $number) {
     ...Progress
+    timelineItems(itemTypes: [CONVERT_TO_DRAFT_EVENT, READY_FOR_REVIEW_EVENT], last: 1) { nodes {
+      __typename
+      ... on ConvertToDraftEvent { createdAt actor { login } }
+      ... on ReadyForReviewEvent { createdAt actor { login } }
+    } }
     reviewThreads(first: 100) { nodes { isResolved isOutdated } pageInfo { hasNextPage } }
   } }
 }""" + PR_FIELDS
@@ -471,6 +476,12 @@ def github_context(action, number, config, token, page=1, check_args=None):
             result["progress"] = pr_progress(pr)
             if result["progress"]["baseSha"]:
                 result["baseSha"] = result["progress"]["baseSha"]
+            timeline = pr.get("timelineItems") or {}
+            changes = timeline.get("nodes") or []
+            if changes:
+                event = changes[-1]
+                result["reviewStateChange"] = {"draft": event["__typename"] == "ConvertToDraftEvent", "at": event["createdAt"],
+                                               "actor": (event.get("actor") or {}).get("login")}
             threads = pr.get("reviewThreads")
             if threads is not None:
                 result["reviewThreads"] = {
@@ -577,15 +588,17 @@ def main():
         creds = Path(os.environ["CREDENTIALS_DIRECTORY"])
         if action == "read_web" and set(args) == {"url"} and isinstance(args["url"], str):
             result = read_web(args["url"], set(json.loads((creds / "catalog").read_text())["webHosts"]))
-        elif action in {"github_merge_conflicts", "github_pr_source"}:
-            allowed = {"number", "headSha", "baseSha", "path", "side"}
+        elif action in {"github_merge_conflicts", "github_pr_source", "github_pr_diff_check"}:
+            required = {"number", "headSha", "baseSha"}
+            allowed = required if action == "github_pr_diff_check" else required | {"path", "side"}
             if action == "github_pr_source":
                 allowed.add("offset")
-            if not isinstance(args, dict) or not {"number", "headSha", "baseSha"} <= set(args) <= allowed:
+            if not isinstance(args, dict) or not required <= set(args) <= allowed:
                 raise ValueError("Supply the current PR number, head and base revisions.")
             token = (creds / "github").read_text().strip()
             result = git_reconciliation.preview(GitHub(token), token, git_reconciliation.publication_config(creds),
-                                                request["workspace"], args, source=action == "github_pr_source")
+                                                request["workspace"], args, source=action == "github_pr_source",
+                                                diff_check=action == "github_pr_diff_check")
         elif (action == "github_base_branch" and not args or
               action == "github_dependency_pull_requests" and isinstance(args, dict) and set(args) <= {"cursor"} or
               action in {"github_issue", "github_pull_request"} and {"number"} <= set(args) <= {"number", "page"} or

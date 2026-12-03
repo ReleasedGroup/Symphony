@@ -15,7 +15,7 @@ import sys
 import time
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from workspace_policy import WEB_TOOLS, command_args, development_environments, parts, read_path, revision, select_image
+from workspace_policy import WEB_TOOLS, command_args, development_environments, open_directory, parts, read_path, read_regular, revision, select_image
 
 DATA_VOLUME = "symphony-marketplace-data"
 SOCKET = "/run/symphony-workspace/broker.sock"
@@ -31,6 +31,11 @@ CHECKS = {
     "node_test": ["node", "--test"],
     "python_unittest": ["python3", "-B", "-m", "unittest", "discover", "-v"],
 }
+GIT_DIFF_CHECK_SCRIPT = """set -eu
+git init --bare --quiet /tmp/check.git
+export GIT_COMMON_DIR=/tmp/check.git GIT_OBJECT_DIRECTORY=/git-objects
+exec git --git-dir=/assigned-git --work-tree=/work -c core.fsmonitor=false diff --check --no-ext-diff --no-textconv --
+"""
 CHECK_SCRIPT = """set -eu
 umask 077
 mkdir -p /tmp/home /tmp/source
@@ -48,6 +53,42 @@ def assigned_subpath(root, key):
     if path.resolve(strict=True) != path or not path.is_dir():
         raise ValueError("An existing, physical issue worktree is required.")
     return relative.as_posix()
+
+
+def git_diff_mounts(root, volume, subpath):
+    # Git writes these pointers in the engine's filesystem namespace. Check both sides
+    # before exposing only this checkout's registration and its Git objects read-only.
+    data = Path("/var/lib/symphony")
+    work = Path(subpath)
+
+    def pointer(directory, name, prefix=""):
+        fd = open_directory(root, directory.parts)
+        try:
+            content, _ = read_regular(fd, name)
+        finally:
+            os.close(fd)
+        value = content.decode("utf-8").rstrip("\r\n")
+        if not value.startswith(prefix) or not value[len(prefix):] or len(value) > 4096 or any(ord(c) < 32 or c == "," for c in value):
+            raise ValueError("Invalid assigned Git worktree registration.")
+        target = Path(os.path.normpath(data / directory / value[len(prefix):]))
+        return target.relative_to(data)
+
+    registration = pointer(work, ".git", "gitdir: ")
+    common = registration.parent.parent
+    if (registration.parent.name != "worktrees" or common.name != ".git" or len(common.parts) < 3
+            or common.parts[0] != "workspaces" or common.parts[1] in {"worktrees", "issue-attachments"}
+            or pointer(registration, "gitdir") != work / ".git" or pointer(registration, "commondir") != common):
+        raise ValueError("Git metadata does not belong to the assigned worktree.")
+    index = root / registration / "index"
+    if index.resolve(strict=True) != index or not index.is_file():
+        raise ValueError("The assigned worktree must have a regular Git index.")
+    mounts = []
+    for directory, target in ((registration, "/assigned-git"), (common / "objects", "/git-objects")):
+        path = root / directory
+        if path.resolve(strict=True) != path or not path.is_dir():
+            raise ValueError("The assigned Git metadata must be a physical directory.")
+        mounts += ["--mount", f"type=volume,source={volume},target={target},volume-subpath={directory.as_posix()},volume-nocopy,readonly"]
+    return mounts
 
 
 def attachment_mount(root, volume, workspace, repository):
@@ -349,7 +390,7 @@ def execute(request, peer, uid, image, volume=DATA_VOLUME, feed_socket=NUGET_SOC
             options = profile_options(check_name, {k: v for k, v in args.items() if k != "environment"})
     elif project:
         options = project_options(args, check_name == "playwright_test")
-    elif check and (set(args) != {"check"} or not isinstance(check_name, str) or check_name not in CHECKS):
+    elif check and (set(args) != {"check"} or not isinstance(check_name, str) or check_name not in {*CHECKS, "git_diff_check"}):
         raise ValueError("Unsupported workspace check.")
     root = volume_root(volume)
     subpath = assigned_subpath(root, request["workspace"])
@@ -357,7 +398,7 @@ def execute(request, peer, uid, image, volume=DATA_VOLUME, feed_socket=NUGET_SOC
     mount = f"type=volume,source={volume},target=/work,volume-subpath={subpath},volume-nocopy"
     if check or action in {"read_file", "list_directory"}:
         mount += ",readonly"
-    inputs = attachment_mount(root, volume, request["workspace"], repository) if check else []
+    inputs = attachment_mount(root, volume, request["workspace"], repository) if check and check_name != "git_diff_check" else []
     if project:
         if selected == WEB_TOOLS:
             selected = release_web_image(image)
@@ -370,10 +411,16 @@ def execute(request, peer, uid, image, volume=DATA_VOLUME, feed_socket=NUGET_SOC
                "--memory", "1g" if check else "128m", "--tmpfs", "/tmp:nosuid,nodev,size=384m",
                "--mount", mount, "--pull", "never"]
     if check:
-        command.extend(inputs)
-        command += ["-e", "HOME=/tmp/home", "-e", "DOTNET_CLI_HOME=/tmp/home",
-                    "-e", "DOTNET_CLI_TELEMETRY_OPTOUT=1", "--entrypoint", "/bin/sh",
-                    image, "-ec", CHECK_SCRIPT, "check", *CHECKS[check_name]]
+        if check_name == "git_diff_check":
+            command += git_diff_mounts(root, volume, subpath)
+            command += ["-e", "HOME=/tmp", "-e", "GIT_CONFIG_NOSYSTEM=1", "-e", "GIT_CONFIG_GLOBAL=/dev/null",
+                        "-e", "GIT_OPTIONAL_LOCKS=0", "-e", "GIT_ALLOW_PROTOCOL=", "--workdir", "/work", "--entrypoint", "/bin/sh",
+                        image, "-ec", GIT_DIFF_CHECK_SCRIPT]
+        else:
+            command.extend(inputs)
+            command += ["-e", "HOME=/tmp/home", "-e", "DOTNET_CLI_HOME=/tmp/home",
+                        "-e", "DOTNET_CLI_TELEMETRY_OPTOUT=1", "--entrypoint", "/bin/sh",
+                        image, "-ec", CHECK_SCRIPT, "check", *CHECKS[check_name]]
         code, output, truncated = run_container(command, name, b"", peer, 240, 32768)
         return {"exitCode": code, "output": output.decode("utf-8", errors="replace"), "truncated": truncated}
     command += ["--entrypoint", "/usr/bin/python3", image, "-I", "-B", "/opt/symphony/workspace-files.py"]

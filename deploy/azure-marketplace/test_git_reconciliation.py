@@ -79,6 +79,17 @@ class ReconciliationTests(unittest.TestCase):
             self.assertEqual(self.git(self.remote, "show", repaired + ":" + path), contents)
         self.assertTrue(self.git(self.remote, "ls-tree", repaired, "script.sh").startswith("100755 blob "))
 
+    def test_diff_check_reports_only_the_prs_changes_including_new_files(self):
+        plan = self.diverge({"base-only.txt": "bad on current base  \n"}, {"new file.md": "bad in PR  \n"})
+        result = plan.diff_check()
+        self.assertEqual((result["exitCode"], result["mergeBaseSha"], result["headSha"], result["baseSha"]),
+                         (2, self.ancestor, plan.head, plan.base))
+        self.assertIn("new file.md:1: trailing whitespace", result["output"])
+        self.assertNotIn("base-only", result["output"])
+        self.assertFalse(result["truncated"])
+        plan.head = self.ancestor
+        self.assertEqual(plan.diff_check()["exitCode"], 0)
+
     def test_clean_update_then_up_to_date_is_a_noop(self):
         plan = self.diverge({"base-file": "upstream"}, {"head-file": "feature"})
         self.assertEqual(plan.preview()["conflicts"], [])

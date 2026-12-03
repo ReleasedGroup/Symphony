@@ -3,6 +3,7 @@ import importlib.util
 import io
 import json
 import os
+import subprocess
 from pathlib import Path
 import tempfile
 import unittest
@@ -28,6 +29,54 @@ mcp = load("worker_mcp", "workspace-mcp.py")
 
 
 class WorkspaceWorkerTests(unittest.TestCase):
+    def test_git_diff_check_uses_the_registered_index_and_rejects_sibling_metadata(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            repo = root / "workspaces/repo"
+            repo.mkdir(parents=True)
+            work = Path("workspaces/worktrees/12")
+            def git(*args):
+                subprocess.run(["git", "-C", str(repo), *args], check=True, capture_output=True)
+            git("init", "-q")
+            (repo / "docs.md").write_text("Original\n")
+            git("add", "--", "docs.md")
+            git("-c", "user.name=Fixture", "-c", "user.email=test@example.invalid", "commit", "-qm", "docs")
+            git("worktree", "add", "--detach", str(root / work))
+            git("worktree", "add", "--detach", str(root / work.parent / "13"))
+            registration = repo / ".git/worktrees/12"
+            marker = root / work / ".git"
+            # Model the engine's absolute namespace and Git's relative commondir registration.
+            marker.write_text("gitdir: /var/lib/symphony/workspaces/repo/.git/worktrees/12\n")
+            (registration / "gitdir").write_text("/var/lib/symphony/workspaces/worktrees/12/.git\n")
+            params = {"workspace": "12", "action": "run_check", "arguments": {"check": "git_diff_check"}}
+            with patch.object(broker, "volume_root", return_value=root), patch.object(broker, "run_container") as run:
+                run.return_value = (0, b"", False)
+                self.assertEqual(broker.execute(params, None, 1655, "fixture")["exitCode"], 0)
+                command = run.call_args.args[0]
+                mounts = [command[i + 1] for i, arg in enumerate(command) if arg == "--mount"]
+                self.assertEqual(len(mounts), 3)
+                self.assertTrue(all(m.endswith(",readonly") for m in mounts))
+                self.assertIn("volume-subpath=workspaces/repo/.git/worktrees/12,", mounts[1])
+                self.assertIn("volume-subpath=workspaces/repo/.git/objects,", mounts[2])
+                self.assertEqual(command[command.index("--network") + 1], "none")
+                with self.assertRaises(ValueError):
+                    broker.execute({**params, "arguments": {**params["arguments"], "target": "../13"}}, None, 1655, "fixture")
+            # Exercise the same fixed script with these three paths in a temporary filesystem.
+            script = broker.GIT_DIFF_CHECK_SCRIPT.replace("/tmp/check.git", str(root / "check.git")).replace(
+                "/assigned-git", str(registration)).replace("/git-objects", str(repo / ".git/objects")).replace(
+                "--work-tree=/work", "--work-tree=" + str(root / work))
+            env = {**os.environ, "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1", "GIT_ALLOW_PROTOCOL": ""}
+            (root / work / "docs.md").write_text("Whitespace  \n")
+            failed = subprocess.run(["sh", "-ec", script], cwd=root / work, env=env, capture_output=True)
+            self.assertEqual(failed.returncode, 2, failed.stderr)
+            self.assertIn(b"docs.md:1: trailing whitespace", failed.stdout)
+            (root / work / "docs.md").write_text("Clean\n")
+            self.assertEqual(subprocess.run(["sh", "-ec", script], cwd=root / work, env=env, capture_output=True).returncode, 0)
+            marker.write_text("gitdir: /var/lib/symphony/workspaces/repo/.git/worktrees/13\n")
+            (repo / ".git/worktrees/13/gitdir").write_text("/var/lib/symphony/workspaces/worktrees/13/.git\n")
+            with self.assertRaisesRegex(ValueError, "assigned worktree"):
+                broker.git_diff_mounts(root, "fixture", work)
+
     def test_checks_mount_only_the_assigned_issues_downloaded_attachments_read_only(self):
         import hashlib
         with tempfile.TemporaryDirectory() as tmp:
@@ -59,6 +108,7 @@ class WorkspaceWorkerTests(unittest.TestCase):
         self.assertIn("cursor", advertised["github_dependency_pull_requests"]["properties"])
         self.assertIn("number", advertised["github_resume_work"]["properties"])
         for name, args, channel in (("github_dependency_pull_requests", {"cursor": "next"}, "context.sock"),
+                                    ("github_pr_diff_check", {"number": 20, "headSha": "a" * 40, "baseSha": "b" * 40}, "context.sock"),
                                     ("github_resume_work", {"number": 20}, "publication.sock")):
             with self.subTest(name=name), patch("socket.socket") as client:
                 peer = client.return_value.__enter__.return_value
@@ -513,7 +563,10 @@ class WorkspaceWorkerTests(unittest.TestCase):
         with patch.object(context, 'fetch', side_effect=fetch):
             linked = context.github_context('github_issue', 24, config, 'fixture')['linkedPullRequests']
             self.assertEqual([item['number'] for item in linked], [24])
+            pr['timelineItems'] = {'nodes': [{'__typename': 'ReadyForReviewEvent', 'createdAt': 'later',
+                                             'actor': {'login': 'maintainer'}}]}
             current = context.github_context('github_pull_request', 24, config, 'fixture')
+            self.assertEqual(current['reviewStateChange'], {'draft': False, 'at': 'later', 'actor': 'maintainer'})
             self.assertEqual(current['progress']['checksState'], 'SUCCESS')
             self.assertEqual(current['baseSha'], 'c'*40)
             self.assertEqual(current['reviewThreads']['unresolvedOnCurrentDiff'], 0)

@@ -259,7 +259,13 @@ if __name__ == "__main__":
     args.extend(["-c", "projects={" + projects + "}"])
     if re.fullmatch(r"[1-9][0-9]{0,9}", key):
         recovery = ("Start each issue attempt with github_resume_work. Read previously published PRs with "
-                    "github_pull_request and continue the existing PR. When a dependency has merged into the configured "
+                    "github_pull_request and continue the existing PR. For a draft request, set draft=true on publish_pull_request. "
+                    "To correct an existing PR, use convert_pull_request_to_draft with its headSha and updated_at as expectedUpdatedAt. "
+                    "Read reviewStateChange in github_pull_request. If a maintainer subsequently marked a draft ready, keep that state "
+                    "unless they explicitly request another conversion. When the issue asks only for review, finish with the PR URL and "
+                    "check results. For git diff --check, run_check with git_diff_check checks unstaged tracked worktree changes. "
+                    "After publication, github_pr_diff_check checks the complete PR at its observed head and base. "
+                    "When a dependency has merged into the configured "
                     "base and is missing on disk, call workspace_refresh_base, then re-read the changed files before "
                     "reporting a blocker. When a merge is waiting for checks, "
                     "call github_resume_work on continuation to recheck the submitted head and base. "
