@@ -123,7 +123,9 @@ python3 -I -B /opt/fixture-dashboard.py
 revision=$(sha256sum "$CODEX_HOME/config.toml")
 cd /var/lib/symphony/workspaces
 git init -qb main repo
-git -C repo -c user.name=Fixture -c user.email=fixture@example.invalid commit --allow-empty -qm fixture
+echo tracked > repo/diff-check.txt
+git -C repo add diff-check.txt
+git -C repo -c user.name=Fixture -c user.email=fixture@example.invalid commit -qm fixture
 git -C repo worktree add -qb issue-106 ../worktrees/issue-106
 mkdir worktrees/sibling
 echo sibling > worktrees/sibling/proof.txt

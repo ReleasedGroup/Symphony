@@ -1019,6 +1019,10 @@ A worktree reader may page UTF-8 text or binary data by byte offset and whole-fi
 
 Restore and execution share a 15-minute deadline. A restore error ends the check and is returned with its diagnostics. While the installed Codex reports a long repository check in flight, stall reconciliation allows it to run up to that deadline. Turn timeout, cancellation and dispatch authority continue to apply.
 
+A Marketplace worker can run `git diff --check` on its registered worktree using a fixed offline check, its index and read-only Git objects. A repository-scoped check of the published PR compares the merge base to its reviewed head and returns the Git exit code and bounded diagnostics. A changed remote head or base requires fresh revisions.
+
+A pull request publication may request a draft. The publisher verifies the returned review state and defaults to ready for review when the option is omitted. A worker can convert an open PR owned by its assigned issue to draft at the observed head and update time. Retrying a confirmed conversion returns its receipt. Review-only work ends with the PR and validation results.
+
 For a failed check on an assigned PR, Codex can read the configured repository's current base and published PR head at their observed Git SHAs. The repository context service lists changed paths, browses directories and reads individual files independently of merge conflicts. It verifies the repository, issue branch and both remote refs. A moved ref requires a fresh read. Hosted checks verify the repaired PR revision.
 
 The Marketplace publisher protects GitHub Actions workflows by default. An operator may allow individual YAML files directly under `.github/workflows/` in the installed repository using the instance tool catalog's `trustedWorkflowPaths` list. File changes and conflict resolutions require an exact path match. The publisher checks the current grant before executing a pending action. Before merging it checks the full change between the observed base and head, including both paths of a rename. The GitHub integration must have permission to write workflows. Issue-local Codex settings cannot change these grants.
@@ -2178,6 +2182,7 @@ Unless otherwise noted, Sections 17.1 through 17.7 are `Core Conformance`. Bulle
 - Workspace path sanitization and root containment invariants are enforced before agent launch
 - Agent launch uses the per-issue workspace path as cwd and rejects out-of-root paths
 
+- The fixed Git check detects whitespace errors in the assigned worktree. The published PR check includes new files, excludes unrelated base changes and rejects stale revisions. Draft creation, conversion, lost responses and subsequent maintainer state changes are covered by publisher tests.
 - The Marketplace broker executes a registered image and named command against a disposable copy. The command cannot select a different image, worktree mount or registry transport. The release-matched Web tools image runs scoped npm, PHP and Python checks offline after restore.
 - Only the trusted lockfile importer may write the selected output, and it rejects a changed manifest or lock revision.
 - Codex Cloud tasks use the connected account and saved remote branch. Worker opt-in, per-issue receipt ownership and durable reservations are enforced across retries and simultaneous submissions.

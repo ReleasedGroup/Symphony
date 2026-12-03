@@ -88,6 +88,7 @@ class GithubPublicationTests(unittest.TestCase):
             if "/git/ref/heads/symphony/" in path:
                 return {"object": {"sha": HEAD}}
             if method == "POST" and path.endswith("/pulls"):
+                self.assertIs(body["draft"], False)
                 writes.append("publish")
                 return pr
             if path.endswith("/pulls/24"):
@@ -178,6 +179,73 @@ class GithubPublicationTests(unittest.TestCase):
             submit()
         self.assertEqual(submit()["state"], "applying")
         self.assertEqual(len(writes), 1)
+
+    def test_worker_converts_its_open_pr_and_recovers_a_lost_graphql_response(self):
+        meta = {"node_id": REPO_ID, "full_name": REPO}
+        pr = {"node_id": "PR_fixture", "number": 24, "state": "open", "draft": False, "updated_at": "reviewed",
+              "head": {"sha": HEAD, "ref": BRANCH, "repo": meta}, "base": {"ref": "main", "repo": meta}, "html_url": "fixture/24"}
+        calls = []
+        def api(method, path, body=None):
+            if path == "/graphql":
+                self.assertEqual(method, "POST")
+                self.assertEqual(body["variables"], {"id": "PR_fixture"})
+                self.assertIn("convertPullRequestToDraft", body["query"])
+                calls.append(path)
+                pr.update(draft=True, updated_at="after-conversion")
+                raise OSError("lost response")
+            if path.endswith("/pulls/24"):
+                return pr
+            if path.endswith("/issues/11"):
+                return {"state": "open", "number": 11}
+            self.assertEqual(path, "/repos/" + REPO)
+            return meta
+        args = {"requestKey": "requested-draft", "operation": "convert_pull_request_to_draft",
+                "details": {"number": 24, "headSha": HEAD, "expectedUpdatedAt": "reviewed"}}
+        def submit():
+            return publication.submit(self.db, "11", args, {**CONFIG, "githubPublicationMode": "vm"}, "gen", "writer", lambda _: api)
+        with self.assertRaisesRegex(OSError, "lost response"):
+            submit()
+        result = submit()
+        self.assertEqual(result["state"], "applied")
+        self.assertIs(result["receipt"]["draft"], True)
+        self.assertEqual(result["receipt"]["headSha"], HEAD)
+        pr.update(draft=False, updated_at="maintainer-marked-ready")
+        self.assertEqual(submit(), result)
+        args["requestKey"] = "stale-conversion"
+        with self.assertRaisesRegex(publication.TargetChanged, "changed after review"):
+            submit()
+        pr["head"]["ref"] = "symphony/issue-99-" + "f" * 32
+        with self.assertRaisesRegex(publication.TargetChanged, "scope or reviewed head"):
+            submit()
+        self.assertEqual(calls, ["/graphql"])
+
+    def test_draft_conversion_requires_github_to_confirm_the_reviewed_revision(self):
+        claimed = self.approved("convert_pull_request_to_draft", {"number": 9, "headSha": HEAD, "expectedUpdatedAt": "observed"})
+        meta = {"node_id": REPO_ID, "full_name": REPO}
+        pr = {"number": 9, "state": "open", "draft": False, "node_id": "PR_fixture", "updated_at": "observed",
+              "head": {"sha": HEAD, "ref": BRANCH, "repo": meta}, "base": {"ref": "main", "repo": meta}, "html_url": "fixture/9"}
+        proof = {"id": pr["node_id"], "number": 9, "state": "OPEN", "isDraft": True, "headRefOid": HEAD}
+        def api(method, path, body=None):
+            if path.endswith("/pulls/9"):
+                return pr
+            if path == "/graphql":
+                return {"data": {"convertPullRequestToDraft": {"pullRequest": proof}}}
+            return meta
+        def convert():
+            return publication.execute(api, claimed["manifest"], claimed["digest"], REPO, REPO_ID, "main")
+        self.assertIs(convert()["draft"], True)
+        proof["headRefOid"] = BASE
+        with self.assertRaisesRegex(ValueError, "did not confirm draft conversion"):
+            convert()
+
+    def test_draft_option_requires_a_boolean_on_create_only(self):
+        fields = {"title": "Draft", "body": "For review", "message": "Docs", "baseSha": BASE,
+                  "files": [{"path": "docs.md", "text": "Review me"}]}
+        for option in ("true", 1, None):
+            with self.subTest(option=option), self.assertRaisesRegex(ValueError, "boolean"):
+                publication.validate("publish_pull_request", {**fields, "draft": option})
+        with self.assertRaises(ValueError):
+            publication.validate("update_pull_request", {"number": 24, "headSha": HEAD, "message": "Docs", "files": fields["files"], "draft": True})
 
     def test_operator_approval_is_exact_atomic_and_issue_scoped(self):
         info = {"title": "Test issue", "body": "Evidence"}
@@ -737,10 +805,11 @@ class GithubPublicationTests(unittest.TestCase):
             if path.endswith("/git/refs") or "/git/ref/heads/symphony/" in path:
                 return {"object": {"sha": HEAD}}
             if path.endswith("/pulls"):
-                return {"number": 91, "html_url": "fixture/91", "head": {"sha": HEAD}, "base": {"ref": "main"}}
+                self.assertIs(body["draft"], True)
+                return {"number": 91, "html_url": "fixture/91", "draft": True, "head": {"sha": HEAD}, "base": {"ref": "main"}}
             return meta
         args = {"requestKey": "create-large-lock", "operation": "publish_pull_request", "details": {
-                "baseSha": BASE, "message": "Update lock", "title": "Update lock", "body": "Issue 11",
+                "baseSha": BASE, "message": "Update lock", "title": "Update lock", "body": "Issue 11", "draft": True,
                 "files": [{"path": "package-lock.json", "worktreeSha256": sha}]}}
         config = {**CONFIG, "githubPublicationMode": "vm"}
         with socketserver.UnixStreamServer(endpoint, Reader) as server, patch.object(publication, "WORKSPACE_SOCKET", endpoint):

@@ -65,6 +65,13 @@ def session():
 def verify(live):
     git_pointer = Path(".git").read_bytes()
     with session() as tool:
+        if "--check-instance" in sys.argv:
+            previous = tool("read_file", {"path": "diff-check.txt"})
+            bad = tool("write_file", {"path": "diff-check.txt", "text": "trailing  \n", "expectedRevision": previous["revision"]})
+            check = tool("run_check", {"check": "git_diff_check"})
+            assert check["exitCode"] == 2 and "diff-check.txt:1: trailing whitespace" in check["output"], check
+            tool("write_file", {"path": "diff-check.txt", "text": previous["text"], "expectedRevision": bad["revision"]})
+            assert tool("run_check", {"check": "git_diff_check"})["exitCode"] == 0
         edit = {"path":"proof.txt","text":"saved\n","expectedRevision":None}
         revision = tool("write_file", edit)["revision"]
         data = tool("read_file", {"path":"proof.txt"})

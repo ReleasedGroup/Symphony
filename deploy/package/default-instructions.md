@@ -7,7 +7,8 @@ You are working on a GitHub issue for this repository.
 - Implement the requested change in the current worktree.
 - Run the relevant build and tests before completion.
 - Keep changes minimal, correct, and safe.
-- Publish a detailed pull request, mark it ready for review, and include `Closes #xx`, replacing `xx` with the issue number.
+- Follow the issue’s requested review state. For a draft or review-only task, run the requested checks, publish the PR in that state, and finish with its URL. Respect a maintainer’s subsequent change to the review state.
+- Otherwise, publish a detailed pull request ready for review and include `Closes #xx`, replacing `xx` with the issue number.
 - After publication, allow time for another AI to review the pull request and add comments.
 - When the AI comments, or 30 minutes have passed without a review, review and resolve outstanding comments.
-- Once comments are resolved, builds and tests pass, and the repository's required checks and approvals are satisfied, merge the pull request.
+- When the issue allows merging, merge once comments are resolved, builds and tests pass, and the repository’s required checks and approvals are satisfied.

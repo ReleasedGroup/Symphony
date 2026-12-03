@@ -164,12 +164,12 @@ class MergePlan:
         self.trusted = trusted
         self.read_only = read_only
 
-    def git(self, *args, data=None, accepted=(0,), env=None):
+    def git(self, *args, data=None, accepted=(0,), env=None, stdout=subprocess.PIPE):
         try:
             result = subprocess.run(["git", "-c", "core.hooksPath=/dev/null", "-c", "http.followRedirects=false",
                                      "-c", "merge.conflictStyle=diff3", *args], cwd=self.directory,
                                     env=self.env if env is None else env, input=data or b"",
-                                    stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                                    stdout=stdout, stderr=subprocess.DEVNULL,
                                     timeout=max(0.1, self.deadline - time.monotonic()))
         except (OSError, subprocess.TimeoutExpired) as exc:
             raise ValueError("Git could not finish the PR reconciliation in time. Read the current revisions and retry.") from exc
@@ -240,6 +240,17 @@ class MergePlan:
                     except UnicodeDecodeError:
                         pass
         return {**summary, "file": file}
+
+    def diff_check(self):
+        ancestor = self.oid("merge-base", self.base, self.head)
+        # Compare only what the PR introduces, even when its target has advanced.
+        with tempfile.TemporaryFile() as diagnostics:
+            checked = self.git("diff", "--check", "--no-color", "--no-ext-diff", "--no-textconv", ancestor, self.head, "--",
+                               env={**self.env, "GIT_ATTR_SOURCE": self.head}, accepted=(0, 2), stdout=diagnostics)
+            diagnostics.seek(0)
+            output = diagnostics.read(16385)
+        return {"headSha": self.head, "baseSha": self.base, "mergeBaseSha": ancestor, "exitCode": checked.returncode,
+                "output": output[:16384].decode("utf-8", errors="replace"), "truncated": len(output) > 16384}
 
     def source(self, args):
         """Read actual Git objects at the two fetched revisions without checking them out over local work."""
@@ -373,7 +384,7 @@ def open_plan(repository, branch, base_name, head, base, token, timeout=110, *, 
         yield plan
 
 
-def preview(api, token, config, workspace, args, *, source=False):
+def preview(api, token, config, workspace, args, *, source=False, diff_check=False):
     if (not isinstance(workspace, str) or not re.fullmatch(r"[1-9][0-9]{0,9}", workspace)
             or type(args.get("number")) is not int or not 1 <= args["number"] <= 2_147_483_647
             or not all(isinstance(args.get(key), str) and SHA.fullmatch(args[key]) for key in ("headSha", "baseSha"))
@@ -385,12 +396,15 @@ def preview(api, token, config, workspace, args, *, source=False):
     if identity["full_name"].casefold() != repo.casefold():
         raise ValueError("GitHub repository identity changed.")
     pr = api("GET", root + f"/pulls/{args['number']}")
-    if source:
+    read_only = source or diff_check
+    if read_only:
         branch = assigned_pr_branch(api, repo, pr, identity["node_id"], base_name, workspace, args["number"], args["headSha"])
     else:
         branch = owned_branch(pr, identity["node_id"], base_name, workspace, args["headSha"])
     if api("GET", root + "/git/ref/heads/" + quote(base_name, safe="/"))["object"]["sha"] != args["baseSha"]:
         raise ValueError("The configured base moved. Read github_base_branch again.")
-    with open_plan(repo, branch, base_name, args["headSha"], args["baseSha"], token, timeout=45, inspect_merge=not source,
+    with open_plan(repo, branch, base_name, args["headSha"], args["baseSha"], token, timeout=45, inspect_merge=not read_only,
                    trusted=trusted_workflow_paths(config)) as plan:
+        if diff_check:
+            return plan.diff_check()
         return plan.source(args) if source else plan.preview(args.get("path"), args.get("side", "merged"))
