@@ -196,7 +196,8 @@ def validate(action, details, trusted=()):
     for key, limit in (("title", 256), ("body", 16384), ("message", 1024), ("expectedUpdatedAt", 64)):
         if key in details:
             text_value(details[key], limit)
-    if action == "create_issue" and reconciliation.dependency_assignment(details["title"], details["body"]) is not None:
+    if action == "create_issue" and any(reconciliation.dependency_assignment(details[field]) is not None
+                                        for field in ("title", "body")):
         raise reconciliation.DependencyAssignmentDenied("A repository maintainer must create the dependency-merge assignment in GitHub.")
     if "resolutions" in details:
         reconciliation.validate_resolutions(details["resolutions"], trusted)
@@ -616,7 +617,8 @@ def execute(api, manifest, fingerprint, repository, repository_id, base, check_a
             if action == "edit_issue":
                 old_scope = reconciliation.dependency_assignment(item.get("title"), item.get("body"))
                 new_scope = reconciliation.dependency_assignment(d["title"], d["body"])
-                if new_scope is not None and old_scope not in (new_scope, "all"):
+                if (new_scope is not None and old_scope != "all"
+                        and (new_scope == "all" or not new_scope.issubset(old_scope or ()))):
                     raise reconciliation.DependencyAssignmentDenied("Workers cannot give an issue additional Dependabot merge authority.")
             changes = (
                 {"state": "closed"} if action == "close_issue" else {"title": d["title"], "body": d["body"]}
