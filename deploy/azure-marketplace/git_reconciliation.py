@@ -64,9 +64,13 @@ def editable_path(path, trusted=()):
 # GitHub's immutable public account ID for Dependabot on github.com.
 DEPENDABOT_USER_ID = 49699333
 ISSUE_BRANCH = r"symphony/issue-[1-9][0-9]*-[0-9a-f]{32}"
+PR_NUMBER = r"#[1-9][0-9]{0,9}"
+PR_REFERENCE = rf"(?:(?:prs?|pull requests?) )?{PR_NUMBER}"
+PR_NUMBER_LIST = rf"{PR_REFERENCE}(?:(?:, ?(?:and )?| and | ?& ?){PR_REFERENCE})*"
 DEPENDENCY_ASSIGNMENT = re.compile(
     r"(?:please )?(?:(?:resolve|review) and )?merge (?:all (?:open )?|open )?"
-    r"(?:dependency|dependabot) (?:(?:prs|pull requests|updates)|(?:pr|pull request) #([1-9][0-9]{0,9}))[.!]?", re.I)
+    r"(?:(?:dependency|dependabot) (?:prs|pull requests|updates)|"
+    rf"(?:(?:dependency|dependabot) )?(?P<targets>{PR_NUMBER_LIST}))[.!]?", re.I)
 
 
 class DependencyAssignmentDenied(ValueError):
@@ -74,16 +78,21 @@ class DependencyAssignmentDenied(ValueError):
 
 
 def dependency_assignment(title, body=None):
-    """Read the explicit maintenance instruction from a title or standalone issue description."""
-    scopes = set()
+    """Return 'all', the PR numbers both directives permit, or None for no assignment."""
+    numbered = []
+    bulk = False
     for text in (title, body):
         if isinstance(text, str):
             match = DEPENDENCY_ASSIGNMENT.fullmatch(" ".join(text.split()))
             if match:
-                scopes.add(int(match[1]) if match[1] else "all")
-    if len(scopes) > 1:
-        scopes.discard("all")
-    return scopes.pop() if len(scopes) == 1 else None
+                targets = match["targets"]
+                if targets is None:
+                    bulk = True
+                else:
+                    numbered.append(frozenset(int(ref[1:]) for ref in re.findall(PR_NUMBER, targets)))
+    if numbered:
+        return frozenset.intersection(*numbered) or None
+    return "all" if bulk else None
 
 
 def dependabot_ref(branch):
@@ -124,10 +133,12 @@ def assigned_pr_branch(api, repository, pr, repository_id, base, issue_number, p
         raise ValueError("GitHub returned a different dependency pull request.")
     root = "/repos/" + repository
     issue = api("GET", f"{root}/issues/{int(issue_number)}")
+    scope = dependency_assignment(issue.get("title"), issue.get("body"))
     if (issue.get("number") != int(issue_number) or issue.get("state") != "open" or "pull_request" in issue
-            or dependency_assignment(issue.get("title"), issue.get("body")) not in ("all", pr_number)):
-        raise DependencyAssignmentDenied("This issue does not assign the requested Dependabot merge. "
-                         "Use an open dependency-maintenance issue or an issue naming this Dependabot PR.")
+            or (scope != "all" and pr_number not in (scope or ()))):
+        raise DependencyAssignmentDenied(
+            "This issue does not assign the requested Dependabot merge. "
+            "Use an open issue that requests all Dependabot PRs or names this PR in its merge instruction.")
     login = (issue.get("user") or {}).get("login")
     permission = api("GET", root + "/collaborators/" + quote(login, safe="") + "/permission") if login else {}
     if permission.get("permission") not in {"admin", "maintain", "write"}:

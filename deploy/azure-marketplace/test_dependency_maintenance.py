@@ -32,7 +32,7 @@ class DependencyMaintenanceTests(unittest.TestCase):
         self.db = publication.db_open(Path(temp.name) / "publisher.sqlite")
         self.addCleanup(self.db.close)
         self.issue = {"number": 12, "state": "open", "user": {"login": "maintainer"}, "updated_at": "now",
-                      "title": "Resolve and merge all dependency PRs"}
+                      "title": "Resolve and merge all dependency PRs", "html_url": f"https://github.com/{REPO}/issues/12"}
         self.permission = "write"
         self.prs = {20: bot_pr(20, FIRST_HEAD, "dependabot/nuget/AngleSharp"),
                     21: bot_pr(21, SECOND_HEAD, "dependabot-npm-aws-sdk")}
@@ -61,6 +61,9 @@ class DependencyMaintenanceTests(unittest.TestCase):
             self.prs[number]["state"] = "closed"
             self.base = MERGED if self.base == BASE else "e" * 40
             return {"merged": True, "sha": self.base}
+        if method == "PATCH" and route == ROOT + "/issues/12":
+            self.issue.update(body)
+            return self.issue
         self.assertEqual(method, "GET")
         if route.startswith(ROOT + "/compare/"):
             return {"files": self.files}
@@ -83,6 +86,38 @@ class DependencyMaintenanceTests(unittest.TestCase):
         second = self.submit(21, MERGED, "second-dependency")
         self.assertEqual(second["receipt"]["number"], 21)
         self.assertEqual(self.writes, [20, 21])
+
+    def test_numbered_merge_instruction_only_publishes_the_named_dependencies(self):
+        self.issue.update(title="Resolve and Merge #21 and #20", body=None)
+        self.prs[22] = bot_pr(22, "f" * 40, "dependabot/nuget/Other")
+        with self.assertRaises(git.DependencyAssignmentDenied):
+            self.submit(22, BASE, "unlisted-dependency")
+        first = self.submit(21, BASE, "listed-first")
+        self.assertEqual(self.submit(21, BASE, "listed-first"), first)
+        with self.assertRaises(publication.TargetChanged):
+            self.submit(20, BASE, "listed-stale-base")
+        second = self.submit(20, first["receipt"]["mergeSha"], "listed-second")
+        self.assertEqual([first["receipt"]["number"], second["receipt"]["number"]], [21, 20])
+        self.assertEqual(self.writes, [21, 20])
+
+    def test_explicit_title_and_body_assign_only_their_shared_targets(self):
+        cases = [
+            ("Merge #20", None, {20}),
+            ("Routine maintenance", "Resolve and merge #20, #21, #22 and #23", {20, 21, 22, 23}),
+            ("Please review and merge Dependabot PRs #20, #21, and #22.", None, {20, 21, 22}),
+            ("Merge PR #20 & PR #21", "Merge pull requests #21 and #22", {21}),
+            ("Merge all open Dependabot pull requests", "Merge #20 and #21", {20, 21}),
+            ("Merge #21, #20, #21", "Merge all dependency updates", {20, 21}),
+            ("Merge #20", "Merge #21", None),
+        ]
+        for title, body, expected in cases:
+            with self.subTest(title=title, body=body):
+                self.assertEqual(git.dependency_assignment(title, body), expected)
+        for text in ("Review #20 and #21", "Do not merge #20 and #21", "Merge all PRs",
+                     "Merge #20 and other/repo#21", "Merge #20 and #21 except #20",
+                     "References: #20, #21", "Merge #20–#22", "Merge #20, #021"):
+            with self.subTest(text=text):
+                self.assertIsNone(git.dependency_assignment("Routine maintenance", text))
 
     def test_review_all_thread_pages_and_require_successful_checks(self):
         self.threads[None] = {"nodes": [{"isResolved": True}], "pageInfo": {"hasNextPage": True, "endCursor": "next"}}
@@ -117,6 +152,7 @@ class DependencyMaintenanceTests(unittest.TestCase):
         self.assertEqual(self.writes, [21])
 
     def test_assignment_bot_repository_base_head_and_cleanup_are_independent_guards(self):
+        self.issue["title"] = "Resolve and merge #20 and #21"
         valid = self.prs[20]
         def branch(pr, head=FIRST_HEAD):
             return git.assigned_pr_branch(self.api, REPO, pr, REPOSITORY_ID, "main", "12", 20, head)
@@ -150,6 +186,7 @@ class DependencyMaintenanceTests(unittest.TestCase):
         self.assertFalse(self.writes)
 
     def test_refreshed_assignment_cannot_replay_an_out_of_scope_pending_merge(self):
+        self.issue["title"] = "Resolve and merge #20 and #21"
         self.rollup = {"state": "PENDING"}
         pending = self.submit(21, BASE, "recheck-dependency")
         self.assertEqual(pending["state"], "waiting_for_checks")
@@ -189,7 +226,34 @@ class DependencyMaintenanceTests(unittest.TestCase):
                                "details": {**target, "expectedUpdatedAt": "now"}}, CONFIG, "generation", "writer", lambda _: self.api)
         self.assertFalse(self.writes)
 
+    def test_issue_writes_cannot_add_targets_to_a_numbered_assignment(self):
+        instruction = "Merge #20 and #21"
+        self.issue["title"] = instruction
+        for title, body in ((instruction, "Routine maintenance"), ("Weekly updates", instruction),
+                            (instruction, "Merge #22")):
+            with self.subTest(title=title, body=body), self.assertRaises(git.DependencyAssignmentDenied):
+                publication.validate("create_issue", {"title": title, "body": body})
+
+        def edit(title, key):
+            details = {"title": title, "body": "Weekly updates", "expectedUpdatedAt": self.issue["updated_at"]}
+            return publication.submit(self.db, "12", {"requestKey": "edit-" + key, "operation": "edit_issue", "details": details},
+                                      CONFIG, "generation", "writer", lambda _: self.api)
+
+        for i, title in enumerate(("Merge #20, #21 and #22", "Merge #20 and #22", "Merge all Dependabot PRs")):
+            with self.subTest(title=title), self.assertRaises(git.DependencyAssignmentDenied):
+                edit(title, f"expand-{i}")
+        self.assertEqual(self.issue["title"], instruction)
+        self.assertEqual(edit("Merge #21, #20", "reorder")["state"], "applied")
+        self.assertEqual(edit("Merge #21", "narrow")["state"], "applied")
+        with self.assertRaises(git.DependencyAssignmentDenied):
+            self.submit(20, BASE, "removed-target")
+        self.assertEqual(edit("Weekly updates", "remove")["state"], "applied")
+        with self.assertRaises(git.DependencyAssignmentDenied):
+            edit(instruction, "new-targets")
+        self.assertFalse(self.writes)
+
     def test_pinned_source_uses_a_read_only_plan_and_conflict_resolution_remains_owned(self):
+        self.issue["title"] = "Resolve and merge #20 and #21"
         args = {"number": 20, "baseSha": BASE, "headSha": FIRST_HEAD, "path": "api/project.csproj", "side": "head"}
         plan = Mock()
         plan.source.return_value = {"text": "package 1.11.0"}
@@ -199,6 +263,9 @@ class DependencyMaintenanceTests(unittest.TestCase):
             self.assertEqual(opened.call_args.args[3:5], (FIRST_HEAD, BASE))
             with self.assertRaises(ValueError):
                 git.preview(self.api, "reader", CONFIG, "12", args)
+            self.issue["title"] = "Merge #21"
+            with self.assertRaises(git.DependencyAssignmentDenied):
+                git.preview(self.api, "reader", CONFIG, "12", args, source=True)
             opened.assert_called_once()
 
     def test_discovery_continues_from_an_empty_filtered_page_and_uses_live_base(self):
