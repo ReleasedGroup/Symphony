@@ -7,9 +7,9 @@ public sealed partial class CodexAgentRunner
 {
     private static readonly object[] AttachmentTools =
     [
-        AttachmentTool("github_list_attachments", "List uploads on the assigned issue and its comments. For a linked PR, pass its number to list its description, reviews and comments. Follow nextOffset for more files.",
+        AttachmentTool("github_list_attachments", "List GitHub uploads and embedded Marker.io screenshots on the assigned issue and its comments. For a linked PR, pass its number to list its description, reviews and comments. Follow nextOffset for more files.",
             new { pullRequest = new { type = "integer", minimum = 1 }, offset = new { type = "integer", minimum = 0 } }),
-        AttachmentTool("github_download_attachment", "Download an entire GitHub attachment of any file type to this issue's private input directory. Pass an ID from github_list_attachments or the original attachment URL. For a PR upload also pass pullRequest. Returns path, size and SHA-256. Use github_read_attachment for model input. SDK checks can open the downloaded path.",
+        AttachmentTool("github_download_attachment", "Download a GitHub upload or Marker.io screenshot to this issue's private input directory. Pass a listed ID or the original attachment URL. For a PR upload also pass pullRequest. Returns path, size and SHA-256. Use github_read_attachment with encoding=image to view screenshots. SDK checks can open the downloaded path.",
             new { attachment = new { type = "string" }, pullRequest = new { type = "integer", minimum = 1 } }, "attachment"),
         AttachmentTool("github_read_attachment", "Read an already downloaded file for this issue by ID. Choose text, base64 for binary pages, or image for a supported image. For paged reads, start at zero and follow nextOffset.",
             new { id = new { type = "string" }, encoding = new { type = "string", @enum = new[] { "text", "base64", "image" } },

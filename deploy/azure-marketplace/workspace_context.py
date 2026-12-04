@@ -137,10 +137,13 @@ def read_web(url, hosts):
         url, kind, data = fetch(url, hosts)
     except ValueError as error:
         source = urlsplit(url)
-        if source.hostname == "github.com" and (source.path.startswith("/user-attachments/") or
-                re.fullmatch(r"/[^/]+/[^/]+/(?:files|assets)/[^/]+/[^/]+", source.path)):
-            raise ValueError("Use github_download_attachment with this original issue or linked PR upload URL.") from None
+        if ((source.hostname == "github.com" and (source.path.startswith("/user-attachments/") or
+                re.fullmatch(r"/[^/]+/[^/]+/(?:files|assets)/[^/]+/[^/]+", source.path))) or
+                (source.hostname == "img.marker.io" and re.fullmatch(r"/s/[0-9a-fA-F]{24}/[0-9]+", source.path))):
+            raise ValueError("Use github_download_attachment with this original issue or linked PR attachment URL.") from None
         raise
+    if kind == "image/jpg":
+        kind = "image/jpeg"
     if kind in {"image/png", "image/jpeg", "image/gif", "image/webp"}:
         return {"kind": "image", "mimeType": kind, "data": base64.b64encode(data).decode()}
     if not (kind.startswith("text/") or kind in {"application/json", "application/xml"}):

@@ -30,8 +30,9 @@ class GitHub(BaseHTTPRequestHandler):
     def do_GET(self):
         if self.path == "/repos/fixture/dispatch/issues/26":
             origin = f"http://127.0.0.1:{self.server.server_port}"
+            marker = "https://img.marker.io/s/0123456789abcdef01234567"
             self.reply(200, {"state": "open", "body": f"[export]({origin}/user-attachments/files/101/export.json)\n[diagram]({origin}/user-attachments/files/102/diagram.pdf)",
-                             "body_html": ""})
+                             "body_html": f'<a href="{marker}/0?code=example"><img alt="screen.png" src="{marker}/2?code=example"></a>'})
         elif self.path.startswith("/repos/fixture/dispatch/issues/26/"):
             self.reply(200, [])
         elif self.path == "/user-attachments/files/102/diagram.pdf":
@@ -51,7 +52,10 @@ async def verify(base, proof):
         assert (await page.request.get(base + path)).status == 403
         listed = await page.request.get(base + path, headers=gateway)
         assert listed.ok
-        file = (await listed.json())["attachments"][0]
+        attachments = (await listed.json())["attachments"]
+        file = next(item for item in attachments if item["name"] == "export.json")
+        screenshot = next(item for item in attachments if item["name"] == "screen.png")
+        assert screenshot["openUrl"].endswith("/fixture/dispatch/issues/26") and "code=" not in json.dumps(attachments)
         denied = await page.request.put(base + path + "/" + file["id"], data=b"fixture", headers={
             **gateway, "Origin": "https://another.example", "Content-Type": "application/octet-stream"})
         assert denied.status == 403
@@ -63,6 +67,7 @@ async def verify(base, proof):
         await page.goto(base + "/#issue/%2326")
         panel = page.locator("#issue-attachments")
         await panel.get_by_role("button", name="View attachments").click()
+        await expect(panel.get_by_role("link", name="screen.png")).to_have_attribute("href", screenshot["openUrl"])
         row = panel.get_by_role("listitem").filter(has_text="export.json")
         await row.get_by_role("button", name="Download", exact=True).click()
         await expect(panel.get_by_role("status")).to_contain_text("HTTP 404")

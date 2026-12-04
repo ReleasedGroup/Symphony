@@ -17,14 +17,16 @@ internal sealed class IssueAttachments(GitHubAttachmentClient github)
 
     private static GitHubAttachment Select(AttachmentListing listing, string? id)
     {
-        var url = Uri.TryCreate(id, UriKind.Absolute, out var uri) && uri.Scheme is "https" or "http"
-            ? uri.GetLeftPart(UriPartial.Path) : null;
-        return listing.Files.FirstOrDefault(file => file.Id == id || file.Url == url)
+        var key = Uri.TryCreate(id, UriKind.Absolute, out var uri) && uri.Scheme is "https" or "http" ? GitHubAttachment.IdForUrl(uri) : id;
+        return listing.Files.FirstOrDefault(file => file.Id == key)
             ?? throw new AttachmentException(404, "This attachment was not found in the selected issue or linked pull request. List its attachments again.");
     }
 
-    private static object Describe(AttachmentScope scope, GitHubAttachment file) =>
-        new { file.Id, file.Name, file.Url, file.Source, saved = IssueAttachmentStore.Find(scope, file.Id) };
+    private static object Describe(AttachmentScope scope, GitHubAttachment file, int? pullRequest) =>
+        new { file.Id, file.Name, file.Url, file.Source,
+            openUrl = file.IsMarkerScreenshot ? new Uri(scope.Web, $"{scope.Repository}/" +
+                (pullRequest is { } pr ? $"pull/{pr}" : $"issues/{scope.Issue}")).AbsoluteUri : file.Url,
+            saved = IssueAttachmentStore.Find(scope, file.Id) };
 
     private async Task<StoredAttachment> DownloadAsync(AttachmentScope scope, string token, GitHubAttachment file, CancellationToken ct)
     {
@@ -37,7 +39,7 @@ internal sealed class IssueAttachments(GitHubAttachmentClient github)
             await using var stream = await response.Content.ReadAsStreamAsync(deadline.Token);
             var disposition = response.Content.Headers.ContentDisposition;
             return await IssueAttachmentStore.SaveAsync(scope, file, stream, response.Content.Headers.ContentLength,
-                disposition?.FileNameStar ?? disposition?.FileName, "github", deadline.Token);
+                disposition?.FileNameStar ?? disposition?.FileName, file.IsMarkerScreenshot ? "marker.io" : "github", deadline.Token);
         }
         catch (OperationCanceledException) when (!ct.IsCancellationRequested) { throw new AttachmentException(504, "The attachment transfer timed out. Retry the download."); }
     }
@@ -99,7 +101,7 @@ internal sealed class IssueAttachments(GitHubAttachmentClient github)
         if (tool == "github_list_attachments")
         {
             int offset = Int(args, "offset", 0, 0, listing.Files.Count);
-            return Result(new { attachments = listing.Files.Skip(offset).Take(50).Select(f => Describe(scope, f)),
+            return Result(new { attachments = listing.Files.Skip(offset).Take(50).Select(f => Describe(scope, f, pr == 0 ? null : pr)),
                 listing.PullRequests, nextOffset = offset + 50 < listing.Files.Count ? offset + 50 : (int?)null });
         }
         var selected = Select(listing, String(args, "attachment"));
@@ -129,7 +131,7 @@ internal sealed class IssueAttachments(GitHubAttachmentClient github)
             var scope = AttachmentScope.Create(options.Endpoint, options.Owner, options.Repo, number, workflow.Runtime.Workspace.Root);
             var service = ctx.RequestServices.GetRequiredService<IssueAttachments>();
             var listing = await service.CatalogAsync(scope, token, pullRequest, ct);
-            if (action == "list") return Results.Ok(new { attachments = listing.Files.Select(f => Describe(scope, f)), listing.PullRequests, listing.Closed });
+            if (action == "list") return Results.Ok(new { attachments = listing.Files.Select(f => Describe(scope, f, pullRequest)), listing.PullRequests, listing.Closed });
             var file = Select(listing, id);
             if (action == "remove") { IssueAttachmentStore.Remove(scope, file.Id); return Results.NoContent(); }
             if (listing.Closed) return Fail(409, "Reopen the issue before storing an attachment for its worker.");

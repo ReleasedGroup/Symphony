@@ -30,7 +30,7 @@ function paint() {
     const actions = saved ? `<button type="button" class="button" data-remove="${html(item.id)}" ${disabled}>Remove copy</button>` :
       `<button type="button" class="button" data-get="${html(item.id)}" ${disabled || (listing.closed ? "disabled" : "")}>Download</button>
        <label class="button attachment-upload">Upload original<input type="file" aria-label="Upload original for ${html(item.name)}" data-upload="${html(item.id)}" ${disabled || (listing.closed ? "disabled" : "")}></label>`;
-    return `<li class="attachment-row"><div><a class="text-link" href="${html(item.url)}" target="_blank" rel="noopener noreferrer">${html(saved?.name || item.name)}</a>
+    return `<li class="attachment-row"><div><a class="text-link" href="${html(item.openUrl || item.url)}" target="_blank" rel="noopener noreferrer">${html(saved?.name || item.name)}</a>
       <small>${html(item.source)}${saved ? " · " + size(saved.size) + " · " + (saved.origin === "operator" ? "Operator copy" : "Downloaded") : ""}</small></div>
       <div class="attachment-actions">${actions}</div></li>`;
   }).join("");
@@ -52,7 +52,7 @@ async function refresh(message = "") {
 async function save(id, action, file) {
   if (busy) return;
   const current = ++generation;
-  busy = true; feedback = action === "upload" ? "Uploading the original file…" : action === "remove" ? "Removing the saved copy…" : "Downloading from GitHub…"; paint();
+  busy = true; feedback = action === "upload" ? "Uploading the original file…" : action === "remove" ? "Removing the saved copy…" : "Downloading attachment…"; paint();
   const params = new URLSearchParams();
   if (pull) params.set("pullRequest", pull);
   if (file) params.set("filename", file.name);

@@ -180,8 +180,9 @@ public sealed class IssueExecutionCoordinator(
                     issueNumber, request.WorkflowDefinition.Runtime.Workspace.Root) is { } attachmentScope)
             {
                 attachmentTools = (tool, args, ct) => inputs.CallAsync(attachmentScope, trackerQuery.ApiKey, tool, args, ct);
-                prompt += "\n\nFor GitHub attachments use github_list_attachments and github_download_attachment. " +
-                          "Read the complete downloaded file in checks or page its contents with github_read_attachment.";
+                prompt += "\n\nFor GitHub uploads and embedded Marker.io screenshots, use github_list_attachments and " +
+                          "github_download_attachment. View a screenshot with github_read_attachment using encoding=image. " +
+                          "For other files, read the downloaded path in checks or page the contents with github_read_attachment.";
             }
             var checks = reporting is null ? null : _workspaceChecks.GetOrAdd(request.RunId, _ => new());
             var result = await agentRunner.RunIssueAsync(
