@@ -102,7 +102,7 @@ class ExistingPullRequest(ValueError):
         super().__init__(f"This issue already has open PR #{number}. Continue that pull request.")
 
 
-MERGE_CHECKS = """query($repository: ID!, $number: Int!, $threads: Boolean! = false, $after: String) {
+MERGE_CHECKS = """query($repository: ID!, $number: Int!, $threads: Boolean!, $after: String) {
   node(id: $repository) { ... on Repository { pullRequest(number: $number) {
     headRefOid baseRef { target { oid } } isDraft mergeable mergeStateStatus reviewDecision
     commits(last: 1) { nodes { commit { oid statusCheckRollup { state } } } }
@@ -112,9 +112,7 @@ MERGE_CHECKS = """query($repository: ID!, $number: Int!, $threads: Boolean! = fa
 
 
 def verify_merge_checks(api, repository_id, details, *, dependency=False):
-    variables = {"repository": repository_id, "number": details["number"]}
-    if dependency:
-        variables["threads"] = True
+    variables = {"repository": repository_id, "number": details["number"], "threads": dependency}
     cursors = set()
     while True:
         response = api("POST", "/graphql", {"query": MERGE_CHECKS, "variables": dict(variables)})

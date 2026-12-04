@@ -2184,6 +2184,7 @@ Unless otherwise noted, Sections 17.1 through 17.7 are `Core Conformance`. Bulle
 
 - The fixed Git check detects whitespace errors in the assigned worktree. The published PR check includes new files, excludes unrelated base changes and rejects stale revisions. Draft creation, conversion, lost responses and subsequent maintainer state changes are covered by publisher tests.
 - A numbered merge instruction permits each listed Dependabot PR. The publisher rejects unlisted targets, checks the live assignment again on retry, and prevents workers from adding targets through issue writes.
+- An issue-owned PR with an unavailable GitHub check result can resume its recorded merge request. The publisher reads the checks for the submitted head and verifies the live base before merging.
 - The Marketplace broker executes a registered image and named command against a disposable copy. The command cannot select a different image, worktree mount or registry transport. The release-matched Web tools image runs scoped npm, PHP and Python checks offline after restore.
 - Only the trusted lockfile importer may write the selected output, and it rejects a changed manifest or lock revision.
 - Codex Cloud tasks use the connected account and saved remote branch. Worker opt-in, per-issue receipt ownership and durable reservations are enforced across retries and simultaneous submissions.
