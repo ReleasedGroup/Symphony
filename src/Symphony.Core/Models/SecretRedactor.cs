@@ -11,7 +11,8 @@ public static partial class SecretRedactor
             return value;
         }
 
-        return AuthorizationHeaderRegex().Replace(RedactTokens(value, knownSecrets)!, "${prefix}***");
+        var redacted = MarkerScreenshotQuery().Replace(RedactTokens(value, knownSecrets)!, "${path}");
+        return AuthorizationHeaderRegex().Replace(redacted, "${prefix}***");
     }
 
     // Structured file editors already mask sensitive keys; scrub token-shaped content
@@ -44,6 +45,9 @@ public static partial class SecretRedactor
 
     [GeneratedRegex(@"\bsk-(?:proj-|svcacct-|admin-)?[A-Za-z0-9_-]{16,}")]
     private static partial Regex OpenAiTokenRegex();
+
+    [GeneratedRegex("""(?<path>https://img\.marker\.io/s/[0-9a-f]{24}/[0-9]+)\?(?:[^\s<>"'()\[\]\\]|\\u[0-9a-f]{4})+""", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
+    private static partial Regex MarkerScreenshotQuery();
 
     [GeneratedRegex(@"(?<prefix>(?:authorization|x-auth-token)\s*[:=]\s*)(?:(?:Bearer|Basic)\s+)?\S+", RegexOptions.IgnoreCase)]
     private static partial Regex AuthorizationHeaderRegex();

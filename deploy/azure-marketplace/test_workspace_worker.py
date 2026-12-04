@@ -530,6 +530,15 @@ class WorkspaceWorkerTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 context.fetch("https://docs.github.com/", {"docs.github.com"})
 
+    def test_marker_screenshots_use_issue_attachments_or_an_already_approved_image_host(self):
+        url = "https://img.marker.io/s/0123456789abcdef01234567/0?code=example"
+        with self.assertRaisesRegex(ValueError, "github_download_attachment"):
+            context.read_web(url, set())
+        with patch.object(context, "fetch", return_value=(url, "image/jpg", b"jpeg")):
+            result = context.read_web(url, {"img.marker.io"})
+        self.assertEqual(result["mimeType"], "image/jpeg")
+        self.assertEqual(base64.b64decode(result["data"]), b"jpeg")
+
     def test_linked_prs_and_current_head_checks_survive_worker_restarts(self):
         head = 'a' * 40
         pr = {'number': 24, 'url': 'https://github.com/example/repo/pull/24', 'state': 'OPEN', 'isDraft': False,

@@ -13,6 +13,7 @@ public class GitHubAttachmentTests : IDisposable
     private const string FileUrl = "https://github.com/user-attachments/files/12345/export.json";
     private const string AssetUrl = "https://github.com/user-attachments/assets/20202020-1111-4444-bbbb-112233445566";
     private const string Storage = "https://objects.githubusercontent.com/fixture?signature=disposable-signature";
+    private const string Marker = "https://img.marker.io/s/0123456789abcdef01234567";
     private readonly string root = Directory.CreateTempSubdirectory().FullName;
     private AttachmentScope Scope(int issue = 7) => AttachmentScope.Create("https://api.github.com/graphql", "Example", "Project", issue, root);
     public void Dispose() => Directory.Delete(root, true);
@@ -188,5 +189,106 @@ public class GitHubAttachmentTests : IDisposable
             IssueAttachmentStore.SaveAsync(scope, file, data, 3, null, "github", default))).Status);
         Assert.Null(IssueAttachmentStore.Find(scope, file.Id));
         Assert.Empty(Directory.EnumerateFileSystemEntries(scope.Directory + ".partial"));
+    }
+
+    [Theory]
+    [InlineData(true, true)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    public async Task MarkerImagesAreIssueScopedAndRenderTheLinkedOriginal(bool markdown, bool html)
+    {
+        const string preview = Marker + "/2?code=fixture-preview";
+        const string original = Marker + "/0?code=fixture-original";
+        const string other = "https://img.marker.io/s/111111111111111111111111/0";
+        var image = new byte[] { 255, 216, 255, 224, 1, 2 };
+        var downloaded = new List<string>();
+        using var http = new HttpClient(new Source(req =>
+        {
+            var url = req.RequestUri!;
+            if (url.Host == "img.marker.io")
+            {
+                Assert.Null(req.Headers.Authorization);
+                Assert.False(req.Headers.Contains("Cookie"));
+                Assert.Equal(original, url.AbsoluteUri);
+                downloaded.Add(url.AbsoluteUri);
+                var response = new HttpResponseMessage(HttpStatusCode.OK) { Content = new ByteArrayContent(image) };
+                response.Content.Headers.ContentType = new("image/jpg");
+                return response;
+            }
+            if (url.AbsolutePath.EndsWith("/issues/7"))
+            {
+                Assert.Equal("Bearer fixture", req.Headers.Authorization?.ToString());
+                return Json(new { state = "open",
+                    body = markdown ? $"[![screen.png]({preview})]({original}) https://app.marker.io/i/report " +
+                        $"http://img.marker.io/s/aaaaaaaaaaaaaaaaaaaaaaaa/0 {Marker.Replace("marker.io", "marker.io.invalid")}/0" : "",
+                    body_html = html ? $"<a href=\"{original}\"><img alt=\"screen.png\" src=\"https://camo.githubusercontent.com/opaque\" data-canonical-src=\"{preview}\"></a>" : "" });
+            }
+            if (url.AbsolutePath.EndsWith("/issues/7/comments")) return Json(Array.Empty<object>());
+            return Fixture(req);
+        }));
+        var service = new IssueAttachments(new GitHubAttachmentClient(http));
+        var listing = await service.CallAsync(Scope(), "fixture", "github_list_attachments", JsonSerializer.SerializeToElement(new { }), default);
+        Assert.True(listing.Success);
+        Assert.DoesNotContain("code=", listing.Text);
+        using var parsed = JsonDocument.Parse(listing.Text);
+        var row = Assert.Single(parsed.RootElement.GetProperty("attachments").EnumerateArray());
+        Assert.Equal(Marker + "/0", row.GetProperty("url").GetString());
+        Assert.Equal("https://github.com/Example/Project/issues/7", row.GetProperty("openUrl").GetString());
+        Assert.False((await service.CallAsync(Scope(), "fixture", "github_download_attachment",
+            JsonSerializer.SerializeToElement(new { attachment = other }), default)).Success);
+        // The URL argument selects a listed screenshot. Only the codes GitHub supplied may be used.
+        var result = await service.CallAsync(Scope(), "fixture", "github_download_attachment",
+            JsonSerializer.SerializeToElement(new { attachment = Marker + "/2?code=untrusted-input" }), default);
+        Assert.True(result.Success, result.Text);
+        Assert.DoesNotContain("code=", result.Text);
+        using var saved = JsonDocument.Parse(result.Text);
+        Assert.Equal("marker.io", saved.RootElement.GetProperty("origin").GetString());
+        Assert.EndsWith(".jpg", saved.RootElement.GetProperty("name").GetString());
+        var readArgs = JsonSerializer.SerializeToElement(new { id = row.GetProperty("id").GetString(), encoding = "image" });
+        var rendered = await service.CallAsync(Scope(), "fixture", "github_read_attachment", readArgs, default);
+        Assert.Equal("data:image/jpeg;base64," + Convert.ToBase64String(image), rendered.ImageUrl);
+        Assert.False((await service.CallAsync(Scope(8), "fixture", "github_read_attachment", readArgs, default)).Success);
+        Assert.Equal([original], downloaded);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task MarkerOriginalCanFallBackOnlyToALinkedPreview(bool redirect)
+    {
+        const string original = Marker + "/0?code=full";
+        const string preview = Marker + "/2?code=small";
+        var downloads = new List<string>();
+        using var http = new HttpClient(new Source(req =>
+        {
+            var url = req.RequestUri!;
+            if (url.AbsolutePath.EndsWith("/pulls/10")) return Json(new { body = $"[![Shot]({preview})]({original})" });
+            if (url.Host != "img.marker.io") return Fixture(req);
+            Assert.Null(req.Headers.Authorization);
+            downloads.Add(url.AbsoluteUri);
+            if (url.AbsoluteUri == original)
+            {
+                if (!redirect) return new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent("Sign in", Encoding.UTF8, "text/html") };
+                var r = new HttpResponseMessage(HttpStatusCode.Found);
+                r.Headers.Location = new Uri("https://unlisted.example/image");
+                return r;
+            }
+            Assert.Equal(preview, url.AbsoluteUri);
+            var response = new HttpResponseMessage(HttpStatusCode.OK) { Content = new ByteArrayContent("GIF89a"u8.ToArray()) };
+            response.Content.Headers.ContentType = new("image/gif");
+            return response;
+        }));
+        var service = new IssueAttachments(new GitHubAttachmentClient(http));
+        var result = await service.CallAsync(Scope(), "fixture", "github_download_attachment",
+            JsonSerializer.SerializeToElement(new { attachment = original, pullRequest = 10 }), default);
+        Assert.True(result.Success, result.Text);
+        Assert.Equal([original, preview], downloads);
+    }
+
+    [Fact]
+    public void MarkerAccessCodesAreRemovedFromWorkerLogText()
+    {
+        var line = $"[image]({Marker}/2?code=secret) and \"{Marker}/0?mode=image\\u0026code=secret\"";
+        Assert.Equal($"[image]({Marker}/2) and \"{Marker}/0\"", Symphony.Core.Models.SecretRedactor.Redact(line));
     }
 }

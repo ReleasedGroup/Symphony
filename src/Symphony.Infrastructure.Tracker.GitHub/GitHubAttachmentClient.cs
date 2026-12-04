@@ -104,6 +104,7 @@ public sealed class GitHubAttachmentClient(HttpClient http)
 
     public async Task<HttpResponseMessage> OpenAsync(AttachmentScope scope, GitHubAttachment attachment, string token, CancellationToken ct)
     {
+        if (attachment.IsMarkerScreenshot) return await OpenMarkerImageAsync(attachment, ct);
         var canonical = new Uri(attachment.Url);
         var candidates = new[] { attachment.RenderedDownload, canonical }.OfType<Uri>().Distinct();
         int status = 404;
@@ -139,11 +140,42 @@ public sealed class GitHubAttachmentClient(HttpClient http)
         throw new AttachmentException(422, $"GitHub did not supply this attachment (HTTP {status}). An operator can open Issues → #{scope.Issue} → Attachments and upload the original file. Then retry github_download_attachment.");
     }
 
+    private async Task<HttpResponseMessage> OpenMarkerImageAsync(GitHubAttachment attachment, CancellationToken ct)
+    {
+        int status = 404;
+        // Marker wraps the preview in a link to the original. Try only URLs found in this issue or linked PR.
+        foreach (var url in attachment.MarkerImages.OrderByDescending(u => u.AbsolutePath.EndsWith("/0", StringComparison.Ordinal))
+                     .ThenByDescending(u => u.Query.Length > 0))
+        {
+            using var request = new HttpRequestMessage(HttpMethod.Get, url);
+            var response = await SendAsync(request, ct);
+            status = (int)response.StatusCode;
+            var extension = response.Content.Headers.ContentType?.MediaType?.ToLowerInvariant() switch
+            {
+                "image/jpeg" or "image/jpg" => ".jpg",
+                "image/png" => ".png",
+                "image/gif" => ".gif",
+                "image/webp" => ".webp",
+                _ => null
+            };
+            if (response.StatusCode == HttpStatusCode.OK && extension != null)
+            {
+                response.Content.Headers.ContentDisposition = new ContentDispositionHeaderValue("inline")
+                    { FileNameStar = Path.ChangeExtension(attachment.Name, extension) };
+                return response;
+            }
+            response.Dispose();
+            if (status == 429) throw new AttachmentException(503, "Marker.io is rate limiting screenshot downloads. Retry later.");
+        }
+        throw new AttachmentException(status >= 500 ? 503 : 422,
+            $"Marker.io did not return a supported screenshot (HTTP {status}). Retry the download or supply the original image from the GitHub issue.");
+    }
+
     private async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
     {
         request.Headers.UserAgent.ParseAdd("Symphony-Attachments/1");
         try { return await http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, ct); }
-        catch (HttpRequestException) { throw new AttachmentException(502, "GitHub attachment services could not be reached. Retry the request."); }
-        catch (OperationCanceledException) when (!ct.IsCancellationRequested) { throw new AttachmentException(504, "GitHub attachment services timed out."); }
+        catch (HttpRequestException) { throw new AttachmentException(502, "The attachment service could not be reached. Retry the request."); }
+        catch (OperationCanceledException) when (!ct.IsCancellationRequested) { throw new AttachmentException(504, "The attachment service timed out."); }
     }
 }

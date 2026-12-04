@@ -40,12 +40,25 @@ public sealed record AttachmentScope(Uri Web, Uri Api, Uri GraphQl, string Repos
 public sealed record GitHubAttachment(string Id, string Name, string Url, string Source)
 {
     internal Uri? RenderedDownload { get; set; }
+    internal HashSet<Uri> MarkerImages { get; } = [];
+    public bool IsMarkerScreenshot => MarkerImages.Count > 0;
+
+    public static string IdForUrl(Uri uri)
+    {
+        var path = uri.GetLeftPart(UriPartial.Path);
+        return GitHubAttachmentLinks.Hash(GitHubAttachmentLinks.MarkerScreenshot(uri) ? path[..path.LastIndexOf('/')] : path);
+    }
 }
 
 internal static partial class GitHubAttachmentLinks
 {
     internal static string Hash(string text) => Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(text)));
     internal static bool SameOrigin(Uri a, Uri b) => a.Scheme == b.Scheme && a.IdnHost == b.IdnHost && a.Port == b.Port;
+    internal static bool MarkerScreenshot(Uri uri) => uri.Scheme == "https" && uri.IsDefaultPort &&
+        uri.UserInfo.Length == 0 && uri.IdnHost == "img.marker.io" && MarkerPath().IsMatch(uri.AbsolutePath);
+    [GeneratedRegex(@"\A/s/[0-9a-fA-F]{24}/[0-9]+\z", RegexOptions.CultureInvariant)]
+    private static partial Regex MarkerPath();
+
     internal static bool StorageHost(string host) => host is "user-images.githubusercontent.com" or
         "private-user-images.githubusercontent.com" or "user-attachments.githubusercontent.com" or "objects.githubusercontent.com" or "cloud.githubusercontent.com" ||
         StorageBucket().IsMatch(host);
@@ -96,9 +109,20 @@ internal static partial class GitHubAttachmentLinks
         Uri? Resolve(string value) => Uri.TryCreate(scope.Web, WebUtility.HtmlDecode(value), out var uri) ? uri : null;
         GitHubAttachment? Add(Uri? uri, string? label = null)
         {
-            if (uri is null || !UserUpload(uri, scope)) return null;
+            if (uri is null) return null;
+            var marker = MarkerScreenshot(uri);
+            if (!marker && !UserUpload(uri, scope)) return null;
             var canonical = uri.GetLeftPart(UriPartial.Path);
-            var id = Hash(canonical);
+            var id = GitHubAttachment.IdForUrl(uri);
+            if (marker)
+            {
+                if (!attachments.TryGetValue(id, out var screenshot))
+                    screenshot = new(id, "marker-screenshot-" + uri.Segments[2].TrimEnd('/'), canonical, source);
+                if (!string.IsNullOrWhiteSpace(label)) screenshot = screenshot with { Name = FileName(label) };
+                if (uri.AbsolutePath.EndsWith("/0", StringComparison.Ordinal)) screenshot = screenshot with { Url = canonical };
+                screenshot.MarkerImages.Add(uri);
+                return attachments[id] = screenshot;
+            }
             var filename = Uri.UnescapeDataString(uri.AbsolutePath.Split('/')[^1]);
             if (!string.IsNullOrWhiteSpace(label) && Guid.TryParse(filename, out _)) filename = label;
             if (!attachments.TryGetValue(id, out var item))
@@ -134,9 +158,10 @@ internal static partial class GitHubAttachmentLinks
             if (name == "a") { Pull(actual); anchorUrl = actual; anchor = Add(actual); }
             else
             {
-                var item = Add(canonical, label) ?? anchor ?? Add(actual, label);
+                var item = Add(canonical, label) ??
+                    (actual is not null && MarkerScreenshot(actual) ? Add(actual, label) : anchor ?? Add(actual, label));
                 var download = actual is not null && !SameOrigin(actual, scope.Web) ? actual : anchorUrl;
-                if (item is not null && download is not null && !SameOrigin(download, scope.Web) && AllowedTransport(download, scope))
+                if (item is { IsMarkerScreenshot: false } && download is not null && !SameOrigin(download, scope.Web) && AllowedTransport(download, scope))
                     item.RenderedDownload = download;
             }
         }
