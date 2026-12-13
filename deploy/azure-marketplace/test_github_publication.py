@@ -521,6 +521,7 @@ class GithubPublicationTests(unittest.TestCase):
               "head": {"ref": BRANCH, "sha": HEAD, "repo": {"node_id": REPO_ID}}, "html_url": "https://example.test/9"}
         writes = []
         check_state = "PENDING"
+        query_errors = [{"message": "Variable $threads of type Boolean! was provided invalid value"}]
 
         def api(method, path, body=None):
             if method == "PUT":
@@ -528,7 +529,10 @@ class GithubPublicationTests(unittest.TestCase):
                 return {"merged": True, "sha": MERGE}
             if path == "/graphql":
                 self.assertEqual(body["query"], publication.MERGE_CHECKS)
-                self.assertEqual(body["variables"], {"repository": REPO_ID, "number": 9})
+                self.assertEqual(body["variables"], {"repository": REPO_ID, "number": 9, "threads": False})
+                self.assertIs(body["variables"]["threads"], False)
+                if query_errors:
+                    return {"errors": query_errors}
                 return {"data": {"node": {"pullRequest": {"headRefOid": pr["head"]["sha"], "baseRef": {"target": {"oid": BASE}},
                         "mergeStateStatus": "CLEAN", "reviewDecision": None, "commits": {"nodes": [{"commit": {
                             "oid": pr["head"]["sha"], "statusCheckRollup": {"state": check_state}}}]}}}}}
@@ -543,8 +547,11 @@ class GithubPublicationTests(unittest.TestCase):
         request = {"requestKey": "merge-first", "operation": "merge_pull_request",
                    "details": {"number": 9, "headSha": HEAD, "baseSha": BASE}}
         result = publication.submit(self.db, "11", request, config, "generation-one", "writer", lambda _: api)
-        self.assertEqual(result["state"], "waiting_for_checks")
-        self.assertEqual(resume()["merge"]["state"], "waiting_for_checks")
+        self.assertEqual((result["state"], result["mergeState"]), ("waiting_for_checks", "checks_unavailable"))
+        self.assertFalse(writes)
+        query_errors = []
+        retry = resume()["merge"]
+        self.assertEqual((retry["id"], retry["mergeState"]), (result["id"], "PENDING"))
         self.assertNotIn("merge", resume("12"))
         self.assertNotIn("merge", resume(generation="different"))
         self.assertNotIn("merge", resume(policy={**config, "githubPublicationMode": "external"}))
