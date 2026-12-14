@@ -12,6 +12,8 @@ RUN dotnet publish deploy/azure-marketplace/DocsHeadingWorker -c Release -o /app
 
 FROM sdk AS runtime
 ARG CODEX_NPM_VERSION=0.177.4
+# The hosted task bridge still needs the legacy list/status/diff commands.
+ARG CODEX_CLOUD_NPM_VERSION=0.172.0
 ARG PLAYWRIGHT_VERSION=1.65.1
 ENV PLAYWRIGHT_BROWSERS_PATH=/opt/symphony-playwright/browsers
 
@@ -29,6 +31,7 @@ RUN set -e; \
     fi; \
     apt-get install -y --no-install-recommends bash bubblewrap ca-certificates curl git gh openssh-client python3 \
     && npm install -g @openai/codex@${CODEX_NPM_VERSION} \
+    && npm install --prefix /opt/symphony-cloud-cli @openai/codex@${CODEX_CLOUD_NPM_VERSION} \
     && git --version && gh --version && node --version && npm --version && codex --version \
     && rm -rf /var/lib/apt/lists/*
 

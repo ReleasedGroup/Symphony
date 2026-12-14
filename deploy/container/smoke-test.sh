@@ -15,7 +15,9 @@ docker run --rm --network none --entrypoint /bin/sh "$image" -ec '
   npm --version
   codex --version
   codex app-server --help >/dev/null
-  for action in exec list status diff; do codex cloud "$action" --help >/dev/null; done
+  cloud_cli=/opt/symphony-cloud-cli/node_modules/.bin/codex
+  "$cloud_cli" --version
+  for action in exec list status diff; do "$cloud_cli" cloud "$action" --help >/dev/null; done
 '
 
 # Exercise the packaged bridge and actual CLI without contacting a cloud account.
@@ -25,6 +27,7 @@ import sys, tempfile
 sys.path.insert(0, '/opt/symphony')
 from cloud_tasks import run_cli
 with tempfile.TemporaryDirectory() as home:
+    Path(home, "config.toml").write_text('model = "gpt-6.3-astra"\nmodel_reasoning_effort = "persistent"\n')
     try:
         run_cli(Path(home), ['list', '--env', 'fixture', '--limit', '10', '--json'])
     except ValueError as error:

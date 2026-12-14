@@ -127,7 +127,7 @@ class CloudTaskTests(unittest.TestCase):
     def test_cli_arguments_and_output_limit_at_process_boundary(self):
         real_popen = subprocess.Popen
         def fixture(args, **opts):
-            self.assertEqual(args[:5], ["/usr/local/bin/codex", "-c", 'cli_auth_credentials_store="file"', "cloud", "exec"])
+            self.assertEqual(args[:5], ["/opt/symphony-cloud-cli/node_modules/.bin/codex", "-c", 'cli_auth_credentials_store="file"', "cloud", "exec"])
             self.assertEqual(opts["env"]["CODEX_HOME"], str(self.home))
             self.assertEqual(opts["env"]["CODEX_CLOUD_TASKS_BASE_URL"], "https://chatgpt.com/backend-api")
             self.assertFalse({"OPENAI_API_KEY", "GITHUB_TOKEN", "CODEX_API_KEY"} & opts["env"].keys())

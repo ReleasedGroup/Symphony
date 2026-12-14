@@ -227,7 +227,7 @@ Use the ID from your catalog if you renamed the environment when adding it. npm 
 3. Choose **View tasks** to see recent work, send instructions and open the result in Codex. Cloud tasks use the connected account's allowance and start with the selected remote branch. Commit any required local edits to that branch before delegating them.
 4. To permit unattended delegation, edit the connection and select **Allow issue workers to submit tasks**. Through `codex_cloud_task`, a worker submits a prompt and a stable request key and reads the status or diff of its own task. Repeating a submission with the same instructions and key returns its existing receipt. If the service loses the response, check recent tasks before creating another request.
 
-Symphony uses `codex cloud exec --env … --branch …` and the CLI's list, status and diff commands. OpenAI manages the hosted image, setup, secrets and environment lifecycle. The Azure worker continues to own the issue worktree and GitHub publication. [Codex CLI reference](https://developers.openai.com/codex/cli/reference/)
+Symphony uses a separately pinned Codex 0.172.0 executable for the existing hosted-task submit, list, status and diff commands. The main runtime and model picker use the newer Codex pinned by the image. The Cloud adapter has its own executable path and retains the existing account and workspace restrictions. OpenAI manages the hosted image, setup, secrets and environment lifecycle. The Azure worker continues to own the issue worktree and GitHub publication. [Codex CLI reference](https://developers.openai.com/codex/cli/reference/)
 
 ### Publishing GitHub changes
 
