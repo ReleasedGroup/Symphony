@@ -2258,7 +2258,8 @@ Unless otherwise noted, Sections 17.1 through 17.7 are `Core Conformance`. Bulle
 - For the installed Codex CLI, account model discovery selects the account's default model
   when the configured model is absent from the available catalog
 - The operator's Codex settings picker reads the visible app-server model catalog and offers each
-  model's supported reasoning levels. Choices and resets update the instance TOML draft. The
+  model's supported reasoning levels. It reloads on open, on operator request and periodically while
+  visible, preserving unsaved selections and disabling unavailable choices. Choices and resets update the instance TOML draft. The
   revision-checked save applies the defaults to new sessions.
 - `turn/completed` with a failed or interrupted turn status ends the attempt as a failure;
   it must not start a continuation turn

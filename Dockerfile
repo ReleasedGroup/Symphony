@@ -11,7 +11,7 @@ RUN dotnet publish src/Symphony.Host/Symphony.Host.csproj -c Release -o /app/pub
 RUN dotnet publish deploy/azure-marketplace/DocsHeadingWorker -c Release -o /app/docs-worker /p:UseAppHost=false
 
 FROM sdk AS runtime
-ARG CODEX_NPM_VERSION=0.172.0
+ARG CODEX_NPM_VERSION=0.177.4
 ARG PLAYWRIGHT_VERSION=1.65.1
 ENV PLAYWRIGHT_BROWSERS_PATH=/opt/symphony-playwright/browsers
 

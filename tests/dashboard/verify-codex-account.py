@@ -44,7 +44,18 @@ for line in sys.stdin:
         config = tomllib.loads((home / "config.toml").read_text())
         assert config["model_provider"] == "openai" and config["forced_login_method"] == "chatgpt"
         assert "OPENAI_API_KEY" not in os.environ and (home / "auth.json").exists()
-        result = {"data":[{"model":"subscription-model","displayName":"Subscription model","isDefault":True}],"nextCursor":None}
+        assert msg["params"]["includeHidden"] is False
+        if (control / "catalog-unavailable").exists():
+            send({"id":msg["id"],"error":{"code":-32603,"message":"offline fixture"}})
+            continue
+        model = {"model":"subscription-model","displayName":"Subscription model","isDefault":True}
+        new_models = [
+            {"model":"fixture-next","displayName":"Next subscription model",
+             "supportedReasoningEfforts":[{"reasoningEffort":"high","description":"High fixture"}]},
+            {"model":"fixture-hidden","displayName":"Private test model","hidden":True},
+        ]
+        models = ([model] if not (control / "retired").exists() else []) + (new_models if (control / "new-model").exists() else [])
+        result = {"data":models,"nextCursor":None}
     else: raise AssertionError(method)
     send({"id":msg["id"],"result":result})
 '''
@@ -88,8 +99,31 @@ async def verify(base, root):
         (root / "complete").touch()
         await expect(page.get_by_text("person@example.org", exact=True)).to_be_visible(timeout=10000)
         await page.get_by_role("button", name="Close", exact=True).click()
+        await page.clock.install()
         await page.get_by_role("button", name="Model and reasoning").click()
-        await expect(page.locator("#codex-model")).to_contain_text("Subscription model")
+        model = page.locator("#codex-model")
+        apply = page.get_by_role("button", name="Apply to draft")
+        refresh = page.get_by_role("button", name="Refresh models")
+        await expect(model).to_contain_text("Subscription model")
+        await model.select_option("subscription-model")
+        (root / "new-model").touch()
+        await page.clock.fast_forward(300_100)
+        await expect(model).to_contain_text("Next subscription model")
+        await expect(model).to_have_value("subscription-model")
+        assert await model.locator('option[value="fixture-hidden"]').count() == 0
+
+        (root / "catalog-unavailable").touch()
+        await refresh.click()
+        await expect(page.locator(".model-dialog [role=status]")).to_contain_text("no available models")
+        await expect(apply).to_be_disabled()
+        (root / "catalog-unavailable").unlink()
+
+        (root / "retired").touch()
+        await refresh.click()
+        await expect(model.locator('option[value="subscription-model"]')).to_be_disabled()
+        await expect(apply).to_be_disabled()
+        await model.select_option("fixture-next")
+        await expect(apply).to_be_enabled()
         await page.get_by_role("button", name="Cancel", exact=True).click()
         await page.get_by_role("button", name="Manage account").click()
         await page.get_by_role("button", name="Disconnect account").click()

@@ -4,7 +4,7 @@ services:
       context: ../..
       dockerfile: Dockerfile
       args:
-        CODEX_NPM_VERSION: ${CODEX_NPM_VERSION:-0.172.0}
+        CODEX_NPM_VERSION: ${CODEX_NPM_VERSION:-0.177.4}
     image: ${SYMPHONY_IMAGE:-symphony:dev}
     restart: unless-stopped
     ports:
