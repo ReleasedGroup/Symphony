@@ -17,6 +17,7 @@ from workspace_policy import development_environments
 
 TASK_URL = re.compile(r"https://chatgpt\.com/codex/tasks/([A-Za-z0-9_-]{1,160})")
 MAX_DIFF = 32 * 1024
+CLOUD_CLI = "/opt/symphony-cloud-cli/node_modules/.bin/codex"
 
 
 def account_home(instance):
@@ -43,7 +44,7 @@ def run_cli(home, args, prompt=None, limit=256 * 1024):
                                             "HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy", "NO_PROXY", "no_proxy")
            if key in os.environ}
     env.update(CODEX_HOME=str(home), CODEX_CLOUD_TASKS_BASE_URL="https://chatgpt.com/backend-api")
-    cli = ["/usr/local/bin/codex", "-c", 'cli_auth_credentials_store="file"', "cloud", *args]
+    cli = [CLOUD_CLI, "-c", 'cli_auth_credentials_store="file"', "cloud", *args]
     try:
         process = subprocess.Popen(cli, cwd=Path(__file__).resolve().parent, env=env, stdin=subprocess.PIPE,
                                    stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True)

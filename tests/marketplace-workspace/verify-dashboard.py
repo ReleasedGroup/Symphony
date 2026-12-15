@@ -92,7 +92,8 @@ def codex_with_fixture(text):
     for slug in ("gpt-6.2-sol", "gpt-6.2-astra"):
         assert slug in by_model, f"The release model catalog is missing {slug}"
         assert {"max", "ultra"} <= {level["effort"] for level in by_model[slug]["reasoningEfforts"]}
-    selection = {"model": "gpt-6.2-sol", "reasoningEffort": "ultra"}
+    assert "persistent" in {level["effort"] for level in by_model["gpt-6.3-astra"]["reasoningEfforts"]}
+    selection = {"model": "gpt-6.3-astra", "reasoningEffort": "persistent"}
     with http(path, "POST", {"text": text, "selection": selection}) as response:
         draft = json.load(response)["text"]
     assert tomllib.loads(draft) == {**tomllib.loads(text), "model": selection["model"], "model_reasoning_effort": selection["reasoningEffort"]}
