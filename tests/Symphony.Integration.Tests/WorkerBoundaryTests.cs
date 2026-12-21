@@ -4,6 +4,21 @@ namespace Symphony.Integration.Tests;
 
 public sealed partial class CodexAgentRunnerTests
 {
+    [Fact]
+    [Trait("Spec", "17.5")]
+    public async Task CompletedShellWithoutAReaderKeepsItsExitStatus()
+    {
+        using var harness = new AppServerHarness(Directory.CreateTempSubdirectory("symphony-shell-").FullName, EchoCommand());
+        var request = CreateRequest("opaque", "#1", harness.WorkspacePath, harness.Command, 10000)
+            with { Prompt = new string('x', 128 * 1024) };
+        var result = await CreateRunner().RunIssueAsync(request, async (update, token) =>
+        {
+            if (update.EventType == "process_started") await Task.Delay(200, token);
+        });
+        Assert.True(result.Success);
+        Assert.Contains("symphony-runner-ok", result.Stdout);
+    }
+
     [Theory]
     [InlineData("active", null)]
     [InlineData("silent", "turn_timeout")]

@@ -151,21 +151,20 @@ public sealed partial class CodexAgentRunner(
 
         try
         {
+            // Dispose can flush a buffered prompt after a fast command has exited.
+            // Keep that final write inside the same broken-pipe guard.
+            await using var input = process.StandardInput;
             if (!process.HasExited)
-            {
-                await process.StandardInput.WriteAsync(request.Prompt.AsMemory(), cancellationToken);
-                await process.StandardInput.FlushAsync(cancellationToken);
-            }
+                await input.WriteAsync(request.Prompt.AsMemory(), cancellationToken);
         }
-        catch (IOException) when (process.HasExited)
+        catch (IOException)
         {
+            // The OS can close the pipe just before reporting process exit.
+            if (!await WaitForExitWithGracePeriodAsync(process, 250)) throw;
+            cancellationToken.ThrowIfCancellationRequested();
         }
         catch (InvalidOperationException) when (process.HasExited)
         {
-        }
-        finally
-        {
-            process.StandardInput.Close();
         }
 
         using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
