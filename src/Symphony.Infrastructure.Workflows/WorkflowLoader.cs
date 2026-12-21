@@ -11,9 +11,14 @@ public sealed class WorkflowLoader
     private static readonly IDeserializer YamlDeserializer = new DeserializerBuilder().Build();
     private readonly Action<WorkflowDefinition>? validatePolicy;
 
-    public WorkflowLoader() { }
+    private readonly ITrackerProfile[] profiles;
 
-    public WorkflowLoader(Action<WorkflowDefinition> validatePolicy) => this.validatePolicy = validatePolicy;
+    public WorkflowLoader() : this(Array.Empty<ITrackerProfile>()) { }
+
+    public WorkflowLoader(IEnumerable<ITrackerProfile> profiles) =>
+        this.profiles = profiles.Prepend(GitHubProfile.Instance).ToArray();
+
+    public WorkflowLoader(Action<WorkflowDefinition> validatePolicy) : this() => this.validatePolicy = validatePolicy;
 
     public async Task<WorkflowDefinition> LoadAsync(string workflowPath, CancellationToken cancellationToken = default)
     {
@@ -145,26 +150,27 @@ public sealed class WorkflowLoader
         };
     }
 
-    private static WorkflowRuntimeSettings ParseRuntimeSettings(IReadOnlyDictionary<string, object?> config)
+    private WorkflowRuntimeSettings ParseRuntimeSettings(IReadOnlyDictionary<string, object?> config)
     {
         var trackerMap = GetOptionalMap(config, "tracker")
             ?? throw new WorkflowLoadException("missing_tracker_config", "Workflow front matter must include 'tracker'.");
 
         var kind = GetRequiredString(trackerMap, "kind", "missing_tracker_kind");
-        if (!kind.Equals("github", StringComparison.OrdinalIgnoreCase))
+        var profile = profiles.SingleOrDefault(p => p.Kind.Equals(kind, StringComparison.OrdinalIgnoreCase))
+            ?? throw new WorkflowLoadException("unsupported_tracker_kind", "No profile registered for tracker.kind.");
+        var provider = GetOptionalMap(trackerMap, "provider") ?? new(StringComparer.OrdinalIgnoreCase);
+        var active = GetStringList(trackerMap, "active_states", profile.ActiveStates);
+        var terminal = GetStringList(trackerMap, "terminal_states", profile.TerminalStates);
+        if ((active.Count == 0 && profile.ActiveStates.Count == 0) ||
+            (terminal.Count == 0 && profile.TerminalStates.Count == 0))
+            throw new WorkflowLoadException("invalid_tracker_states", "Supply active_states and terminal_states.");
+        var required = GetStringList(trackerMap, "required_labels", [], preserveBlank: true);
+        var tracker = profile.Read(provider, trackerMap) with
         {
-            throw new WorkflowLoadException("unsupported_tracker_kind", "Unsupported tracker.kind. Expected 'github'.");
-        }
-
-        var endpoint = GetOptionalString(trackerMap, "endpoint") ?? "https://api.github.com/graphql";
-        var apiKey = GetRequiredString(trackerMap, "api_key", "missing_tracker_api_key");
-        var owner = GetRequiredString(trackerMap, "owner", "missing_tracker_owner");
-        var repo = GetRequiredString(trackerMap, "repo", "missing_tracker_repo");
-        var milestone = GetOptionalStringOrNumber(trackerMap, "milestone");
-        var includePullRequests = GetOptionalBoolean(trackerMap, "include_pull_requests", defaultValue: true);
-        var labels = GetStringList(trackerMap, "labels", []);
-        var activeStates = GetStringList(trackerMap, "active_states", ["Open", "In Progress"]);
-        var terminalStates = GetStringList(trackerMap, "terminal_states", ["Closed"]);
+            Kind = profile.Kind, Provider = provider, Profile = profile,
+            ActiveStates = active, TerminalStates = terminal
+        };
+        tracker = tracker with { Labels = tracker.Labels.Concat(required).Distinct(StringComparer.OrdinalIgnoreCase).ToArray() };
 
         var pollingMap = GetOptionalMap(config, "polling");
         var intervalMs = GetOptionalInt(pollingMap, "interval_ms", SymphonyDefaults.PollIntervalMs);
@@ -274,17 +280,7 @@ public sealed class WorkflowLoader
         var codexStallTimeoutMs = GetOptionalInt(codexMap, "stall_timeout_ms", 300_000);
 
         return new WorkflowRuntimeSettings(
-            new WorkflowTrackerSettings(
-                kind.ToLowerInvariant(),
-                endpoint,
-                apiKey,
-                owner,
-                repo,
-                milestone,
-                includePullRequests,
-                labels,
-                activeStates,
-                terminalStates),
+            tracker,
             new WorkflowPollingSettings(intervalMs),
             new WorkflowAgentSettings(
                 maxConcurrentAgents,
@@ -331,7 +327,7 @@ public sealed class WorkflowLoader
         return map;
     }
 
-    private static string GetRequiredString(Dictionary<string, object?> source, string key, string errorCode)
+    internal static string GetRequiredString(Dictionary<string, object?> source, string key, string errorCode)
     {
         var value = GetOptionalString(source, key);
         if (string.IsNullOrWhiteSpace(value))
@@ -342,7 +338,7 @@ public sealed class WorkflowLoader
         return value;
     }
 
-    private static string? GetOptionalString(Dictionary<string, object?> source, string key)
+    internal static string? GetOptionalString(Dictionary<string, object?> source, string key)
     {
         if (!source.TryGetValue(key, out var raw) || raw is null)
         {
@@ -393,7 +389,7 @@ public sealed class WorkflowLoader
         return string.IsNullOrWhiteSpace(resolvedValue) ? defaultValue : resolvedValue;
     }
 
-    private static string? GetOptionalStringOrNumber(Dictionary<string, object?> source, string key)
+    internal static string? GetOptionalStringOrNumber(Dictionary<string, object?> source, string key)
     {
         if (!source.TryGetValue(key, out var raw) || raw is null)
         {
@@ -409,7 +405,7 @@ public sealed class WorkflowLoader
         };
     }
 
-    private static bool GetOptionalBoolean(Dictionary<string, object?> source, string key, bool defaultValue)
+    internal static bool GetOptionalBoolean(Dictionary<string, object?> source, string key, bool defaultValue)
     {
         if (!source.TryGetValue(key, out var raw) || raw is null)
         {
@@ -424,7 +420,7 @@ public sealed class WorkflowLoader
         };
     }
 
-    private static List<string> GetStringList(Dictionary<string, object?> source, string key, IReadOnlyList<string> defaultValues)
+    internal static List<string> GetStringList(Dictionary<string, object?> source, string key, IReadOnlyList<string> defaultValues, bool preserveBlank = false)
     {
         if (!source.TryGetValue(key, out var raw) || raw is null)
         {
@@ -435,18 +431,16 @@ public sealed class WorkflowLoader
         {
             case string csv:
                 return csv
-                    .Split(',', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries)
+                    .Split(',', StringSplitOptions.TrimEntries | (preserveBlank ? StringSplitOptions.None : StringSplitOptions.RemoveEmptyEntries))
                     .ToList();
             case IList<object?> list:
-                return list.Select(item => item?.ToString()?.Trim())
-                    .Where(item => !string.IsNullOrWhiteSpace(item))
-                    .Cast<string>()
+                return list.Select(item => item?.ToString()?.Trim() ?? "")
+                    .Where(item => preserveBlank || !string.IsNullOrWhiteSpace(item))
                     .ToList();
             case System.Collections.IList list:
                 return list.Cast<object?>()
-                    .Select(item => item?.ToString()?.Trim())
-                    .Where(item => !string.IsNullOrWhiteSpace(item))
-                    .Cast<string>()
+                    .Select(item => item?.ToString()?.Trim() ?? "")
+                    .Where(item => preserveBlank || !string.IsNullOrWhiteSpace(item))
                     .ToList();
             default:
                 throw new WorkflowLoadException("workflow_parse_error", $"'{key}' must be a list of strings or comma-separated string.");

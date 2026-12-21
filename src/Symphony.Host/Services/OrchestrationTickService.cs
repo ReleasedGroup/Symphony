@@ -5,7 +5,6 @@ using Symphony.Core.Configuration;
 using Symphony.Core.Models;
 using Symphony.Infrastructure.Persistence.Sqlite;
 using Symphony.Infrastructure.Agent.Codex;
-using Symphony.Infrastructure.Tracker.GitHub;
 using Symphony.Infrastructure.Workflows;
 using Symphony.Infrastructure.Workflows.Models;
 
@@ -14,7 +13,7 @@ namespace Symphony.Host.Services;
 public sealed partial class OrchestrationTickService
 {
     private readonly IWorkflowDefinitionProvider workflowDefinitionProvider;
-    private readonly IGitHubTrackerClient trackerClient;
+    private readonly IEnumerable<ITrackerClient> trackerClients;
     private readonly IOrchestrationCoordinationStore coordinationStore;
     private readonly SymphonyDbContext dbContext;
     private readonly IWorkspaceManager workspaceManager;
@@ -28,7 +27,7 @@ public sealed partial class OrchestrationTickService
 
     public OrchestrationTickService(
         IWorkflowDefinitionProvider workflowDefinitionProvider,
-        IGitHubTrackerClient trackerClient,
+        IEnumerable<ITrackerClient> trackerClients,
         IOrchestrationCoordinationStore coordinationStore,
         SymphonyDbContext dbContext,
         IWorkspaceManager workspaceManager,
@@ -41,7 +40,7 @@ public sealed partial class OrchestrationTickService
         WorkspaceCleanupWorker? cleanupWorker = null)
     {
         this.workflowDefinitionProvider = workflowDefinitionProvider;
-        this.trackerClient = trackerClient;
+        this.trackerClients = trackerClients.ToArray();
         this.coordinationStore = coordinationStore;
         this.dbContext = dbContext;
         this.workspaceManager = workspaceManager;
@@ -153,7 +152,7 @@ public sealed partial class OrchestrationTickService
         {
             await RecoverOrphanedStateAsync(instanceId, workflowDefinition, cancellationToken);
             await ReconcileRunningIssuesAsync(workflowDefinition, apiKey, preflightError, instanceId, cancellationToken);
-            if (preflightError is null && !string.IsNullOrWhiteSpace(apiKey))
+            if (preflightError is null && apiKey is not null)
             {
                 await RefreshTrackedIssueCacheStatesAsync(workflowDefinition, apiKey, instanceId, cancellationToken);
                 // Discover worktrees whose preparation was interrupted before a record was saved.
@@ -165,7 +164,7 @@ public sealed partial class OrchestrationTickService
                 }
             }
 
-            if (preflightError is not null || string.IsNullOrWhiteSpace(apiKey))
+            if (preflightError is not null || apiKey is null)
             {
                 logger.LogError(
                     preflightError,

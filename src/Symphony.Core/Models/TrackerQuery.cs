@@ -9,4 +9,10 @@ public sealed record TrackerQuery(
     IReadOnlyList<string> Labels,
     string? Milestone,
     bool IncludePullRequests = true,
-    int PageSize = 50);
+    int PageSize = 50)
+{
+    public string Kind { get; init; } = "github";
+    public IReadOnlyDictionary<string, object?> Provider { get; init; } = new Dictionary<string, object?>();
+    public IReadOnlyList<string> SecretEnvironmentNames { get; init; } = [];
+    public IReadOnlyList<string> TerminalStates { get; init; } = [];
+}

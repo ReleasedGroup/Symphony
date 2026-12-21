@@ -20,7 +20,7 @@ public sealed partial class GitWorktreeWorkspaceManager
         var gitFile = Path.Combine(worktreePath, ".git");
         WorkspacePathSafety.EnsureNoReparsePoints(gitFile);
         if (!File.Exists(gitFile))
-            return Preserve("The assigned directory is not a registered worktree.");
+            throw new InvalidOperationException("Refusing to reuse an unregistered issue workspace.");
 
         var gitDirectory = await ReadRegisteredGitDirectoryAsync(sharedClonePath, worktreePath, cancellationToken);
         var branch = await RunGitAsync(worktreePath, ["symbolic-ref", "--quiet", "HEAD"], cancellationToken, false);

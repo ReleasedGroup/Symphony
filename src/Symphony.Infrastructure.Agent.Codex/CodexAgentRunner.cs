@@ -7,30 +7,50 @@ using Microsoft.Extensions.Logging;
 using Symphony.Core.Abstractions;
 using Symphony.Core.Metadata;
 using Symphony.Core.Models;
+using Symphony.Infrastructure.Tracker.GitHub;
 
 namespace Symphony.Infrastructure.Agent.Codex;
 
 public sealed partial class CodexAgentRunner(
-    ITrackerClient trackerClient,
+    IEnumerable<ITrackerClient> trackerClients,
     ILogger<CodexAgentRunner> logger) : IAgentRunner
 {
+    // A run uses the scoped adapter instances and effective config selected at launch.
+    private readonly ITrackerClient[] adapters = trackerClients.ToArray();
+
     private const int MaxCapturedOutputChars = 256_000;
     private const int KillGracePeriodMs = 10_000;
     private const string ClientName = "symphony";
 
-    public Task<AgentRunResult> RunIssueAsync(
+    public async Task<AgentRunResult> RunIssueAsync(
         AgentRunRequest request,
         Func<AgentRunUpdate, CancellationToken, Task>? onUpdate = null,
         CancellationToken cancellationToken = default)
     {
         ValidateRequest(request);
-
-        if (IsLikelyAppServerCommand(request.Command))
+        if (request.TrackerQuery is { } query)
         {
-            return RunAppServerCommandAsync(request, onUpdate, cancellationToken);
+            var adapter = adapters.ResolveTracker(query.Kind);
+            request = request with
+            {
+                AllowProviderTools = request.AllowProviderTools && adapter is IGitHubTrackerClient,
+                TrackerQuery = query with
+                {
+                    ActiveStates = query.ActiveStates.ToArray(), TerminalStates = query.TerminalStates.ToArray(),
+                    Labels = query.Labels.ToArray(), SecretEnvironmentNames = query.SecretEnvironmentNames.ToArray(),
+                    Provider = new Dictionary<string, object?>(query.Provider, StringComparer.OrdinalIgnoreCase)
+                }
+            };
         }
 
-        return RunShellCommandAsync(request, onUpdate, cancellationToken);
+        var result = IsLikelyAppServerCommand(request.Command)
+            ? await RunAppServerCommandAsync(request, onUpdate, cancellationToken)
+            : await RunShellCommandAsync(request, onUpdate, cancellationToken);
+        return result with
+        {
+            Stdout = SecretRedactor.Redact(result.Stdout, request.TrackerQuery?.ApiKey)!,
+            Stderr = SecretRedactor.Redact(result.Stderr, request.TrackerQuery?.ApiKey)!
+        };
     }
 
     private static void ValidateRequest(AgentRunRequest request)
@@ -86,7 +106,7 @@ public sealed partial class CodexAgentRunner(
         Func<AgentRunUpdate, CancellationToken, Task>? onUpdate,
         CancellationToken cancellationToken)
     {
-        var startInfo = BuildProcessStartInfo(request.Command, request.WorkspacePath);
+        var startInfo = BuildWorkerStartInfo(request);
         using var process = new Process { StartInfo = startInfo };
         var stdoutBuffer = new BoundedOutputBuffer(MaxCapturedOutputChars, "stdout");
         var stderrBuffer = new BoundedOutputBuffer(MaxCapturedOutputChars, "stderr");
@@ -215,8 +235,8 @@ public sealed partial class CodexAgentRunner(
         Func<AgentRunUpdate, CancellationToken, Task>? onUpdate,
         CancellationToken cancellationToken)
     {
-        var startInfo = BuildProcessStartInfo(request.Command, request.WorkspacePath);
-        if (request.CleanupReview is not null && !request.AllowGitHubGraphQlTool && request.TrackerQuery is not null)
+        var startInfo = BuildWorkerStartInfo(request);
+        if (request.CleanupReview is not null && !request.AllowProviderTools && request.TrackerQuery is { Kind: "github" })
             startInfo.Environment["SYMPHONY_CLEANUP_GRANT"] = CreateCleanupGrant(request, DateTimeOffset.UtcNow);
         using var process = new Process { StartInfo = startInfo };
         var stdoutBuffer = new BoundedOutputBuffer(MaxCapturedOutputChars, "stdout");
@@ -395,8 +415,8 @@ public sealed partial class CodexAgentRunner(
                 }
 
                 var refreshedState = await RefreshIssueStateAsync(request, cancellationToken);
-                if (refreshedState is not null &&
-                    !refreshedState.IsExecutionEligible(request.TrackerQuery?.ActiveStates ?? []))
+                if (request.TrackerQuery is { } tracker &&
+                    (refreshedState is null || !refreshedState.IsExecutionEligible(tracker.ActiveStates, tracker.Labels, tracker.TerminalStates)))
                 {
                     break;
                 }
@@ -498,8 +518,6 @@ public sealed partial class CodexAgentRunner(
         Func<AgentRunUpdate, CancellationToken, Task>? onUpdate,
         CancellationToken cancellationToken)
     {
-        using var turnCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-        turnCts.CancelAfter(request.TimeoutMs);
         string? deferredMergeState = null;
 
         while (true)
@@ -507,11 +525,15 @@ public sealed partial class CodexAgentRunner(
             ProtocolLine protocolLine;
             try
             {
-                protocolLine = await protocolReader.ReadNextAsync(turnCts.Token);
+                // Only waiting for stdout consumes the idle budget. Host-side tool work
+                // and stderr diagnostics have independent lifetimes.
+                using var idle = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+                idle.CancelAfter(request.TimeoutMs);
+                protocolLine = await protocolReader.ReadNextAsync(idle.Token);
             }
             catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
             {
-                throw new RunnerFailureException("turn_timeout", $"Turn {turnNumber} timed out after {request.TimeoutMs}ms.");
+                throw new RunnerFailureException("turn_timeout", $"Turn {turnNumber} received no app-server stdout for {request.TimeoutMs}ms.");
             }
 
             if (protocolLine.IsEndOfStream)
@@ -534,7 +556,7 @@ public sealed partial class CodexAgentRunner(
                         ThreadId: threadId,
                         TurnId: turnId,
                         CodexAppServerPid: protocolReader.ProcessId,
-                        Message: protocolLine.RawLine,
+                        Message: SecretRedactor.Redact(protocolLine.RawLine, request.TrackerQuery?.ApiKey),
                         DataJson: JsonSerializer.Serialize(new { raw = SecretRedactor.Redact(protocolLine.RawLine, request.TrackerQuery?.ApiKey) })),
                     cancellationToken);
                 continue;
@@ -728,7 +750,7 @@ public sealed partial class CodexAgentRunner(
         await ReportUpdateAsync(onUpdate, update, cancellationToken);
     }
 
-    private async Task<IssueStateSnapshot?> RefreshIssueStateAsync(
+    private async Task<NormalizedIssue?> RefreshIssueStateAsync(
         AgentRunRequest request,
         CancellationToken cancellationToken)
     {
@@ -739,7 +761,7 @@ public sealed partial class CodexAgentRunner(
 
         try
         {
-            var refreshedStates = await trackerClient.FetchIssueStatesByIdsAsync(
+            var refreshedStates = await adapters.ResolveTracker(request.TrackerQuery.Kind).RefreshAsync(
                 request.TrackerQuery,
                 [request.IssueId],
                 cancellationToken);
@@ -767,7 +789,7 @@ public sealed partial class CodexAgentRunner(
 
         if (toolCall.Name == "workspace_cleanup_evidence" && request.CleanupReview is { } review)
             return ReadCleanupEvidence(review, toolCall.InputJson);
-        if (!request.AllowGitHubGraphQlTool || !toolCall.Name.Equals("github_graphql", StringComparison.OrdinalIgnoreCase))
+        if (!request.AllowProviderTools || !toolCall.Name.Equals("github_graphql", StringComparison.OrdinalIgnoreCase))
         {
             return new { success = false, error = "unsupported_tool_call" };
         }
@@ -783,7 +805,10 @@ public sealed partial class CodexAgentRunner(
             return new { success = false, error = parseResult.ErrorCode, message = parseResult.ErrorMessage };
         }
 
-        var executionResult = await trackerClient.ExecuteGitHubGraphQlAsync(
+        if (adapters.ResolveTracker(request.TrackerQuery.Kind) is not IGitHubTrackerClient github)
+            return new { success = false, error = "unsupported_tool_call" };
+
+        var executionResult = await github.ExecuteGitHubGraphQlAsync(
             request.TrackerQuery,
             parseResult.Query!,
             parseResult.VariablesJson,
@@ -943,7 +968,7 @@ public sealed partial class CodexAgentRunner(
     {
         if (request.CleanupReview is not null || request.RefreshWorkspaceBaseAsync is not null || request.IssueAttachmentsAsync is not null)
             return new { experimentalApi = true, tools = BuildAdvertisedTools(request) };
-        return !request.AllowGitHubGraphQlTool || request.TrackerQuery is null
+        return !request.AllowProviderTools || request.TrackerQuery is null
             ? new { }
             : new
             {
@@ -953,7 +978,7 @@ public sealed partial class CodexAgentRunner(
 
     private static object[] BuildAdvertisedTools(AgentRunRequest request)
     {
-        if (!request.AllowGitHubGraphQlTool || request.TrackerQuery is null)
+        if (!request.AllowProviderTools || request.TrackerQuery is null)
         {
             return [];
         }
@@ -1193,7 +1218,7 @@ public sealed partial class CodexAgentRunner(
                         EventType: "malformed",
                         Timestamp: DateTimeOffset.UtcNow,
                         CodexAppServerPid: protocolReader.ProcessId,
-                        Message: protocolLine.RawLine,
+                        Message: SecretRedactor.Redact(protocolLine.RawLine, protocolReader.KnownSecret),
                         DataJson: JsonSerializer.Serialize(new { raw = SecretRedactor.Redact(protocolLine.RawLine, protocolReader.KnownSecret) })),
                     cancellationToken);
                 continue;
@@ -1661,6 +1686,18 @@ public sealed partial class CodexAgentRunner(
         return current.ValueKind == JsonValueKind.String ? current.GetString() : null;
     }
 
+    private ProcessStartInfo BuildWorkerStartInfo(AgentRunRequest request)
+    {
+        var info = BuildProcessStartInfo(request.Command, request.WorkspacePath);
+        info.Environment.Remove("SYMPHONY_CLEANUP_GRANT");
+        // Use ProcessStartInfo's native environment comparer (case insensitive on Windows).
+        // Strip all installed adapters' aliases, even for a worker without tracker tools.
+        foreach (var name in adapters.SelectMany(adapter => adapter.AuthenticationEnvironmentNames)
+                     .Concat(request.TrackerQuery?.SecretEnvironmentNames ?? []))
+            info.Environment.Remove(name);
+        return info;
+    }
+
     private static ProcessStartInfo BuildProcessStartInfo(string command, string workspacePath, bool configureWorker = true)
     {
         var startInfo = new ProcessStartInfo
@@ -1683,7 +1720,9 @@ public sealed partial class CodexAgentRunner(
         }
 
         startInfo.FileName = "/bin/bash";
-        startInfo.ArgumentList.Add("-lc");
+        // Login profiles and BASH_ENV can silently reintroduce removed host credentials.
+        startInfo.Environment.Remove("BASH_ENV");
+        startInfo.ArgumentList.Add("-c");
         startInfo.ArgumentList.Add(command);
         return startInfo;
     }

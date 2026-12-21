@@ -1,3 +1,5 @@
+using System.Security.Cryptography;
+using System.Text;
 using System.Text.RegularExpressions;
 
 namespace Symphony.Core.Models;
@@ -37,13 +39,15 @@ public static partial class WorkspacePathSafety
 
     public static string SanitizeIssueIdentifier(string issueIdentifier)
     {
-        var input = string.IsNullOrWhiteSpace(issueIdentifier) ? "issue" : issueIdentifier.Trim();
-        var sanitized = UnsafeWorkspaceNameCharactersRegex().Replace(input, "_").Trim('_');
-        if (sanitized is "." or "..")
-        {
-            throw new InvalidOperationException("Issue identifier must name a workspace, not its parent.");
-        }
-        return string.IsNullOrWhiteSpace(sanitized) ? "issue" : sanitized.ToLowerInvariant();
+        if (string.IsNullOrWhiteSpace(issueIdentifier) || issueIdentifier.Trim() is "." or "..")
+            throw new InvalidOperationException("Issue identifier must name a workspace.");
+
+        // Legacy keys never started with '_'. Reserve a disjoint namespace even for
+        // literal safe names, which can otherwise impersonate a generated key.
+        var stem = UnsafeWorkspaceNameCharactersRegex().Replace(issueIdentifier, "_").Trim('_', '.');
+        stem = stem[..Math.Min(stem.Length, 80)].Replace("..", "_").ToLowerInvariant();
+        var digest = SHA256.HashData(Encoding.UTF8.GetBytes(issueIdentifier));
+        return $"_{stem}-{Convert.ToHexStringLower(digest.AsSpan(0, 12))}";
     }
 
     [GeneratedRegex(@"[^a-zA-Z0-9._-]+")]

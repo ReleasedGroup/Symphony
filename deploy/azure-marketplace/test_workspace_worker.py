@@ -29,6 +29,20 @@ mcp = load("worker_mcp", "workspace-mcp.py")
 
 
 class WorkspaceWorkerTests(unittest.TestCase):
+    def test_hashed_workspace_keeps_issue_number_and_refuses_ambiguous_publication(self):
+        key = "_12-73c5e1a8cda06afb76aab13b"
+        self.assertEqual(config.issue_number(key), "12")
+        with self.assertRaises(ValueError):
+            config.issue_number(key.replace("_12-", "_13-"))
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            current = root / "workspaces/worktrees" / key
+            current.mkdir(parents=True)
+            self.assertEqual(broker.assigned_subpath(root, "12"), f"workspaces/worktrees/{key}")
+            current.with_name("12").mkdir()
+            with self.assertRaises(ValueError):
+                broker.assigned_subpath(root, "12")
+
     def test_git_diff_check_uses_the_registered_index_and_rejects_sibling_metadata(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp).resolve()

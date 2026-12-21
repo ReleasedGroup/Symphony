@@ -49,6 +49,14 @@ def assigned_subpath(root, key):
     if not isinstance(key, str) or not re.fullmatch(r"[A-Za-z0-9._-]{1,255}", key) or key in {".", ".."}:
         raise ValueError("Invalid issue worktree identifier.")
     relative = Path("workspaces", "worktrees", key)
+    # The publisher requests blobs by issue number. Never guess between two checkouts.
+    if re.fullmatch(r"[1-9][0-9]{0,9}", key):
+        suffix = hashlib.sha256(("#" + key).encode()).hexdigest()[:24]
+        current = relative.with_name(f"_{key}-{suffix}")
+        if os.path.lexists(root / current):
+            if os.path.lexists(root / relative):
+                raise ValueError("Ambiguous legacy issue worktree. Archive it before publishing.")
+            relative = current
     path = root / relative
     if path.resolve(strict=True) != path or not path.is_dir():
         raise ValueError("An existing, physical issue worktree is required.")
@@ -92,6 +100,9 @@ def git_diff_mounts(root, volume, subpath):
 
 
 def attachment_mount(root, volume, workspace, repository):
+    match = re.fullmatch(r"_([1-9][0-9]{0,9})-([0-9a-f]{24})", workspace)
+    if match and hashlib.sha256(("#" + match[1]).encode()).hexdigest()[:24] == match[2]:
+        workspace = match[1]
     if not repository or not re.fullmatch(r"[1-9][0-9]*", workspace):
         return []
     namespace = hashlib.sha256(("https://github.com/" + repository.lower()).encode()).hexdigest()

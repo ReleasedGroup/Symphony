@@ -74,7 +74,8 @@ internal sealed record CleanupAnswer(string Outcome, string Reason, int? PullReq
               } }
             }
             """;
-        var result = await tracker.ExecuteGitHubGraphQlAsync(query, document,
+        if (tracker is not Symphony.Infrastructure.Tracker.GitHub.IGitHubTrackerClient github) return false;
+        var result = await github.ExecuteGitHubGraphQlAsync(query, document,
             JsonSerializer.Serialize(new { owner = ticket.Owner, repo = ticket.Repository, number }), token);
         if (!result.Success) return false;
         using var response = JsonDocument.Parse(result.PayloadJson);
@@ -89,6 +90,6 @@ internal sealed record CleanupAnswer(string Outcome, string Reason, int? PullReq
         return pr.GetProperty("closingIssuesReferences").GetProperty("nodes").EnumerateArray().Any(node => node.GetProperty("id").GetString() == ticket.IssueId) ||
                (headRepo.ValueKind == JsonValueKind.Object &&
                 string.Equals(headRepo.GetProperty("nameWithOwner").GetString(), $"{ticket.Owner}/{ticket.Repository}", StringComparison.OrdinalIgnoreCase) &&
-                (branch == $"symphony/{issueKey}" || branch?.StartsWith($"symphony/issue-{issueKey}-", StringComparison.Ordinal) == true));
+                (branch == $"symphony/{issueKey}" || branch?.StartsWith($"symphony/issue-{ticket.Identifier.TrimStart('#')}-", StringComparison.Ordinal) == true));
     }
 }

@@ -1,4 +1,4 @@
-namespace Symphony.Core.Models;
+namespace Symphony.Infrastructure.Tracker.GitHub;
 
 public sealed record GitHubGraphQlExecutionResult(
     bool Success,

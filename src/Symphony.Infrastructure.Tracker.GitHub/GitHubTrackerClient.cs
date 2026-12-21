@@ -1,3 +1,4 @@
+using Microsoft.Extensions.Logging;
 using System.Net.Http.Headers;
 using System.Net.Http.Json;
 using System.Text.Json;
@@ -9,8 +10,22 @@ using Symphony.Core.Models;
 
 namespace Symphony.Infrastructure.Tracker.GitHub;
 
-public sealed partial class GitHubTrackerClient(HttpClient httpClient) : ITrackerClient, IGitHubTrackerClient
+public sealed partial class GitHubTrackerClient(HttpClient httpClient, ILogger<GitHubTrackerClient>? logger = null) : IGitHubTrackerClient
 {
+    private const string IssueFields = """
+
+        fragment IssueFields on Issue {
+          id number title body state url createdAt updatedAt
+          milestone { title number }
+          labels(first: 50) { nodes { name } }
+          linkedBranches(first: 10) { nodes { ref { name } } }
+          closedByPullRequestsReferences(first: 10) @include(if: $includePullRequests) {
+            nodes { id number state url headRefName baseRefName }
+          }
+          blockedBy(first: 20) { nodes { id number state } }
+        }
+        """;
+
     private const string GraphQlIssuesQuery = """
         query($owner: String!, $repo: String!, $states: [IssueState!], $labels: [String!], $first: Int!, $after: String, $includePullRequests: Boolean!) {
           repository(owner: $owner, name: $repo) {
@@ -19,63 +34,17 @@ public sealed partial class GitHubTrackerClient(HttpClient httpClient) : ITracke
                 hasNextPage
                 endCursor
               }
-              nodes {
-                id
-                number
-                title
-                body
-                state
-                url
-                createdAt
-                updatedAt
-                milestone {
-                  title
-                  number
-                }
-                labels(first: 50) {
-                  nodes {
-                    name
-                  }
-                }
-                linkedBranches(first: 10) {
-                  nodes {
-                    ref {
-                      name
-                    }
-                  }
-                }
-                closedByPullRequestsReferences(first: 10) @include(if: $includePullRequests) {
-                  nodes {
-                    id
-                    number
-                    state
-                    url
-                    headRefName
-                    baseRefName
-                  }
-                }
-                blockedBy(first: 20) {
-                  nodes {
-                    id
-                    number
-                    state
-                  }
-                }
-              }
+              nodes { ...IssueFields }
             }
           }
         }
-        """;
+        """ + IssueFields;
 
     private const string GraphQlIssueStatesByIdsQuery = """
-        query($ids: [ID!]!) {
+        query($ids: [ID!]!, $includePullRequests: Boolean!) {
           nodes(ids: $ids) {
             ... on Issue {
-              id
-              number
-              state
-              milestone { title number }
-              labels(first: 50) { nodes { name } }
+              ...IssueFields
               repository {
                 name
                 owner {
@@ -85,12 +54,13 @@ public sealed partial class GitHubTrackerClient(HttpClient httpClient) : ITracke
             }
           }
         }
-        """;
+        """ + IssueFields;
 
     public async Task<IReadOnlyList<NormalizedIssue>> FetchCandidateIssuesAsync(
         TrackerQuery query,
         CancellationToken cancellationToken = default)
     {
+        if (query.ActiveStates.Count == 0) return [];
         return await FetchIssuesInternalAsync(
             query,
             states: query.ActiveStates,
@@ -115,7 +85,7 @@ public sealed partial class GitHubTrackerClient(HttpClient httpClient) : ITracke
             cancellationToken);
     }
 
-    public async Task<IReadOnlyList<IssueStateSnapshot>> FetchIssueStatesByIdsAsync(
+    public async Task<IReadOnlyList<NormalizedIssue>> FetchIssuesByIdsAsync(
         TrackerQuery query,
         IReadOnlyList<string> issueIds,
         CancellationToken cancellationToken = default)
@@ -128,10 +98,10 @@ public sealed partial class GitHubTrackerClient(HttpClient httpClient) : ITracke
         var endpoint = string.IsNullOrWhiteSpace(query.Endpoint) ? "https://api.github.com/graphql" : query.Endpoint;
         var orderedIds = issueIds
             .Where(static id => !string.IsNullOrWhiteSpace(id))
-            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .Distinct(StringComparer.Ordinal)
             .ToList();
 
-        var statesById = new Dictionary<string, IssueStateSnapshot>(StringComparer.OrdinalIgnoreCase);
+        var statesById = new Dictionary<string, NormalizedIssue>(StringComparer.Ordinal);
         foreach (var issueIdBatch in orderedIds.Chunk(100))
         {
             using var request = BuildGraphQlRequest(
@@ -140,7 +110,7 @@ public sealed partial class GitHubTrackerClient(HttpClient httpClient) : ITracke
                 GraphQlIssueStatesByIdsQuery,
                 new
                 {
-                    ids = issueIdBatch
+                    ids = issueIdBatch, includePullRequests = query.IncludePullRequests
                 });
 
             using var response = await SendAsync(request, cancellationToken);
@@ -151,46 +121,24 @@ public sealed partial class GitHubTrackerClient(HttpClient httpClient) : ITracke
 
             foreach (var issueNode in nodesElement.EnumerateArray())
             {
+                if (issueNode.ValueKind == JsonValueKind.Null) continue;
                 if (issueNode.ValueKind != JsonValueKind.Object)
-                {
-                    continue;
-                }
-
-                if (!issueNode.TryGetProperty("repository", out var repositoryNode) ||
-                    repositoryNode.ValueKind != JsonValueKind.Object)
-                {
-                    continue;
-                }
-
-                var owner = repositoryNode.TryGetProperty("owner", out var ownerNode)
-                    ? GetOptionalString(ownerNode, "login")
-                    : null;
-                var repo = GetOptionalString(repositoryNode, "name");
-
+                    throw InvalidIssue();
+                var repository = GetRequiredObject(issueNode, "repository");
+                var owner = GetOptionalString(GetRequiredObject(repository, "owner"), "login");
+                var repo = GetOptionalString(repository, "name");
+                if (string.IsNullOrWhiteSpace(owner) || string.IsNullOrWhiteSpace(repo)) throw InvalidIssue();
                 if (!string.Equals(owner, query.Owner, StringComparison.OrdinalIgnoreCase) ||
-                    !string.Equals(repo, query.Repo, StringComparison.OrdinalIgnoreCase))
-                {
-                    continue;
-                }
+                    !string.Equals(repo, query.Repo, StringComparison.OrdinalIgnoreCase)) continue;
 
-                var issueId = GetOptionalString(issueNode, "id");
-                if (string.IsNullOrWhiteSpace(issueId))
-                {
-                    continue;
-                }
-
-                var normalizedState = NormalizeState(GetOptionalString(issueNode, "state")) ?? "Open";
-                var issue = ParseIssue(issueNode, includePullRequests: false);
-                statesById[issueId] = new IssueStateSnapshot(
-                    issueId,
-                    normalizedState,
-                    MatchesLabels(issue.Labels, query.Labels) &&
-                    MatchesMilestone(issue.Milestone, issueNode, query.Milestone),
-                    GetOptionalInt(issueNode, "number") is > 0 and var number ? $"#{number}" : null);
+                var issue = ParseIssue(issueNode, query.IncludePullRequests) ?? throw InvalidIssue();
+                if (!issueIdBatch.Contains(issue.Id, StringComparer.Ordinal) ||
+                    !statesById.TryAdd(issue.Id, Route(issue, issueNode, query)))
+                    throw InvalidIssue();
             }
         }
 
-        var result = new List<IssueStateSnapshot>(statesById.Count);
+        var result = new List<NormalizedIssue>(statesById.Count);
         foreach (var issueId in orderedIds)
         {
             if (statesById.TryGetValue(issueId, out var state))
@@ -330,6 +278,7 @@ public sealed partial class GitHubTrackerClient(HttpClient httpClient) : ITracke
         var candidateIssues = new List<NormalizedIssue>();
         var cursor = default(string);
         var hasNextPage = true;
+        var cursors = new HashSet<string>(StringComparer.Ordinal);
 
         var issueStates = BuildIssueStates(states);
         var endpoint = string.IsNullOrWhiteSpace(query.Endpoint) ? "https://api.github.com/graphql" : query.Endpoint;
@@ -363,7 +312,13 @@ public sealed partial class GitHubTrackerClient(HttpClient httpClient) : ITracke
             {
                 var issue = ParseIssue(issueNode, query.IncludePullRequests);
 
-                if (applyCandidateFilters && !MatchesMilestone(issue.Milestone, issueNode, query.Milestone))
+                if (issue is null)
+                {
+                    logger?.LogWarning("Omitting malformed GitHub issue from state-list response.");
+                    continue;
+                }
+                issue = Route(issue, issueNode, query);
+                if (applyCandidateFilters && !issue.Dispatchable)
                 {
                     continue;
                 }
@@ -397,19 +352,32 @@ public sealed partial class GitHubTrackerClient(HttpClient httpClient) : ITracke
             }
 
             cursor = endCursor.GetString();
-            if (string.IsNullOrWhiteSpace(cursor))
+            if (string.IsNullOrWhiteSpace(cursor) || !cursors.Add(cursor))
             {
                 throw new GitHubTrackerException(
                     "github_missing_end_cursor",
-                    "GitHub GraphQL pagination payload contained an empty endCursor.");
+                    "GitHub GraphQL pagination payload contained an empty or repeated endCursor.");
             }
         }
 
         return candidateIssues;
     }
 
-    private static NormalizedIssue ParseIssue(JsonElement issueNode, bool includePullRequests)
+    private static GitHubTrackerException InvalidIssue() =>
+        new("github_invalid_issue", "GitHub returned an invalid issue during ID refresh.");
+
+    private static NormalizedIssue Route(NormalizedIssue issue, JsonElement node, TrackerQuery query) =>
+        issue with { Dispatchable = MatchesMilestone(issue.Milestone, node, query.Milestone) };
+
+    private static NormalizedIssue? ParseIssue(JsonElement issueNode, bool includePullRequests)
     {
+        var id = GetOptionalString(issueNode, "id");
+        var number = GetOptionalInt(issueNode, "number");
+        var title = GetOptionalString(issueNode, "title");
+        var state = GetOptionalString(issueNode, "state")?.Trim().ToUpperInvariant();
+        if (string.IsNullOrWhiteSpace(id) || number is not > 0 || string.IsNullOrWhiteSpace(title) ||
+            state is not ("OPEN" or "CLOSED")) return null;
+
         var labels = issueNode.TryGetProperty("labels", out var labelsNode) &&
                      labelsNode.ValueKind == JsonValueKind.Object &&
                      labelsNode.TryGetProperty("nodes", out var labelNodes) &&
@@ -442,7 +410,7 @@ public sealed partial class GitHubTrackerClient(HttpClient httpClient) : ITracke
 
         var pullRequests = includePullRequests &&
                            issueNode.TryGetProperty("closedByPullRequestsReferences", out var pullRequestReferencesNode) &&
-                           pullRequestReferencesNode.ValueKind != JsonValueKind.Null &&
+                           pullRequestReferencesNode.ValueKind == JsonValueKind.Object &&
                            pullRequestReferencesNode.TryGetProperty("nodes", out var pullRequestNodes) &&
                            pullRequestNodes.ValueKind == JsonValueKind.Array
             ? issueNode
@@ -460,23 +428,19 @@ public sealed partial class GitHubTrackerClient(HttpClient httpClient) : ITracke
             : [];
 
         var milestoneTitle = issueNode.TryGetProperty("milestone", out var milestoneNode) &&
-                             milestoneNode.ValueKind != JsonValueKind.Null &&
-                             milestoneNode.TryGetProperty("title", out var milestoneTitleNode)
-            ? milestoneTitleNode.GetString()
+                             milestoneNode.ValueKind == JsonValueKind.Object
+            ? GetOptionalString(milestoneNode, "title")
             : null;
 
-        var normalizedState = NormalizeState(GetOptionalString(issueNode, "state")) ?? "Open";
-        var number = GetOptionalInt(issueNode, "number");
-        var identifier = number is null ? GetOptionalString(issueNode, "id") ?? "unknown" : $"#{number.Value}";
         var branchName = GetLinkedBranchName(issueNode) ?? pullRequests.FirstOrDefault()?.HeadRef;
 
         return new NormalizedIssue(
-            Id: GetOptionalString(issueNode, "id") ?? Guid.NewGuid().ToString("N"),
-            Identifier: identifier,
-            Title: GetOptionalString(issueNode, "title") ?? "(untitled issue)",
+            Id: id,
+            Identifier: $"#{number.Value}",
+            Title: title,
             Description: GetOptionalString(issueNode, "body"),
             Priority: InferPriority(labels),
-            State: normalizedState,
+            State: NormalizeState(state)!,
             BranchName: branchName,
             Url: GetOptionalString(issueNode, "url"),
             Milestone: milestoneTitle,
@@ -484,7 +448,8 @@ public sealed partial class GitHubTrackerClient(HttpClient httpClient) : ITracke
             PullRequests: pullRequests,
             BlockedBy: blockedBy,
             CreatedAt: ParseDateTimeOffset(issueNode, "createdAt"),
-            UpdatedAt: ParseDateTimeOffset(issueNode, "updatedAt"));
+            UpdatedAt: ParseDateTimeOffset(issueNode, "updatedAt"),
+            NativeRef: id);
     }
 
     private static IReadOnlyList<string> BuildIssueStates(IReadOnlyList<string> activeStates)
@@ -527,10 +492,7 @@ public sealed partial class GitHubTrackerClient(HttpClient httpClient) : ITracke
             return false;
         }
 
-        var milestoneNumber = milestoneNode.TryGetProperty("number", out var numberNode)
-            ? numberNode.GetInt32().ToString()
-            : null;
-
+        var milestoneNumber = GetOptionalInt(milestoneNode, "number")?.ToString();
         return string.Equals(milestoneNumber, configuredMilestone, StringComparison.OrdinalIgnoreCase);
     }
 
@@ -595,15 +557,16 @@ public sealed partial class GitHubTrackerClient(HttpClient httpClient) : ITracke
 
     private static string? GetOptionalString(JsonElement element, string propertyName)
     {
-        return element.TryGetProperty(propertyName, out var property) && property.ValueKind != JsonValueKind.Null
+        return element.ValueKind == JsonValueKind.Object && element.TryGetProperty(propertyName, out var property) && property.ValueKind == JsonValueKind.String
             ? property.GetString()
             : null;
     }
 
     private static int? GetOptionalInt(JsonElement element, string propertyName)
     {
-        return element.TryGetProperty(propertyName, out var property) && property.ValueKind == JsonValueKind.Number
-            ? property.GetInt32()
+        return element.ValueKind == JsonValueKind.Object && element.TryGetProperty(propertyName, out var property) &&
+               property.ValueKind == JsonValueKind.Number && property.TryGetInt32(out var value)
+            ? value
             : null;
     }
 

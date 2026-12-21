@@ -12,7 +12,9 @@ public sealed class WorkflowPromptRenderer : IWorkflowPromptRenderer
         var templateText = workflowDefinition.PromptTemplate;
         if (string.IsNullOrWhiteSpace(templateText))
         {
-            return "You are working on a GitHub issue.";
+            return workflowDefinition.Runtime.Tracker.Kind == "github"
+                ? "You are working on a GitHub issue."
+                : "You are working on an issue.";
         }
 
         var template = Template.Parse(templateText);
@@ -49,6 +51,8 @@ public sealed class WorkflowPromptRenderer : IWorkflowPromptRenderer
 
         var issueModel = new ScriptObject();
         issueModel.SetValue("id", issue.Id, true);
+        issueModel.SetValue("native_ref", issue.NativeRef, true);
+        issueModel.SetValue("dispatchable", issue.Dispatchable, true);
         issueModel.SetValue("identifier", issue.Identifier, true);
         issueModel.SetValue("title", issue.Title, true);
         issueModel.SetValue("description", issue.Description, true);

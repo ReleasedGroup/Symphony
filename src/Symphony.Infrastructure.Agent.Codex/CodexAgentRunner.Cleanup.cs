@@ -12,7 +12,7 @@ public sealed partial class CodexAgentRunner
         var query = request.TrackerQuery!;
         var expiry = now.AddMilliseconds(request.TimeoutMs).ToUnixTimeSeconds();
         var payload = string.Join('\n', "symphony-cleanup-v1", $"{query.Owner}/{query.Repo}", request.CleanupReview!.BaseBranch,
-            WorkspacePathSafety.SanitizeIssueIdentifier(request.IssueIdentifier), expiry.ToString(System.Globalization.CultureInfo.InvariantCulture));
+            request.IssueIdentifier.TrimStart('#'), expiry.ToString(System.Globalization.CultureInfo.InvariantCulture));
         var mac = HMACSHA256.HashData(Encoding.UTF8.GetBytes(query.ApiKey), Encoding.UTF8.GetBytes(payload));
         return $"{expiry}.{Convert.ToHexStringLower(mac)}";
     }

@@ -8,6 +8,32 @@ namespace Symphony.Integration.Tests;
 
 public sealed partial class WorkspaceManagerTests
 {
+    [Fact]
+    [Trait("Spec", "17.2")]
+    public async Task WorkspaceKeysArePortableAndLegacyOrCollidingTreesStayIsolated()
+    {
+        string[] names = ["ABC", "abc", "A/B", "A:B", "A_B", "A B", " abc ", "CON", "nul.txt", "aux.", "é", "#1", "1", new string('x', 300)];
+        var keys = names.Select(WorkspacePathSafety.SanitizeIssueIdentifier).ToArray();
+        Assert.Equal("_12-73c5e1a8cda06afb76aab13b", WorkspacePathSafety.SanitizeIssueIdentifier("#12"));
+        Assert.Equal(keys.Length, keys.Distinct(StringComparer.OrdinalIgnoreCase).Count());
+        Assert.Equal(keys, names.Select(WorkspacePathSafety.SanitizeIssueIdentifier));
+        Assert.All(keys, key => Assert.Matches("^_[a-z0-9._-]{0,80}-[a-f0-9]{24}$", key));
+        Assert.NotEqual(keys[0], WorkspacePathSafety.SanitizeIssueIdentifier(keys[0]));
+        var root = Directory.CreateTempSubdirectory("symphony-identity-").FullName;
+        try
+        {
+            var trees = Path.Combine(root, "trees");
+            var legacy = Directory.CreateDirectory(Path.Combine(trees, "a_b"));
+            var sibling = Directory.CreateDirectory(Path.Combine(trees, keys[2]));
+            var manager = new GitWorktreeWorkspaceManager(new NoOpWorkspaceHookRunner(), NullLogger<GitWorktreeWorkspaceManager>.Instance);
+            var result = await manager.CleanupIssueWorkspaceAsync(new("A:B", root, Path.Combine(root, "repo"), trees, null, 1000));
+            Assert.False(result.RemovedNow);
+            Assert.True(Directory.Exists(legacy.FullName));
+            Assert.True(Directory.Exists(sibling.FullName));
+        }
+        finally { TryDeleteDirectory(root); }
+    }
+
     [Theory]
     [InlineData("clean")]
     [InlineData("dirty")]
@@ -24,7 +50,7 @@ public sealed partial class WorkspaceManagerTests
         {
             var repo = Path.Combine(root, "repo");
             var trees = Directory.CreateDirectory(Path.Combine(root, "trees")).FullName;
-            var workspace = Path.Combine(trees, "1");
+            var workspace = Path.Combine(trees, WorkspacePathSafety.SanitizeIssueIdentifier("#1"));
             var sentinel = Path.Combine(outside, "keep.txt");
             await File.WriteAllTextAsync(sentinel, "keep");
             await RunGitAsync(root, ["init", repo]);
@@ -86,7 +112,7 @@ public sealed partial class WorkspaceManagerTests
     public async Task Cleanup_ShouldPreserveNewOrModifiedWorkAfterPartialRemoval(bool addedFile)
     {
         var root = Directory.CreateTempSubdirectory("symphony-changed-remnant-").FullName;
-        var tree = Directory.CreateDirectory(Path.Combine(root, "trees", "1")).FullName;
+        var tree = Directory.CreateDirectory(Path.Combine(root, "trees", WorkspacePathSafety.SanitizeIssueIdentifier("#1"))).FullName;
         try
         {
             await File.WriteAllTextAsync(Path.Combine(tree, "old.txt"), "original");
@@ -109,7 +135,7 @@ public sealed partial class WorkspaceManagerTests
     public async Task Cleanup_ShouldNotRunHookForInvalidOwnershipMarker()
     {
         var root = Directory.CreateTempSubdirectory("symphony-marker-").FullName;
-        var tree = Directory.CreateDirectory(Path.Combine(root, "trees", "1")).FullName;
+        var tree = Directory.CreateDirectory(Path.Combine(root, "trees", WorkspacePathSafety.SanitizeIssueIdentifier("#1"))).FullName;
         try
         {
             await File.WriteAllTextAsync(tree + ".symphony-cleanup", "different workspace");
@@ -130,7 +156,7 @@ public sealed partial class WorkspaceManagerTests
     public async Task Cleanup_ShouldPreserveUnknownDirectory()
     {
         var root = Directory.CreateTempSubdirectory("symphony-unknown-").FullName;
-        var tree = Directory.CreateDirectory(Path.Combine(root, "trees", "1")).FullName;
+        var tree = Directory.CreateDirectory(Path.Combine(root, "trees", WorkspacePathSafety.SanitizeIssueIdentifier("#1"))).FullName;
         try
         {
             await File.WriteAllTextAsync(Path.Combine(tree, "user.txt"), "keep");
@@ -151,7 +177,7 @@ public sealed partial class WorkspaceManagerTests
         var root = Directory.CreateTempSubdirectory("symphony-junction-").FullName;
         var outside = Directory.CreateTempSubdirectory("symphony-outside-").FullName;
         var trees = Directory.CreateDirectory(Path.Combine(root, "trees")).FullName;
-        var link = Path.Combine(trees, "1");
+        var link = Path.Combine(trees, WorkspacePathSafety.SanitizeIssueIdentifier("#1"));
         try
         {
             await File.WriteAllTextAsync(Path.Combine(outside, "keep.txt"), "keep");
@@ -196,7 +222,7 @@ public sealed partial class WorkspaceManagerTests
     {
         if (!OperatingSystem.IsWindows()) return;
         var root = Directory.CreateTempSubdirectory("symphony-lock-").FullName;
-        var tree = Directory.CreateDirectory(Path.Combine(root, "trees", "1")).FullName;
+        var tree = Directory.CreateDirectory(Path.Combine(root, "trees", WorkspacePathSafety.SanitizeIssueIdentifier("#1"))).FullName;
         try
         {
             // Model a verified worktree partially removed by a previous cleanup attempt.
@@ -221,7 +247,7 @@ public sealed partial class WorkspaceManagerTests
     {
         if (!OperatingSystem.IsWindows()) return;
         var root = Directory.CreateTempSubdirectory("symphony-lock-").FullName;
-        var tree = Directory.CreateDirectory(Path.Combine(root, "trees", "1")).FullName;
+        var tree = Directory.CreateDirectory(Path.Combine(root, "trees", WorkspacePathSafety.SanitizeIssueIdentifier("#1"))).FullName;
         try
         {
             var file = Path.Combine(tree, "locked.txt");
@@ -277,14 +303,14 @@ public sealed partial class WorkspaceManagerTests
             Assert.True(first.CreatedNow);
             Assert.True(Directory.Exists(sharedClonePath));
             Assert.True(Directory.Exists(first.WorkspacePath));
-            Assert.Equal("symphony/101", first.BranchName);
+            Assert.Equal("symphony/" + WorkspacePathSafety.SanitizeIssueIdentifier("#101"), first.BranchName);
 
             var currentBranch = await RunGitAsync(first.WorkspacePath, ["rev-parse", "--abbrev-ref", "HEAD"]);
-            Assert.Equal("symphony/101", currentBranch.Stdout.Trim());
+            Assert.Equal(first.BranchName, currentBranch.Stdout.Trim());
 
             var upstreamRemote = await RunGitAsync(
                 sharedClonePath,
-                ["config", "--get", "branch.symphony/101.remote"],
+                ["config", "--get", $"branch.{first.BranchName}.remote"],
                 throwOnNonZeroExitCode: false);
             Assert.Equal(1, upstreamRemote.ExitCode);
             Assert.True(string.IsNullOrWhiteSpace(upstreamRemote.Stdout));
@@ -481,7 +507,7 @@ public sealed partial class WorkspaceManagerTests
             await RunGitAsync(prepare.WorkspacePath, ["add", "unpublished.txt"]);
             await RunGitAsync(prepare.WorkspacePath, ["commit", "-m", "unpublished work"]);
 
-            var copied = Directory.CreateDirectory(Path.Combine(worktreesRoot, "102")).FullName;
+            var copied = Directory.CreateDirectory(Path.Combine(worktreesRoot, WorkspacePathSafety.SanitizeIssueIdentifier("#102"))).FullName;
             File.Copy(Path.Combine(prepare.WorkspacePath, ".git"), Path.Combine(copied, ".git"));
             await Assert.ThrowsAsync<InvalidOperationException>(() => manager.CleanupIssueWorkspaceAsync(
                 new WorkspaceCleanupRequest("#102", workspaceRoot, sharedClonePath, worktreesRoot, "echo cleanup", 1000)));
@@ -518,7 +544,7 @@ public sealed partial class WorkspaceManagerTests
         var workspaceRoot = Path.Combine(tempRoot, "workspaces");
         var sharedClonePath = Path.Combine(workspaceRoot, "repo");
         var worktreesRoot = Path.Combine(workspaceRoot, "worktrees");
-        var collidingPath = Path.Combine(worktreesRoot, "issue_101");
+        var collidingPath = Path.Combine(worktreesRoot, WorkspacePathSafety.SanitizeIssueIdentifier("issue 101"));
 
         try
         {

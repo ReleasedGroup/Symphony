@@ -75,7 +75,7 @@ public sealed class WorkspaceCleanupWorker(IServiceScopeFactory scopes, RefreshS
             var instructions = await WorkerInstructionsAsync(services, db, workflow, ticket, ct);
             var request = new AgentRunRequest(ticket.IssueId, ticket.Identifier, "Recover leftover issue changes", inspection.WorkspacePath,
                 Prompt(ticket, review, previous, instructions), codex.Command, codex.TurnTimeoutMs, 1, "never", codex.ThreadSandbox, codex.TurnSandboxPolicy,
-                codex.ReadTimeoutMs, query, AllowGitHubGraphQlTool: !marketplace, YieldForMarketplaceMerge: marketplace) { CleanupReview = review };
+                codex.ReadTimeoutMs, query, AllowProviderTools: !marketplace, YieldForMarketplaceMerge: marketplace) { CleanupReview = review };
             string? answerText = null;
             var result = await services.GetRequiredService<IAgentRunner>().RunIssueAsync(request, (update, _) =>
             {
@@ -94,7 +94,7 @@ public sealed class WorkspaceCleanupWorker(IServiceScopeFactory scopes, RefreshS
                 ? new CleanupAnswer("pending", result.WaitingForPullRequestChecks ? "The pull request is awaiting checks or resolution." :
                     $"Codex recovery failed ({result.ErrorCode ?? "process_failed"}).", null)
                 : CleanupAnswer.Parse(codex.Command.Contains("app-server", StringComparison.OrdinalIgnoreCase) ? answerText : result.Stdout);
-            if (answer.PullRequest is { } pr && !await CleanupAnswer.VerifyMergeAsync(services.GetRequiredService<ITrackerClient>(), query, ticket, pr, ct))
+            if (answer.PullRequest is { } pr && !await CleanupAnswer.VerifyMergeAsync(services.GetServices<ITrackerClient>().ResolveTracker(query.Kind), query, ticket, pr, ct))
                 answer = new("pending", $"GitHub has not confirmed that PR #{pr} merged this issue's work into {settings.BaseBranch}.", null);
             var now = clock.GetUtcNow();
             if (await EligibleWorkflowAsync(services, ticket, ct) is null) return;
@@ -150,7 +150,7 @@ public sealed class WorkspaceCleanupWorker(IServiceScopeFactory scopes, RefreshS
         var workflow = await services.GetRequiredService<IWorkflowDefinitionProvider>().GetCurrentAsync(ct);
         var settings = workflow.Runtime;
         if (settings.Workspace != ticket.Workspace || settings.Workspace.CleanupDryRun || settings.Workspace.CleanupMode == "retain" ||
-            settings.Tracker.Owner != ticket.Owner || settings.Tracker.Repo != ticket.Repository ||
+            settings.Tracker.Kind != "github" || settings.Tracker.Owner != ticket.Owner || settings.Tracker.Repo != ticket.Repository ||
             !(await services.GetRequiredService<ManagedControlService>().GetDispatchDecisionAsync(ct)).Allowed)
             return null;
         var db = services.GetRequiredService<SymphonyDbContext>();
@@ -159,11 +159,11 @@ public sealed class WorkspaceCleanupWorker(IServiceScopeFactory scopes, RefreshS
             await db.Runs.AsNoTracking().AnyAsync(row => row.IssueId == ticket.IssueId && row.Status == RunStatusNames.Running, ct))
             return null;
         var query = OrchestrationTickService.BuildTrackerQuery(workflow, WorkflowDispatchPreflightValidator.ValidateAndResolveApiKey(workflow));
-        var states = await services.GetRequiredService<ITrackerClient>().FetchIssueStatesByIdsAsync(query, [ticket.IssueId], ct);
+        var states = await services.GetServices<ITrackerClient>().ResolveTracker(query.Kind).RefreshAsync(query, [ticket.IssueId], ct);
         var state = states.SingleOrDefault(row => row.Id == ticket.IssueId);
-        if (state is null) return null;
+        if (state is null || state.Identifier != ticket.Identifier) return null;
         var terminal = OrchestrationTickService.MatchesTerminalState(state.State, settings.Tracker.TerminalStates);
-        return terminal || settings.Workspace.CleanupMode == "ineligible" && !state.IsExecutionEligible(settings.Tracker.ActiveStates) ? workflow : null;
+        return terminal || settings.Workspace.CleanupMode == "ineligible" && !settings.Tracker.Allows(state) ? workflow : null;
     }
 
     private static async Task<string> WorkerInstructionsAsync(IServiceProvider services, SymphonyDbContext db, WorkflowDefinition workflow,
@@ -187,7 +187,7 @@ public sealed class WorkspaceCleanupWorker(IServiceScopeFactory scopes, RefreshS
         Use workspace_cleanup_evidence with offset 0 and subsequent offsets for the complete Git evidence. Read untracked files in the assigned worktree.
         Compare changes with the current base and merged PRs. Preserve useful issue-related work. Resolve conflicts and run relevant checks.
         Resume an existing issue-owned PR when possible. If it was closed or merged, publish a follow-up into the configured base,
-        using a symphony/issue-{WorkspacePathSafety.SanitizeIssueIdentifier(ticket.Identifier)}- branch and referencing the original issue.
+        using a symphony/issue-{ticket.Identifier.TrimStart('#')}- branch and referencing the original issue.
         On Marketplace use github_resume_work, github_pull_request, github_check_logs and github_propose. Reuse request keys on retry.
         Leave the original checkout intact for Symphony to remove. Publish via the GitHub tools or an independent branch/worktree.
         Never reopen the issue, force-push, bypass checks, or discard useful changes to get around a pending or failed merge.
