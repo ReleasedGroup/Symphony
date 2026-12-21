@@ -113,8 +113,6 @@ public sealed partial class OrchestrationTickServiceTests
             var run = await harness.DbContext.Runs.SingleAsync();
             var attempt = await harness.DbContext.RunAttempts.SingleAsync();
             var leaseName = WorkerLeaseNames.ForAttempt(run.Id, attempt.Id);
-            var initialExpiry = DateTimeOffset.UtcNow.AddSeconds(3);
-            await harness.InsertLeaseAsync(leaseName, "instance-2", initialExpiry);
             var runner = new WaitingForStopRunner();
             var hooks = new BlockingFinalizationHook();
             var builder = Microsoft.Extensions.Hosting.Host.CreateApplicationBuilder();
@@ -129,10 +127,14 @@ public sealed partial class OrchestrationTickServiceTests
             builder.Services.AddSingleton<IAgentRunner>(runner);
             builder.Services.AddSingleton<IssueExecutionCoordinator>();
             using var host = builder.Build();
-            var committed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-            var request = new IssueExecutionRequest(run.Id, attempt.Id, "instance-2", null,
-                BuildIssue("issue-1", "#1", "Open", null), workflow, TimeSpan.FromSeconds(3), committed.Task);
             var coordinator = host.Services.GetRequiredService<IssueExecutionCoordinator>();
+            var committed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var ttl = TimeSpan.FromSeconds(9);
+            var request = new IssueExecutionRequest(run.Id, attempt.Id, "instance-2", null,
+                BuildIssue("issue-1", "#1", "Open", null), workflow, ttl, committed.Task);
+            // Start the lease after host initialization so slow CI setup cannot consume it.
+            var initialExpiry = DateTimeOffset.UtcNow + ttl;
+            await harness.InsertLeaseAsync(leaseName, "instance-2", initialExpiry);
             Assert.True(await coordinator.TryStartAsync(request));
             try
             {

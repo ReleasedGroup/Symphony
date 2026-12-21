@@ -1,4 +1,7 @@
 <Solution>
+  <Folder Name="/deploy/">
+    <Project Path="deploy/azure-marketplace/DocsHeadingWorker/DocsHeadingWorker.csproj" />
+  </Folder>
   <Folder Name="/src/">
     <Project Path="src/Symphony.Core/Symphony.Core.csproj" />
     <Project Path="src/Symphony.Host/Symphony.Host.csproj" />

@@ -1688,7 +1688,6 @@ public sealed partial class CodexAgentRunner(
     private ProcessStartInfo BuildWorkerStartInfo(AgentRunRequest request)
     {
         var info = BuildProcessStartInfo(request.Command, request.WorkspacePath);
-        info.Environment.Remove("SYMPHONY_CLEANUP_GRANT");
         // Use ProcessStartInfo's native environment comparer (case insensitive on Windows).
         // Strip all installed adapters' aliases, even for a worker without tracker tools.
         foreach (var name in adapters.SelectMany(adapter => adapter.AuthenticationEnvironmentNames)
@@ -1710,6 +1709,10 @@ public sealed partial class CodexAgentRunner(
         };
 
         if (configureWorker && IsLikelyAppServerCommand(command)) CodexAccountProfile.ForService().ConfigureWorker(startInfo);
+
+        // Offline workers and account/model probes can launch without any tracker registrations.
+        startInfo.Environment.Remove("SYMPHONY_CLEANUP_GRANT");
+        foreach (var name in IGitHubTrackerClient.CredentialNames) startInfo.Environment.Remove(name);
 
         if (RuntimeInformation.IsOSPlatform(OSPlatform.Windows))
         {
