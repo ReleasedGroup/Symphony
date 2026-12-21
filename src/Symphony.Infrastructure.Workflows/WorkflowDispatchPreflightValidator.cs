@@ -3,7 +3,7 @@ using Symphony.Infrastructure.Workflows.Models;
 namespace Symphony.Infrastructure.Workflows;
 
 /// <summary>
-/// Validates the workflow settings required to poll GitHub and launch future agent runs.
+/// Validates the workflow settings required to poll the tracker and launch future agent runs.
 /// </summary>
 public static class WorkflowDispatchPreflightValidator
 {
@@ -14,36 +14,15 @@ public static class WorkflowDispatchPreflightValidator
     {
         ArgumentNullException.ThrowIfNull(workflowDefinition);
 
-        if (!string.Equals(workflowDefinition.Runtime.Tracker.Kind, "github", StringComparison.OrdinalIgnoreCase))
-        {
-            throw new WorkflowLoadException(
-                "unsupported_tracker_kind",
-                $"Unsupported tracker.kind '{workflowDefinition.Runtime.Tracker.Kind}'. Expected 'github'.");
-        }
-
-        var apiKey = WorkflowValueResolver.ResolveApiKey(workflowDefinition.Runtime.Tracker.ApiKey);
-        if (string.IsNullOrWhiteSpace(apiKey))
-        {
-            throw new WorkflowLoadException(
-                "missing_tracker_api_key",
-                "tracker.api_key is required after environment resolution.");
-        }
-
-        if (string.IsNullOrWhiteSpace(workflowDefinition.Runtime.Tracker.Owner))
-        {
-            throw new WorkflowLoadException("missing_tracker_owner", "tracker.owner is required.");
-        }
-
-        if (string.IsNullOrWhiteSpace(workflowDefinition.Runtime.Tracker.Repo))
-        {
-            throw new WorkflowLoadException("missing_tracker_repo", "tracker.repo is required.");
-        }
+        var tracker = workflowDefinition.Runtime.Tracker;
+        if (!string.Equals(tracker.Kind, tracker.Profile.Kind, StringComparison.OrdinalIgnoreCase))
+            throw new WorkflowLoadException("unsupported_tracker_kind", "Tracker profile does not match tracker.kind.");
 
         if (string.IsNullOrWhiteSpace(workflowDefinition.Runtime.Codex.Command))
         {
             throw new WorkflowLoadException("invalid_codex_command", "codex.command must be non-empty.");
         }
 
-        return apiKey;
+        return tracker.Profile.ResolveCredential(tracker);
     }
 }

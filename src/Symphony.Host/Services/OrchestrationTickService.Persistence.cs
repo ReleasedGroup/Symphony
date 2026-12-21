@@ -1,3 +1,4 @@
+using Symphony.Core.Abstractions;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
@@ -30,7 +31,7 @@ public sealed partial class OrchestrationTickService
         IReadOnlyList<NormalizedIssue> terminalIssues;
         try
         {
-            terminalIssues = await trackerClient.FetchIssuesByStatesAsync(query, terminalStates, cancellationToken);
+            terminalIssues = await trackerClients.ResolveTracker(workflowDefinition.Runtime.Tracker.Kind).FetchIssuesByStatesAsync(query, terminalStates, cancellationToken);
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
@@ -53,9 +54,9 @@ public sealed partial class OrchestrationTickService
             .Union(dbContext.DispatchClaims.Select(claim => claim.IssueId))
             .Union(dbContext.RetryQueue.Select(retry => retry.IssueId))
             .Union(dbContext.EventLog.Where(entry => entry.IssueId != null).Select(entry => entry.IssueId!))
-            .ToListAsync(cancellationToken)).ToHashSet(StringComparer.OrdinalIgnoreCase);
+            .ToListAsync(cancellationToken)).ToHashSet(StringComparer.Ordinal);
         var retainedIdentifiers = (await dbContext.EventLog.Where(entry => entry.IssueIdentifier != null)
-            .Select(entry => entry.IssueIdentifier!).Distinct().ToListAsync(cancellationToken)).ToHashSet(StringComparer.OrdinalIgnoreCase);
+            .Select(entry => entry.IssueIdentifier!).Distinct().ToListAsync(cancellationToken)).ToHashSet(StringComparer.Ordinal);
 
         foreach (var issue in terminalIssues)
         {
@@ -83,7 +84,7 @@ public sealed partial class OrchestrationTickService
     private async Task PersistWorkflowSnapshotAsync(WorkflowDefinition workflowDefinition, CancellationToken cancellationToken)
     {
         var runtimeJson = JsonSerializer.Serialize(workflowDefinition.Runtime);
-        var configHash = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(runtimeJson)));
+        var configHash = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(runtimeJson + workflowDefinition.ContentRevision)));
 
         var latestSnapshot = await dbContext.WorkflowSnapshots
             .OrderByDescending(snapshot => snapshot.Id)
@@ -164,7 +165,7 @@ public sealed partial class OrchestrationTickService
             return;
         }
 
-        var refreshedStates = await TryFetchIssueStatesByIdsAsync(
+        var refreshedStates = await TryFetchIssuesByIdsAsync(
             workflowDefinition,
             apiKey,
             trackedIssues.Select(issue => issue.IssueId).Distinct().ToList(),
@@ -175,14 +176,14 @@ public sealed partial class OrchestrationTickService
             return;
         }
 
-        var refreshedById = refreshedStates.ToDictionary(state => state.Id, StringComparer.OrdinalIgnoreCase);
-        var cachedById = cachedIssues.ToDictionary(issue => issue.IssueId, StringComparer.OrdinalIgnoreCase);
+        var refreshedById = refreshedStates.ToDictionary(state => state.Id, StringComparer.Ordinal);
+        var cachedById = cachedIssues.ToDictionary(issue => issue.IssueId, StringComparer.Ordinal);
         var cleanupIssueIds = (await dbContext.DispatchClaims.Where(claim => claim.Status == "cleanup")
-            .Select(claim => claim.IssueId).ToListAsync(cancellationToken)).ToHashSet(StringComparer.OrdinalIgnoreCase);
+            .Select(claim => claim.IssueId).ToListAsync(cancellationToken)).ToHashSet(StringComparer.Ordinal);
         var hasChanges = false;
         var refreshedAtUtc = timeProvider.GetUtcNow();
 
-        foreach (var trackedGroup in trackedIssues.GroupBy(issue => issue.IssueId, StringComparer.OrdinalIgnoreCase))
+        foreach (var trackedGroup in trackedIssues.GroupBy(issue => issue.IssueId, StringComparer.Ordinal))
         {
             var issueId = trackedGroup.Key;
             if (!refreshedById.TryGetValue(issueId, out var refreshedState))
@@ -202,21 +203,19 @@ public sealed partial class OrchestrationTickService
                 hasChanges = true;
             }
 
-            if (isTerminal || !refreshedState.IsExecutionEligible(workflowDefinition.Runtime.Tracker.ActiveStates))
+            if (isTerminal || !workflowDefinition.Runtime.Tracker.Allows(refreshedState))
             {
-                var identifier = refreshedState.Identifier ?? trackedGroup
-                    .Select(issue => issue.Identifier).FirstOrDefault(value => !string.IsNullOrWhiteSpace(value));
-                if (string.IsNullOrWhiteSpace(identifier))
+                var identifier = refreshedState.Identifier;
+                if (trackedGroup.Any(row => !string.IsNullOrWhiteSpace(row.Identifier) && row.Identifier != identifier))
                 {
-                    // Never invent a workspace path from an opaque GitHub node ID.
-                    logger.LogWarning("terminal_issue_cleanup_deferred: tracker identifier missing for {IssueId}.", issueId);
+                    logger.LogWarning("Cleanup deferred for {IssueId} because the tracker identifier changed.", issueId);
                     continue;
                 }
 
                 await CleanupTerminalIssueAsync(issueId, identifier, workflowDefinition, instanceId, cancellationToken);
             }
             else if (cleanupIssueIds.Contains(issueId) &&
-                refreshedState.IsExecutionEligible(workflowDefinition.Runtime.Tracker.ActiveStates))
+                workflowDefinition.Runtime.Tracker.Allows(refreshedState))
             {
                 await ReleaseReopenedCleanupReservationAsync(issueId, instanceId, cancellationToken);
             }
@@ -275,7 +274,7 @@ public sealed partial class OrchestrationTickService
         return false;
     }
 
-    private async Task<IReadOnlyList<IssueStateSnapshot>?> TryFetchIssueStatesByIdsAsync(
+    private async Task<IReadOnlyList<NormalizedIssue>?> TryFetchIssuesByIdsAsync(
         WorkflowDefinition workflowDefinition,
         string apiKey,
         IReadOnlyList<string> issueIds,
@@ -289,10 +288,8 @@ public sealed partial class OrchestrationTickService
 
         try
         {
-            return await trackerClient.FetchIssueStatesByIdsAsync(
-                BuildTrackerQuery(workflowDefinition, apiKey),
-                issueIds,
-                cancellationToken);
+            var adapter = trackerClients.ResolveTracker(workflowDefinition.Runtime.Tracker.Kind);
+            return await adapter.RefreshAsync(BuildTrackerQuery(workflowDefinition, apiKey), issueIds, cancellationToken);
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
@@ -329,14 +326,16 @@ public sealed partial class OrchestrationTickService
 
     internal static TrackerQuery BuildTrackerQuery(WorkflowDefinition workflowDefinition, string apiKey)
     {
-        return new TrackerQuery(
-            workflowDefinition.Runtime.Tracker.Endpoint,
-            apiKey,
-            workflowDefinition.Runtime.Tracker.Owner,
-            workflowDefinition.Runtime.Tracker.Repo,
-            workflowDefinition.Runtime.Tracker.ActiveStates,
-            workflowDefinition.Runtime.Tracker.Labels,
-            workflowDefinition.Runtime.Tracker.Milestone,
-            workflowDefinition.Runtime.Tracker.IncludePullRequests);
+        var settings = workflowDefinition.Runtime.Tracker;
+        return new TrackerQuery(settings.Endpoint, apiKey, settings.Owner, settings.Repo,
+            settings.ActiveStates, settings.Labels, settings.Milestone, settings.IncludePullRequests)
+        {
+            Kind = settings.Kind,
+            TerminalStates = settings.TerminalStates,
+            Provider = settings.Provider,
+            SecretEnvironmentNames = settings.Profile.SecretReferences(settings)
+                .Where(reference => reference.Trim().StartsWith('$'))
+                .Select(reference => reference.Trim()[1..].Trim()).Where(name => name.Length != 0).ToArray()
+        };
     }
 }

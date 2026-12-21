@@ -226,7 +226,8 @@ public sealed partial class OrchestrationTickServiceTests
     public async Task TerminalCleanup_ShouldRemoveAllCorrelatedHistoryAndPreserveGlobalAccounting()
     {
         await using var harness = await TestHarness.CreateAsync(BuildWorkflowDefinition(1),
-            new FakeTrackerClient([], new Dictionary<string, string> { ["closed"] = "Closed", ["open"] = "Open" }),
+            new FakeTrackerClient([], new Dictionary<string, string> { ["closed"] = "Closed", ["open"] = "Open" },
+                identifiersById: new Dictionary<string, string> { ["closed"] = "#1", ["open"] = "#10" }),
             new FakeIssueExecutionCoordinator(FakeDispatchOutcome.LeaveRunning));
         await harness.InsertIssueCacheAsync("closed", "#1", "Open");
         await harness.InsertRetryingRunAsync("closed", "#1", "Open", "instance-1", 100, 50, 150);
@@ -387,7 +388,7 @@ public sealed partial class OrchestrationTickServiceTests
     public async Task FailedStartupCleanupOfUntrackedWorkspace_ShouldBeRetriedDuringPolling(bool throws)
     {
         var root = Directory.CreateTempSubdirectory("symphony-discovery-").FullName;
-        Directory.CreateDirectory(Path.Combine(root, "1"));
+        Directory.CreateDirectory(Path.Combine(root, WorkspacePathSafety.SanitizeIssueIdentifier("#1")));
         var workflow = BuildWorkflowDefinition(1);
         workflow = workflow with { Runtime = workflow.Runtime with
         {
@@ -404,7 +405,7 @@ public sealed partial class OrchestrationTickServiceTests
         harness.WorkspaceManager.CleanupException = null;
         harness.WorkspaceManager.WorkspaceRemains = false;
         // The fake successful removal represents the path disappearing too.
-        Directory.Delete(Path.Combine(root, "1"));
+        Directory.Delete(Path.Combine(root, WorkspacePathSafety.SanitizeIssueIdentifier("#1")));
         await CreateManagedControl(harness.DbContext).SetPausedAsync(true, CancellationToken.None);
         await harness.Service.RunTickAsync(CancellationToken.None);
         Assert.Empty(await harness.DbContext.IssueCache.ToListAsync());

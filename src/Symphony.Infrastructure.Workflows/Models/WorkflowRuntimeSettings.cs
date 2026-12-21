@@ -12,14 +12,22 @@ public sealed record WorkflowRuntimeSettings(
 public sealed record WorkflowTrackerSettings(
     string Kind,
     string Endpoint,
-    string ApiKey,
+    [property: System.Text.Json.Serialization.JsonIgnore] string ApiKey,
     string Owner,
     string Repo,
     string? Milestone,
     bool IncludePullRequests,
     IReadOnlyList<string> Labels,
     IReadOnlyList<string> ActiveStates,
-    IReadOnlyList<string> TerminalStates);
+    IReadOnlyList<string> TerminalStates)
+{
+    [System.Text.Json.Serialization.JsonIgnore]
+    public ITrackerProfile Profile { get; init; } = GitHubProfile.Instance;
+    [System.Text.Json.Serialization.JsonIgnore]
+    public IReadOnlyDictionary<string, object?> Provider { get; init; } = new Dictionary<string, object?>();
+    public bool Allows(Symphony.Core.Models.NormalizedIssue issue) =>
+        issue.IsExecutionEligible(ActiveStates, Labels, TerminalStates);
+}
 
 public sealed record WorkflowPollingSettings(int IntervalMs);
 

@@ -14,7 +14,7 @@ public sealed record AgentRunRequest(
     string TurnSandboxPolicy,
     int ReadTimeoutMs,
     TrackerQuery? TrackerQuery = null,
-    bool AllowGitHubGraphQlTool = true,
+    bool AllowProviderTools = true,
     bool YieldForMarketplaceMerge = false)
 {
     public Func<CancellationToken, Task<WorkspaceBaseRefreshResult>>? RefreshWorkspaceBaseAsync { get; init; }

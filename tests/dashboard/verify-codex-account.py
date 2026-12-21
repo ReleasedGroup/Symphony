@@ -3,7 +3,7 @@ import asyncio
 from importlib import import_module
 import json
 from pathlib import Path
-import shlex
+import os
 import shutil
 import tempfile
 from urllib.error import HTTPError
@@ -140,7 +140,6 @@ if __name__ == "__main__":
         cli = root / "codex"
         cli.write_text(CLI)
         cli.chmod(0o700)
-        shell = root / "test-path"
-        shell.write_text("export PATH=" + shlex.quote(tmp) + ':"$PATH"\n')
-        with host({"BASH_ENV": str(shell), "FIXTURE_CONTROL": tmp, "OPENAI_API_KEY": "disposable-fixture"}) as base:
+        path = tmp + os.pathsep + os.environ["PATH"]
+        with host({"PATH": path, "FIXTURE_CONTROL": tmp, "OPENAI_API_KEY": "disposable-fixture"}) as base:
             asyncio.run(verify(base, root))

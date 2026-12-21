@@ -12,6 +12,14 @@ internal sealed class IssueAttachments(GitHubAttachmentClient github)
 {
     private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web);
 
+    internal static void Cleanup(Symphony.Infrastructure.Workflows.Models.WorkflowRuntimeSettings settings, string identifier)
+    {
+        var tracker = settings.Tracker;
+        if (tracker.Kind == "github" && IssueNumber(identifier, out var number) &&
+            AttachmentScope.ForIssue(tracker.Endpoint, tracker.Owner, tracker.Repo, number, settings.Workspace.Root) is { } scope)
+            IssueAttachmentStore.Cleanup(scope);
+    }
+
     internal static bool IssueNumber(string identifier, out int number) =>
         int.TryParse(identifier.TrimStart('#'), NumberStyles.None, CultureInfo.InvariantCulture, out number) && number > 0;
 
@@ -127,6 +135,7 @@ internal sealed class IssueAttachments(GitHubAttachmentClient github)
         {
             var workflow = await ctx.RequestServices.GetRequiredService<IWorkflowDefinitionProvider>().GetCurrentAsync(ct);
             var options = workflow.Runtime.Tracker;
+            if (options.Kind != "github") return Fail(404, "Attachments require the GitHub adapter.");
             var token = WorkflowDispatchPreflightValidator.ValidateAndResolveApiKey(workflow);
             var scope = AttachmentScope.Create(options.Endpoint, options.Owner, options.Repo, number, workflow.Runtime.Workspace.Root);
             var service = ctx.RequestServices.GetRequiredService<IssueAttachments>();

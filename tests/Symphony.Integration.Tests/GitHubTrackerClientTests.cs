@@ -7,6 +7,24 @@ namespace Symphony.Integration.Tests;
 
 public sealed class GitHubTrackerClientTests
 {
+    [Fact]
+    [Trait("Spec", "17.3")]
+    public async Task RefreshDistinguishesMissingAndMalformedNodes()
+    {
+        var query = new TrackerQuery("https://example.invalid/graphql", "fixture", "org", "repo", ["Open"], [], null);
+        using var http = new HttpClient(new StaticJsonHandler("""{"data":{"nodes":[null]}}"""));
+        Assert.Empty(await new GitHubTrackerClient(http).FetchIssuesByIdsAsync(query, ["opaque"]));
+        using var broken = new HttpClient(new StaticJsonHandler("""
+            {"data":{"nodes":[{"id":"opaque","number":1,"title":"Fixture",
+              "repository":{"owner":{"login":"org"},"name":"repo"}}]}}
+            """));
+        var client = new GitHubTrackerClient(broken);
+        Assert.Empty(await client.FetchIssuesByIdsAsync(query, []));
+        Assert.Empty(await client.FetchIssuesByStatesAsync(query, []));
+        var error = await Assert.ThrowsAsync<GitHubTrackerException>(() => client.FetchIssuesByIdsAsync(query, ["opaque"]));
+        Assert.Equal("github_invalid_issue", error.Code);
+    }
+
     [Theory]
     [InlineData("symphony-test", "Sprint 1", true)]
     [InlineData("SYMPHONY-TEST", "7", true)]
@@ -15,11 +33,11 @@ public sealed class GitHubTrackerClientTests
     [InlineData("symphony-test", "Sprint 2", false)]
     [InlineData("", null, true)]
     [Trait("Spec", "17.3")]
-    public async Task FetchIssueStatesByIdsAsync_ShouldApplyCandidateLabelAndMilestoneSemantics(
+    public async Task FetchIssuesByIdsAsync_ShouldApplyCandidateLabelAndMilestoneSemantics(
         string labels, string? milestone, bool expected)
     {
         const string payload = """
-            {"data":{"nodes":[{"id":"I_1","state":"OPEN",
+            {"data":{"nodes":[{"id":"I_1","number":1,"title":"Fixture","state":"OPEN",
               "repository":{"name":"symphony","owner":{"login":"released"}},
               "labels":{"nodes":[{"name":"symphony-test"}]},
               "milestone":{"title":"Sprint 1","number":7}}]}}
@@ -29,10 +47,10 @@ public sealed class GitHubTrackerClientTests
         var query = new TrackerQuery("https://api.github.com/graphql", "token", "released", "symphony",
             ["Open"], labels.Split(',', StringSplitOptions.RemoveEmptyEntries), milestone);
 
-        var snapshot = Assert.Single(await client.FetchIssueStatesByIdsAsync(query, ["I_1"]));
+        var snapshot = Assert.Single(await client.FetchIssuesByIdsAsync(query, ["I_1"]));
 
         Assert.Equal("Open", snapshot.State);
-        Assert.Equal(expected, snapshot.MatchesCandidateFilters);
+        Assert.Equal(expected, snapshot.IsExecutionEligible(query.ActiveStates, query.Labels, query.TerminalStates));
     }
 
     [Fact]
@@ -322,7 +340,7 @@ public sealed class GitHubTrackerClientTests
     }
 
     [Fact]
-    public async Task FetchIssueStatesByIdsAsync_ShouldReturnOnlyScopedIssueStates()
+    public async Task FetchIssuesByIdsAsync_ShouldReturnOnlyScopedIssueStates()
     {
         const string payload = """
             {
@@ -330,7 +348,7 @@ public sealed class GitHubTrackerClientTests
                 "nodes": [
                   {
                     "id": "I_100",
-                    "number": 100,
+                    "number": 100, "title": "Fixture",
                     "state": "OPEN",
                     "repository": {
                       "name": "symphony",
@@ -339,7 +357,7 @@ public sealed class GitHubTrackerClientTests
                   },
                   {
                     "id": "I_200",
-                    "number": 200,
+                    "number": 200, "title": "Fixture",
                     "state": "CLOSED",
                     "repository": {
                       "name": "symphony",
@@ -365,7 +383,7 @@ public sealed class GitHubTrackerClientTests
         };
 
         var client = new GitHubTrackerClient(httpClient);
-        var states = await client.FetchIssueStatesByIdsAsync(
+        var states = await client.FetchIssuesByIdsAsync(
             new TrackerQuery(
                 Endpoint: "https://api.github.com/graphql",
                 ApiKey: "token",

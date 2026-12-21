@@ -16,11 +16,11 @@ public sealed partial class OrchestrationTickService
         CancellationToken cancellationToken)
     {
         var preflightKey = Symphony.Infrastructure.Workflows.WorkflowDispatchPreflightValidator.ValidateAndResolveApiKey(workflow);
-        var refreshed = await TryFetchIssueStatesByIdsAsync(workflow, preflightKey, [issueId],
+        var refreshed = await TryFetchIssuesByIdsAsync(workflow, preflightKey, [issueId],
             "workspace_cleanup_refresh_failed; retaining workspace.", cancellationToken);
         var observed = refreshed?.SingleOrDefault(item => item.Id == issueId);
         if (observed is null || (!MatchesTerminalState(observed.State, workflow.Runtime.Tracker.TerminalStates) &&
-            observed.IsExecutionEligible(workflow.Runtime.Tracker.ActiveStates)))
+            workflow.Runtime.Tracker.Allows(observed)))
         {
             return;
         }
@@ -88,15 +88,18 @@ public sealed partial class OrchestrationTickService
             // The reservation blocks dispatch while we refresh immediately before removal.
             var currentWorkflow = await workflowDefinitionProvider.GetCurrentAsync(cancellationToken);
             var apiKey = Symphony.Infrastructure.Workflows.WorkflowDispatchPreflightValidator.ValidateAndResolveApiKey(currentWorkflow);
-            var states = await TryFetchIssueStatesByIdsAsync(currentWorkflow, apiKey, [issueId],
+            var states = await TryFetchIssuesByIdsAsync(currentWorkflow, apiKey, [issueId],
                 "workspace_cleanup_refresh_failed; retaining workspace for retry.", cancellationToken);
             var state = states?.SingleOrDefault(item => item.Id == issueId);
-            if (state is null)
+            if (state is null || state.Identifier != identifier ||
+                currentWorkflow.Runtime.Tracker.Kind != workflow.Runtime.Tracker.Kind ||
+                currentWorkflow.Runtime.Tracker.Owner != workflow.Runtime.Tracker.Owner ||
+                currentWorkflow.Runtime.Tracker.Repo != workflow.Runtime.Tracker.Repo)
             {
                 return;
             }
             if (!MatchesTerminalState(state.State, currentWorkflow.Runtime.Tracker.TerminalStates) &&
-                state.IsExecutionEligible(currentWorkflow.Runtime.Tracker.ActiveStates))
+                currentWorkflow.Runtime.Tracker.Allows(state))
             {
                 await ReleaseReopenedCleanupReservationAsync(issueId, instanceId, cancellationToken);
                 return;
@@ -140,7 +143,7 @@ public sealed partial class OrchestrationTickService
             var result = await workspaceManager.CleanupIssueWorkspaceAsync(request, cancellationToken);
             if (result.Existed && !result.RemovedNow)
             {
-                if (result.Review is { } review && cleanupWorker is not null)
+                if (currentWorkflow.Runtime.Tracker.Kind == "github" && result.Review is { } review && cleanupWorker is not null)
                 {
                     if (!(receipt?.Fingerprint == review.Fingerprint && receipt.RetryAfter > timeProvider.GetUtcNow()) &&
                         !await managedControlService.IsPausedAsync(cancellationToken))
@@ -158,13 +161,7 @@ public sealed partial class OrchestrationTickService
                 }
                 return;
             }
-            if (IssueAttachments.IssueNumber(identifier, out var issueNumber))
-            {
-                var config = currentWorkflow.Runtime.Tracker;
-                if (Symphony.Infrastructure.Tracker.GitHub.AttachmentScope.ForIssue(config.Endpoint, config.Owner, config.Repo,
-                        issueNumber, currentWorkflow.Runtime.Workspace.Root) is { } attachmentScope)
-                    Symphony.Infrastructure.Tracker.GitHub.IssueAttachmentStore.Cleanup(attachmentScope);
-            }
+            IssueAttachments.Cleanup(currentWorkflow.Runtime, identifier);
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {

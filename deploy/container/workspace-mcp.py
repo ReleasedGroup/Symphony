@@ -7,7 +7,7 @@ import sqlite3
 import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from workspace_config import assigned_key, read_catalog, tool_config
+from workspace_config import assigned_key, issue_number, read_catalog, tool_config
 import cloud_tasks
 SOCKET = "/run/symphony-workspace/broker.sock"
 MAX_FRAME = 2 * 1024 * 1024
@@ -108,7 +108,7 @@ def call(worktree, name, arguments):
         endpoint = "/run/symphony-workspace/context.sock"
     elif name in PUBLICATION_TOOLS:
         endpoint = "/run/symphony-workspace/publication.sock"
-    request = {"workspace": worktree, "action": name, "arguments": arguments}
+    request = {"workspace": issue_number(worktree) if endpoint != SOCKET else worktree, "action": name, "arguments": arguments}
     if name in PUBLICATION_TOOLS and os.environ.get("SYMPHONY_CLEANUP_GRANT"):
         request["cleanupGrant"] = os.environ["SYMPHONY_CLEANUP_GRANT"]
     frame = json.dumps(request).encode() + b"\n"

@@ -17,7 +17,7 @@ public sealed class IssueExecutionCoordinator(
     TimeProvider timeProvider,
     ILogger<IssueExecutionCoordinator> logger) : IIssueExecutionCoordinator
 {
-    private readonly ConcurrentDictionary<string, CancellationTokenSource> _activeRuns = new(StringComparer.OrdinalIgnoreCase);
+    private readonly ConcurrentDictionary<string, CancellationTokenSource> _activeRuns = new(StringComparer.Ordinal);
 
     private readonly ConcurrentDictionary<string, MarketplaceWorkspaceChecks> _workspaceChecks = new();
 
@@ -108,10 +108,11 @@ public sealed class IssueExecutionCoordinator(
                 $"Dispatch started for {request.Issue.Identifier}.",
                 cancellationToken);
 
-            var remoteUrl = ResolveRemoteUrl(
-                request.WorkflowDefinition.Runtime.Workspace.RemoteUrl,
-                request.WorkflowDefinition.Runtime.Tracker.Owner,
-                request.WorkflowDefinition.Runtime.Tracker.Repo);
+            var settings = request.WorkflowDefinition.Runtime;
+            var remoteUrl = string.IsNullOrWhiteSpace(settings.Workspace.RemoteUrl)
+                ? settings.Tracker.Profile.DefaultRemote(settings.Tracker)
+                    ?? throw new WorkflowLoadException("missing_workspace_remote", "This tracker requires workspace.remote_url.")
+                : settings.Workspace.RemoteUrl;
 
             var workspaceRequest = new WorkspacePreparationRequest(
                 IssueId: request.Issue.Id,
@@ -169,12 +170,12 @@ public sealed class IssueExecutionCoordinator(
             if (workspace.BaseRefresh is { } initialRefresh)
                 prompt += $"\n\nWorkspace preparation\n{initialRefresh.Message}";
 
-            var trackerQuery = BuildTrackerQuery(
+            var trackerQuery = OrchestrationTickService.BuildTrackerQuery(
                 request.WorkflowDefinition,
                 WorkflowDispatchPreflightValidator.ValidateAndResolveApiKey(request.WorkflowDefinition));
 
             Func<string, JsonElement, CancellationToken, Task<AgentAttachmentContent>>? attachmentTools = null;
-            if (IssueAttachments.IssueNumber(request.Issue.Identifier, out var issueNumber) &&
+            if (trackerQuery.Kind == "github" && IssueAttachments.IssueNumber(request.Issue.Identifier, out var issueNumber) &&
                 scope.ServiceProvider.GetService<IssueAttachments>() is { } inputs &&
                 Symphony.Infrastructure.Tracker.GitHub.AttachmentScope.ForIssue(trackerQuery.Endpoint, trackerQuery.Owner, trackerQuery.Repo,
                     issueNumber, request.WorkflowDefinition.Runtime.Workspace.Root) is { } attachmentScope)
@@ -200,7 +201,7 @@ public sealed class IssueExecutionCoordinator(
                     request.WorkflowDefinition.Runtime.Codex.TurnSandboxPolicy,
                     request.WorkflowDefinition.Runtime.Codex.ReadTimeoutMs,
                     trackerQuery,
-                    AllowGitHubGraphQlTool: reporting is null,
+                    AllowProviderTools: reporting is null,
                     YieldForMarketplaceMerge: reporting is not null)
                 {
                     IssueAttachmentsAsync = attachmentTools,
@@ -221,24 +222,18 @@ public sealed class IssueExecutionCoordinator(
             if (result.Success)
             {
                 finalStatus = RunStatusNames.Succeeded;
-                var isEligible = true;
-                if (trackerQuery.Labels.Count > 0 || !string.IsNullOrWhiteSpace(trackerQuery.Milestone))
+                var isEligible = false;
+                try
                 {
-                    var trackerClient = scope.ServiceProvider.GetRequiredService<ITrackerClient>();
-                    try
-                    {
-                        var snapshots = await trackerClient.FetchIssueStatesByIdsAsync(
-                            trackerQuery, [request.Issue.Id], cancellationToken);
-                        isEligible = snapshots.FirstOrDefault(state => state.Id == request.Issue.Id)
-                            ?.IsExecutionEligible(trackerQuery.ActiveStates) ?? false;
-                    }
-                    catch (Exception ex) when (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
-                    {
-                        isEligible = false;
-                        logger.LogWarning(
-                            "Continuation eligibility refresh failed for issue {IssueIdentifier}, run {RunId}; stopping continuation because eligibility could not be verified.",
-                            request.Issue.Identifier, request.RunId);
-                    }
+                    var adapter = scope.ServiceProvider.GetServices<ITrackerClient>().ResolveTracker(trackerQuery.Kind);
+                    var snapshots = await adapter.RefreshAsync(trackerQuery, [request.Issue.Id], cancellationToken);
+                    isEligible = snapshots.SingleOrDefault() is { } current && settings.Tracker.Allows(current);
+                }
+                catch (Exception ex) when (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
+                {
+                    logger.LogWarning(
+                        "Continuation eligibility could not be verified for issue {IssueIdentifier}, run {RunId}. Releasing claim.",
+                        request.Issue.Identifier, request.RunId);
                 }
 
                 if (!isEligible)
@@ -663,7 +658,8 @@ public sealed class IssueExecutionCoordinator(
 
     private static string ClassifyFailureStatus(AgentRunResult result)
     {
-        return result.ExitCode == -1 && result.Stderr.Contains("timed out", StringComparison.OrdinalIgnoreCase)
+        return result.ErrorCode == "turn_timeout" ||
+               result.ExitCode == -1 && result.Stderr.Contains("timed out", StringComparison.OrdinalIgnoreCase)
             ? RunStatusNames.TimedOut
             : RunStatusNames.Failed;
     }
@@ -678,29 +674,6 @@ public sealed class IssueExecutionCoordinator(
             DueAtUtc: timeProvider.GetUtcNow().AddMilliseconds(delayMs),
             DelayType: RetryDelayTypes.Backoff,
             Error: error);
-    }
-
-    private static string ResolveRemoteUrl(string? configuredRemoteUrl, string owner, string repo)
-    {
-        if (!string.IsNullOrWhiteSpace(configuredRemoteUrl))
-        {
-            return configuredRemoteUrl;
-        }
-
-        return $"https://github.com/{owner}/{repo}.git";
-    }
-
-    private static TrackerQuery BuildTrackerQuery(WorkflowDefinition workflowDefinition, string apiKey)
-    {
-        return new TrackerQuery(
-            workflowDefinition.Runtime.Tracker.Endpoint,
-            apiKey,
-            workflowDefinition.Runtime.Tracker.Owner,
-            workflowDefinition.Runtime.Tracker.Repo,
-            workflowDefinition.Runtime.Tracker.ActiveStates,
-            workflowDefinition.Runtime.Tracker.Labels,
-            workflowDefinition.Runtime.Tracker.Milestone,
-            workflowDefinition.Runtime.Tracker.IncludePullRequests);
     }
 
     private static string? Truncate(string? value, int maxLength)

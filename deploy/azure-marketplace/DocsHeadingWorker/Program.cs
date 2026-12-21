@@ -1,6 +1,5 @@
 using System.Text.Json;
 using Microsoft.Extensions.Logging.Abstractions;
-using Symphony.Core.Abstractions;
 using Symphony.Core.Models;
 using Symphony.Infrastructure.Agent.Codex;
 
@@ -19,8 +18,8 @@ var lines = source.Split('\n');
 if (lines.Count(line => line == oldHeading) != 1) return 3;
 const string instruction = "Supply a single spelling correction for the README.md heading '## Instalation'. Return only a JSON object with two strings, old and replacement, containing the original and corrected Markdown heading. Do not call tools.";
 var request = new AgentRunRequest("docs-heading", "docs-heading", "Installation heading",
-    root, instruction, "codex app-server", 60000, 1, "never", "read-only", "read-only", 15000);
-var runner = new CodexAgentRunner(new OfflineTracker(), NullLogger<CodexAgentRunner>.Instance);
+    root, instruction, "codex app-server", 60000, 1, "never", "read-only", "read-only", 15000, AllowProviderTools: false);
+var runner = new CodexAgentRunner([], NullLogger<CodexAgentRunner>.Instance);
 var result = await runner.RunIssueAsync(request);
 if (!result.Success)
 {
@@ -52,11 +51,3 @@ Console.WriteLine(JsonSerializer.Serialize(new Dictionary<string, string> {
     ["README.md"] = string.Join("\n", lines)
 }));
 return 0;
-
-sealed class OfflineTracker : ITrackerClient
-{
-    public Task<IReadOnlyList<NormalizedIssue>> FetchCandidateIssuesAsync(TrackerQuery query, CancellationToken cancellationToken = default) => throw new NotSupportedException();
-    public Task<IReadOnlyList<NormalizedIssue>> FetchIssuesByStatesAsync(TrackerQuery query, IReadOnlyList<string> states, CancellationToken cancellationToken = default) => throw new NotSupportedException();
-    public Task<IReadOnlyList<IssueStateSnapshot>> FetchIssueStatesByIdsAsync(TrackerQuery query, IReadOnlyList<string> issueIds, CancellationToken cancellationToken = default) => throw new NotSupportedException();
-    public Task<GitHubGraphQlExecutionResult> ExecuteGitHubGraphQlAsync(TrackerQuery query, string graphQlDocument, string? variablesJson, CancellationToken cancellationToken = default) => throw new NotSupportedException();
-}

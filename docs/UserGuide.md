@@ -83,7 +83,7 @@ gh auth status
 
 For WSL deployments, run these commands inside the WSL distribution and Linux account running Symphony; a Windows login does not establish authentication there. Service and container deployments likewise need authentication available to their execution account and environment. Complete any interactive login before unattended jobs run.
 
-Symphony's `tracker.api_key` authenticates its own GitHub API requests and the `github_graphql` tool. A successful API response (including HTTP 200) does not verify authentication for a separate `gh` invocation. GitHub CLI can use its own stored login or a supported token environment variable, such as `GH_TOKEN` or `GITHUB_TOKEN`, inherited by that process; an existing valid environment-based setup does not also require interactive login. Verify with `gh auth status` without printing token values.
+Symphony's `tracker.api_key` authenticates its own GitHub API requests and the `github_graphql` tool. A successful API response (including HTTP 200) does not verify authentication for a separate `gh` invocation. Host-side GitHub CLI can use its own stored login or an environment token. Symphony removes tracker token variables from worker processes. Use the host-side tools for tracker access. See the [workflow and upgrade notes](WorkflowReference.md#existing-worktrees-on-upgrade). Verify with `gh auth status` without printing token values.
 
 The checked-in workflow has `after_create` and `before_run` set to `null`; Symphony does not universally require `gh` for dispatch. This prerequisite applies when your configured hooks, Git credential helper, or agent commands depend on it. Git clone/fetch access and Codex login must also work in that environment.
 

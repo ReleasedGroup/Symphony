@@ -1,6 +1,8 @@
 # Symphony Service Specification
 
-Status: Draft v1 (language-agnostic)
+Released implementation contract. The [upstream alignment report](docs/UpstreamAlignment.md)
+tracks [OpenAI Draft v1 at 8001b52](https://github.com/openai/symphony/blob/8001b52e3062495a16e520e4ceaf8f9de868c4d0/SPEC.md)
+and records the deliberate differences in this distribution.
 
 Purpose: Define a service that orchestrates coding agents to get project work done.
 
@@ -149,13 +151,15 @@ Normalized issue record used by orchestration, prompt rendering, and observabili
 Fields:
 
 - `id` (string)
-  - Stable tracker-internal ID.
+  - Opaque case-sensitive dispatch ID, unique within the configured scope.
+- `native_ref` (nullable string) carries a non-secret provider reference for prompts and tools.
+- `dispatchable` (boolean) carries the adapter routing decision.
 - `identifier` (string)
   - Human-readable ticket key (example: `#123`).
 - `title` (string)
 - `description` (string or null)
 - `priority` (integer or null)
-  - Lower numbers are higher priority in dispatch sorting.
+  - Rank 1 through 4 in ascending order. Treat every other value as unset.
 - `state` (string)
   - Current tracker state name.
 - `branch_name` (string or null)
@@ -285,8 +289,11 @@ Fields:
 - `Issue Identifier`
   - Use for human-readable logs and workspace naming.
 - `Workspace Key`
-  - Derive from `issue.identifier` by replacing any character not in `[A-Za-z0-9._-]` with `_`.
-  - Use the sanitized value for the workspace directory name.
+  - Prefix a bounded, lowercase ASCII stem with `_` and append a hyphen and the first 96 bits
+    of SHA-256 over the exact UTF-8 identifier in lowercase hex. This reserved prefix separates
+    the new keys from legacy keys even on case-insensitive volumes.
+  - Reject blank and dot traversal identifiers. Preparation, reuse, discovery and cleanup use
+    the same mapping. Never infer ownership from a legacy directory name.
 - `Normalized Issue State`
   - Compare states after `trim` + `lowercase`.
 - `Session ID`
@@ -357,7 +364,11 @@ Fields:
 
 - `kind` (string)
   - Required for dispatch.
-  - Current supported value: `github`
+  - Select the registered adapter and profile. Released ships `github`.
+- `provider` (map, default empty) retains opaque adapter settings. GitHub accepts the fields
+  below either directly or in this map, with nested settings taking precedence.
+- `required_labels` (list, default empty) combines with legacy GitHub `labels`. Every label
+  must match after trimming and case folding. Blank requirements match nothing.
 - `endpoint` (string)
   - Default for `tracker.kind == "github"`: `https://api.github.com/graphql`
 - `api_key` (string)
@@ -383,7 +394,7 @@ Fields:
 Fields:
 
 - `interval_ms` (integer or string integer)
-  - Default: `30000`
+  - Default: `600000`
   - Changes should be re-applied at runtime and affect future tick scheduling without restart.
 
 #### 5.3.3 `workspace` (object)
@@ -391,7 +402,7 @@ Fields:
 Fields:
 
 - `root` (path string or `$VAR`)
-  - Default: `<system-temp>/symphony_workspaces`
+  - Default: `./workspaces`
   - `~` and strings containing path separators are expanded.
   - Bare strings without path separators are preserved as-is (relative roots are allowed but
     discouraged).
@@ -425,7 +436,7 @@ Fields:
 Fields:
 
 - `max_concurrent_agents` (integer or string integer)
-  - Default: `10`
+  - Default: `5`
   - Changes should be re-applied at runtime and affect subsequent dispatch decisions.
 - `max_retry_backoff_ms` (integer or string integer)
   - Default: `300000` (5 minutes)
@@ -451,7 +462,7 @@ fields locally if they want stricter startup checks.
   - Default: `codex app-server`
   - The runtime launches this command through the platform shell in the workspace directory:
     - Windows: `cmd.exe /d /s /c <codex.command>`
-    - macOS/Linux: `/bin/bash -lc <codex.command>`
+    - macOS/Linux: `/bin/bash -c <codex.command>`
   - The launched process must speak a compatible app-server protocol over stdio.
 - `approval_policy` (Codex `AskForApproval` value)
   - Default: implementation-defined.
@@ -460,7 +471,7 @@ fields locally if they want stricter startup checks.
 - `turn_sandbox_policy` (Codex `SandboxPolicy` value)
   - Default: implementation-defined.
 - `turn_timeout_ms` (integer)
-  - Default: `3600000` (1 hour)
+  - Default: `3600000` (one hour of stream silence)
 - `read_timeout_ms` (integer)
   - Default: `5000`
 - `stall_timeout_ms` (integer)
@@ -567,7 +578,7 @@ Validation checks:
 
 - Workflow file can be loaded and parsed.
 - `tracker.kind` is present and supported.
-- `tracker.api_key` is present after `$` resolution.
+- The selected profile validates its credentials. GitHub requires `api_key` after `$` resolution.
 - `tracker.owner` and `tracker.repo` are present when required by the selected tracker kind.
 - `codex.command` is present and non-empty.
 
@@ -584,14 +595,14 @@ This section is intentionally redundant so a coding agent can implement the conf
 - `tracker.include_pull_requests`: boolean, default `true`
 - `tracker.active_states`: list/string, default `Open, In Progress`
 - `tracker.terminal_states`: list/string, default `Closed`
-- `polling.interval_ms`: integer, default `30000`
-- `workspace.root`: path, default `<system-temp>/symphony_workspaces`
+- `polling.interval_ms`: integer, default `600000`
+- `workspace.root`: path, default `./workspaces`
 - `hooks.after_create`: shell script or null
 - `hooks.before_run`: shell script or null
 - `hooks.after_run`: shell script or null
 - `hooks.before_remove`: shell script or null
 - `hooks.timeout_ms`: integer, default `60000`
-- `agent.max_concurrent_agents`: integer, default `10`
+- `agent.max_concurrent_agents`: integer, default `5`
 - `agent.max_turns`: integer, default `20`
 - `agent.max_retry_backoff_ms`: integer, default `300000` (5m)
 - `agent.max_concurrent_agents_by_state`: map of positive integers, default `{}`
@@ -737,6 +748,7 @@ first.
 An issue is dispatch-eligible only if all are true:
 
 - It has `id`, `identifier`, `title`, and `state`.
+- Its adapter reports `dispatchable=true` and all required labels match.
 - Its state is in `active_states` and not in `terminal_states`.
 - It is not already in `running`.
 - It is not already in `claimed`.
@@ -808,7 +820,8 @@ Part A: Stall detection
 
 Part B: Tracker state refresh
 
-- Fetch current issue states for all running issue IDs.
+- Refresh full normalized issues for all running IDs. A successful omission stops work
+  without cleanup. An invalid requested record fails the whole refresh and preserves workers.
 - For each running issue:
   - If tracker state is terminal: terminate worker and clean workspace.
   - If tracker state is still active and candidate label/milestone filters match: update the in-memory issue snapshot.
@@ -816,14 +829,12 @@ Part B: Tracker state refresh
   - If tracker state is neither active nor terminal: terminate worker and reconcile workspace cleanup after finalization.
 - If state refresh fails, keep workers running and try again on the next tick.
 
-The same candidate label/milestone filter check applies between live continuation turns and before
+The same adapter routing and required-label check applies between live continuation turns and before
 scheduling a continuation retry after successful execution. All configured labels must match
 case-insensitively; milestones match by title or number, as during candidate dispatch. A successful
 run that no longer matches these filters releases its claim without a continuation retry. No tracker
-writes or PR merge are implied. Without label/milestone filters, existing state-based behavior remains.
-When this post-success refresh succeeds, active-state eligibility is checked as well. Transient refresh
-failures preserve the successful attempt and normal continuation retry; retry dispatch still checks
-current candidates before starting another worker. Cancellation requests continue to propagate.
+writes or PR merge are implied. Recheck dispatchability and state even without configured labels or a milestone.
+When this post-success refresh succeeds, active-state eligibility is checked as well. Failure to verify post-success eligibility releases the claim. The next poll can dispatch fresh candidates. Cancellation requests continue to propagate.
 
 ### 8.6 Startup Terminal Workspace Cleanup
 
@@ -918,7 +929,7 @@ Workspace root:
 
 Per-issue workspace path:
 
-- `<workspace.root>/<sanitized_issue_identifier>`
+- `<workspace.worktrees_root>/<workspace_key>`
 
 Workspace persistence:
 
@@ -1050,7 +1061,7 @@ Subprocess launch parameters:
 - Command: `codex.command`
 - Invocation:
   - Windows: `cmd.exe /d /s /c <codex.command>`
-  - macOS/Linux: `/bin/bash -lc <codex.command>`
+  - macOS/Linux: `/bin/bash -c <codex.command>`
 - Working directory: workspace path
 - Stdout/stderr: separate streams
 - Framing: line-delimited protocol messages on stdout (JSON-RPC-like JSON per line)
@@ -1255,7 +1266,7 @@ Hard failure on user input requirement:
 Timeouts:
 
 - `codex.read_timeout_ms`: request/response timeout during startup and sync requests
-- `codex.turn_timeout_ms`: total turn stream timeout
+- `codex.turn_timeout_ms`: maximum wait for the next app-server stdout line. Each line starts a fresh wait. Stderr cannot extend it. Legacy shell commands retain their total deadline
 - `codex.stall_timeout_ms`: enforced by orchestrator based on event inactivity
 
 Error mapping (recommended normalized categories):
@@ -1286,21 +1297,17 @@ Note:
 
 - Workspaces are intentionally preserved after successful runs.
 
-## 11. Issue Tracker Integration Contract (GitHub-Compatible)
+## 11. Issue Tracker Integration Contract
 
 ### 11.1 Required Operations
 
-An implementation must support these tracker adapter operations:
-
-1. `fetch_candidate_issues()`
-   - Return issues in configured active states for a configured GitHub repository.
-   - Include associated pull request and milestone metadata when available.
-
-2. `fetch_issues_by_states(state_names)`
-   - Used for startup terminal cleanup.
-
-3. `fetch_issue_states_by_ids(issue_ids)`
-   - Used for active-run reconciliation.
+The scheduler uses state-list reads and ID refresh. Both return normalized §4.1.1 issues,
+and empty inputs require no provider request. A candidate read can optimize the active-state
+list using provider filters. The scheduler checks routing, labels, state, slots and claims.
+State lists may omit malformed issues with a warning. Refresh must distinguish invisible
+issues from malformed records, duplicate IDs and transport failures. The latter invalidate
+the batch. The adapter owns scope, credentials and optional tools. GitHub GraphQL runs on the
+host with the same adapter and settings throughout a session.
 
 ### 11.2 Query Semantics (GitHub)
 
@@ -1839,6 +1846,11 @@ Recommended additional hardening for ports:
 
 ### 15.3 Secret Handling
 
+- Remove all declared tracker environment names, aliases and configured secret references from
+  shell and app-server worker environments. Preserve the host environment for provider tools.
+  Any future remote worker must enforce this rule before launch. Keep literal credentials out
+  of repository-owned files because workers can read their checkout.
+
 - Support `$VAR` indirection in workflow config.
 - Do not log API tokens or secret env values.
 - Validate presence of secrets without printing them.
@@ -1959,15 +1971,18 @@ function reconcile_running_issues(state):
   if running_ids is empty:
     return state
 
-  refreshed = tracker.fetch_issue_states_by_ids(running_ids)
+  refreshed = tracker.fetch_issues_by_ids(running_ids)
   if refreshed failed:
     log_debug("keep workers running")
     return state
 
+  for id in running_ids missing from refreshed:
+    state = terminate_running_issue(state, id, cleanup_workspace=false)
+
   for issue in refreshed:
     if issue.state in terminal_states:
       state = terminate_running_issue(state, issue.id, cleanup_workspace=true)
-    else if issue.state in active_states:
+    else if issue.state in active_states and issue.dispatchable and required_labels_match(issue):
       state.running[issue.id].issue = issue
     else:
       state = terminate_running_issue(state, issue.id, cleanup_workspace=true)
@@ -2052,15 +2067,16 @@ function run_agent_attempt(issue, attempt, orchestrator_channel):
       run_hook_best_effort("after_run", workspace.path)
       fail_worker("agent turn error")
 
-    refreshed_issue = tracker.fetch_issue_states_by_ids([issue.id])
+    refreshed_issue = tracker.fetch_issues_by_ids([issue.id])
     if refreshed_issue failed:
       app_server.stop_session(session)
       run_hook_best_effort("after_run", workspace.path)
       fail_worker("issue state refresh error")
 
-    issue = refreshed_issue[0] or issue
+    if refreshed_issue is empty: break
+    issue = refreshed_issue[0]
 
-    if issue.state is not active:
+    if issue.state is not active or not issue.dispatchable or not required_labels_match(issue):
       break
 
     if turn_number >= max_turns:
@@ -2249,7 +2265,7 @@ Unless otherwise noted, Sections 17.1 through 17.7 are `Core Conformance`. Bulle
 
 - Launch command uses workspace cwd and the platform shell:
   - Windows: `cmd.exe /d /s /c <codex.command>`
-  - macOS/Linux: `/bin/bash -lc <codex.command>`
+  - macOS/Linux: `/bin/bash -c <codex.command>`
 - Startup handshake sends `initialize`, `initialized`, `thread/start`, `turn/start`
 - `initialize` includes client identity/capabilities payload required by the targeted Codex
   app-server protocol
@@ -2264,7 +2280,7 @@ Unless otherwise noted, Sections 17.1 through 17.7 are `Core Conformance`. Bulle
 - `turn/completed` with a failed or interrupted turn status ends the attempt as a failure;
   it must not start a continuation turn
 - Request/response read timeout is enforced
-- Turn timeout is enforced
+- Turn timeout measures stdout silence independently of startup, cancellation and stall detection
 - Partial JSON lines are buffered until newline
 - Stdout and stderr are handled separately; protocol JSON is parsed from stdout only
 - Non-JSON stderr lines are logged but do not crash parsing
@@ -2360,12 +2376,11 @@ Use the same validation profiles as Section 17:
   exposes the baseline endpoints/error semantics in Section 13.7 if shipped.
 - Optional `github_graphql` client-side tool extension exposes raw GitHub GraphQL access through the
   app-server session using configured Symphony auth.
-- TODO: Persist retry queue and session metadata across process restarts.
+- Released persists retries and session metadata in SQLite.
 - TODO: Make observability settings configurable in workflow front matter without prescribing UI
   implementation details.
-- TODO: Add first-class tracker write APIs (comments/state transitions) in the orchestrator instead
-  of only via agent tools.
-- TODO: Add pluggable issue tracker adapters beyond GitHub.
+- Additional production adapters and SSH workers are optional. Keep provider writes behind
+  authorized host tools.
 
 ### 18.3 Operational Validation Before Production (Recommended)
 

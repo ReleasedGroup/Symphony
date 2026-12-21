@@ -53,6 +53,17 @@ def upgrade_default_instructions(instance, baseline):
             temp.unlink(missing_ok=True)
 
 
+def issue_number(key):
+    # Keep the publisher's numeric identity separate from the physical worktree.
+    match = re.fullmatch(r"_([1-9][0-9]{0,9})-([0-9a-f]{24})", key)
+    if not match:
+        return key
+    number, suffix = match.groups()
+    if hashlib.sha256(("#" + number).encode()).hexdigest()[:24] != suffix:
+        raise ValueError("Invalid issue workspace key.")
+    return number
+
+
 def assigned_key(path):
     path = Path(path)
     if path.parent != WORKTREES or not re.fullmatch(r"[A-Za-z0-9._-]{1,255}", path.name) or path.name in {".", ".."}:

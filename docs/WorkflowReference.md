@@ -1,10 +1,7 @@
 # WORKFLOW.md configuration reference
 
-This is the reference for the parser and runtime in this branch. `workspace.cleanup`
-is **new in this change, not a claim of support in installed 0.1.11/0.1.12 packages**.
-All other entries below describe the existing parser. Check the release containing
-this change before adding cleanup settings to an installed instance: older versions
-ignore unknown keys, so adding them alone does not change cleanup behavior.
+This reference covers the current Released implementation. For the pinned upstream
+requirements and intentional differences, see [Upstream alignment](UpstreamAlignment.md).
 
 ## File format and validation
 
@@ -21,7 +18,7 @@ signed 32-bit integers. Booleans accept YAML booleans or `true`/`false` strings.
 List settings accept YAML sequences or comma-separated strings; blank entries are
 discarded. Malformed section maps/types fail loading.
 
-Required settings are `tracker.kind`, `tracker.api_key`, `tracker.owner`, and
+The shipped GitHub profile requires `tracker.kind`, `tracker.api_key`, `tracker.owner`, and
 `tracker.repo`. Parse validation and dispatch preflight are separate: a `$TOKEN`
 reference can parse successfully but preflight fails if its environment value is
 missing. Prompt syntax is checked when loading; variable/member access is checked
@@ -31,7 +28,9 @@ when rendering an issue. The dashboard's validate action does not execute hooks.
 
 | Key | Type / default | Meaning and constraints |
 | --- | --- | --- |
-| `tracker.kind` | required string | `github` only, case-insensitive. |
+| `tracker.kind` | required string | Registered adapter name, case-insensitive. Released ships `github`. |
+| `tracker.provider` | map, `{}` | Adapter-owned options, including GitHub endpoint, owner, repo, api_key, milestone, labels and include_pull_requests. Nested values override their flat equivalents. Unknown provider keys are retained. |
+| `tracker.required_labels` | list, `[]` | Combined with legacy labels. Every entry must match after trimming and ignoring case. A blank requirement prevents dispatch. |
 | `tracker.endpoint` | string, `https://api.github.com/graphql` | GraphQL endpoint; use a trusted endpoint because requests carry the tracker credential. |
 | `tracker.api_key` | required string | Prefer `$GITHUB_TOKEN`. The entire leading-`$` string names an environment variable. No `${NAME}` or embedded interpolation. Literal tokens work but should not be committed. Resolved at preflight. |
 | `tracker.owner` | required nonblank string | GitHub repository owner. |
@@ -42,11 +41,53 @@ when rendering an issue. The dashboard's validate action does not execute hooks.
 | `tracker.active_states` | list/CSV, `[Open, In Progress]` | States eligible for execution; compared case-insensitively. GitHub issues normally supply Open/Closed, so custom state names do not create GitHub workflow states. |
 | `tracker.terminal_states` | list/CSV, `[Closed]` | Terminal states take precedence over active states, stop execution, and qualify for cleanup according to policy. A merged PR alone is not a terminal issue unless the issue also closes. |
 
-Filters are evaluated during polling, reconciliation, between turns, and before
-successful continuation retry. Failed/missing tracker refreshes do not prove an
-issue obsolete. Symphony does not close issues, remove labels or merge PRs as a
+The flat GitHub format remains supported. An equivalent nested example follows.
+
+```yaml
+tracker:
+  kind: github
+  required_labels: [ready]
+  provider:
+    owner: example
+    repo: project
+    api_key: $PROJECT_TRACKER_TOKEN
+    milestone: "Sprint 2"
+```
+
+GitHub uses the repository as scope, node IDs for case-sensitive refresh and `#number`
+for the scoped human identifier. Use separate state and workspace roots per scope.
+The adapter reads paginated issues and refreshes by ID. It supplies the node ID as
+`native_ref`, derives priority from p1–p4 labels and checks milestone routing.
+A successful omission stops work and preserves the workspace. An invalid or failed
+refresh leaves running workers in place for the next reconciliation. Config errors
+include `unsupported_tracker_kind` and `missing_tracker_*`. Request, status (including
+HTTP rate limits), GraphQL errors (including GraphQL rate limits), malformed responses,
+invalid refresh records and pagination errors use `github_api_request`, `github_api_status`,
+`github_graphql_errors`, `github_unknown_payload`, `github_invalid_issue` and
+`github_missing_end_cursor` respectively. See [upstream alignment](UpstreamAlignment.md).
+
+Use a whole-value `$NAME` reference. The host strips the referenced name plus
+`GITHUB_TOKEN`, `GH_TOKEN`, `GITHUB_ENTERPRISE_TOKEN`, `GH_ENTERPRISE_TOKEN` and
+`GITHUB_PAT` from shell and app-server workers. Host-side GitHub tools retain access.
+Literal credentials in checked-in workflows are readable from the checkout. Hooks are
+trusted host scripts. On Unix set the service PATH explicitly because workers use
+non-login Bash with BASH_ENV removed.
+
+Routing applies at dispatch, reconciliation and between turns. A failed eligibility
+check after successful work releases the claim for fresh polling. Symphony does not close issues, remove labels or merge PRs as a
 hidden orchestration action; any such action must come from the configured agent
 workflow or an operator.
+
+### Existing worktrees on upgrade
+
+Drain workers first. Every new key starts with an underscore and ends in a 24-digit
+hex digest of the original identifier. Existing legacy directories stay in place.
+Review `git worktree list --porcelain`, the recorded issue, branch and local changes
+before archiving old checkouts. Preserve unpublished changes on an identified branch
+and verify ownership before carrying them into a new checkout. Never rename, delete
+or reuse a legacy directory based on its spelling alone. Marketplace refuses ambiguous
+publication reads when both a legacy numeric tree and its replacement exist.
+Check issue-local tool preferences in the new workspace.
 
 ## Scheduling and HTTP
 
@@ -127,7 +168,7 @@ or use hooks to bypass the safe cleanup policy.
 | Key | Type / default | Meaning and validation |
 | --- | --- | --- |
 | `codex.command` | nonblank string, `codex app-server` | Launch command in the issue workspace. Shell syntax is intentional; use trusted text. App-server mode implements protocol initialization and turns; other commands follow the shell-command path. |
-| `codex.turn_timeout_ms` | positive integer, `3600000` | Per-turn timeout (milliseconds); shell-command path uses its command timeout. |
+| `codex.turn_timeout_ms` | positive integer, `3600000` | Maximum wait for the next complete app-server stdout line. Output resets the wait, stderr does not. Silence reports `turn_timeout`. Legacy shell commands keep a total deadline. |
 | `codex.timeout_ms` | positive integer alias | Backward-compatible fallback for `turn_timeout_ms`; explicit `turn_timeout_ms` wins. Prefer the new name. An invalid noninteger alias still fails parsing even if the new field is present. |
 | `codex.approval_policy` | nonblank string, `never` | Passed to Codex. Symphony does not enum-validate it; use policies supported by the installed Codex protocol. Defaults allow unattended operation. |
 | `codex.thread_sandbox` | nonblank string, `danger-full-access` | Passed on thread start. Common aliases normalize to `read-only`, `workspace-write`, `danger-full-access`; other values pass through for Codex validation. |
@@ -151,7 +192,7 @@ substituting empty strings. Invalid syntax produces `template_parse_error`.
 Available globals: `issue` and nullable `attempt` (initial run null, retry attempt
 number thereafter). Issue fields are `id`, `identifier`, `title`, `description`,
 `priority`, `state`, `branch_name`, `url`, `milestone`, `labels`, `created_at`,
-`updated_at`, `pull_requests`, `blocked_by`. Nullable tracker fields can be null.
+`updated_at`, `pull_requests`, `blocked_by`, `native_ref`, `dispatchable`. Nullable tracker fields can be null.
 PR entries expose `id`, `number`, `state`, `url`, `head_ref`, `base_ref`.
 Blockers expose `id`, `identifier`, `state`. Environment variables, raw YAML
 settings, secrets and arbitrary issue comments are not automatically template

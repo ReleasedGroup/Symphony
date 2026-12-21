@@ -262,7 +262,9 @@ public sealed partial class OrchestrationTickServiceTests
     [Theory]
     [InlineData(true, false, false)]
     [InlineData(true, true, true)]
-    [InlineData(false, false, true)]
+    [InlineData(false, true, true)]
+    [InlineData(false, false, false)]
+    [InlineData(false, true, false, "Closed")]
     [InlineData(true, true, false, "Closed")]
     [InlineData(true, true, false, "Backlog")]
     // A failed eligibility refresh releases the claim even when the previous snapshot matched.
@@ -636,7 +638,7 @@ public sealed partial class OrchestrationTickServiceTests
         var coordinator = new FakeIssueExecutionCoordinator(FakeDispatchOutcome.LeaveRunning, stopReturnsFalse: true);
         await using var harness = await TestHarness.CreateAsync(
             BuildWorkflowDefinition(maxConcurrentAgents: 1),
-            tracker: new FakeTrackerClient([]),
+            tracker: new FakeTrackerClient([], new Dictionary<string, string> { ["issue-1"] = "Open" }),
             coordinator: coordinator);
 
         await harness.InsertRunningRunAsync(
@@ -802,7 +804,8 @@ public sealed partial class OrchestrationTickServiceTests
             FakeTrackerClient tracker,
             FakeIssueExecutionCoordinator coordinator,
             ManagedLeaseOptions? managedLeaseOptions = null,
-            IWorkflowDefinitionProvider? workflowProvider = null)
+            IWorkflowDefinitionProvider? workflowProvider = null,
+            ITrackerClient? extraAdapter = null)
         {
             var dbPath = Path.Combine(Path.GetTempPath(), $"{Guid.NewGuid():N}-orchestration.db");
             var options = new DbContextOptionsBuilder<SymphonyDbContext>()
@@ -821,7 +824,7 @@ public sealed partial class OrchestrationTickServiceTests
 
             var service = new OrchestrationTickService(
                 workflowProvider ?? new FakeWorkflowDefinitionProvider(workflowDefinition),
-                tracker,
+                extraAdapter is null ? [tracker] : [tracker, extraAdapter],
                 new OrchestrationCoordinationStore(dbContext, TimeProvider.System),
                 dbContext,
                 workspaceManager,
@@ -1048,7 +1051,7 @@ public sealed partial class OrchestrationTickServiceTests
         public Task<IReadOnlyList<NormalizedIssue>> FetchIssuesByStatesAsync(TrackerQuery query, IReadOnlyList<string> states, CancellationToken cancellationToken = default)
             => Task.FromResult<IReadOnlyList<NormalizedIssue>>(issues.Where(issue => states.Contains(issue.State)).ToList());
 
-        public Task<IReadOnlyList<IssueStateSnapshot>> FetchIssueStatesByIdsAsync(TrackerQuery query, IReadOnlyList<string> issueIds, CancellationToken cancellationToken = default)
+        public Task<IReadOnlyList<NormalizedIssue>> FetchIssuesByIdsAsync(TrackerQuery query, IReadOnlyList<string> issueIds, CancellationToken cancellationToken = default)
         {
             RefreshRequests.Add(issueIds.ToList());
             BeforeStateRefresh?.Invoke(RefreshRequests.Count);
@@ -1059,10 +1062,12 @@ public sealed partial class OrchestrationTickServiceTests
 
             var snapshots = issueIds
                 .Where(id => statesById.ContainsKey(id) || issues.Any(issue => issue.Id == id))
-                .Select(id => new IssueStateSnapshot(id, statesById.GetValueOrDefault(id) ?? issues.Single(issue => issue.Id == id).State, matchesCandidateFilters,
-                    identifiersById?.GetValueOrDefault(id)))
+                .Select(id => BuildIssue(id, identifiersById is not null ? identifiersById.GetValueOrDefault(id)! :
+                    issues.FirstOrDefault(i => i.Id == id)?.Identifier ?? "#" + id.Split('-').Last(),
+                    statesById.GetValueOrDefault(id) ?? issues.Single(issue => issue.Id == id).State, null)
+                    with { Dispatchable = matchesCandidateFilters, Labels = query.Labels })
                 .ToList();
-            return Task.FromResult<IReadOnlyList<IssueStateSnapshot>>(snapshots);
+            return Task.FromResult<IReadOnlyList<NormalizedIssue>>(snapshots);
         }
 
         public Task<GitHubGraphQlExecutionResult> ExecuteGitHubGraphQlAsync(

@@ -329,12 +329,12 @@ public sealed class HostLifecycleTests
             return Task.FromResult<IReadOnlyList<NormalizedIssue>>([]);
         }
 
-        public Task<IReadOnlyList<IssueStateSnapshot>> FetchIssueStatesByIdsAsync(
+        public Task<IReadOnlyList<NormalizedIssue>> FetchIssuesByIdsAsync(
             TrackerQuery query,
             IReadOnlyList<string> issueIds,
             CancellationToken cancellationToken = default)
         {
-            return Task.FromResult<IReadOnlyList<IssueStateSnapshot>>([]);
+            return Task.FromResult<IReadOnlyList<NormalizedIssue>>([]);
         }
 
         public Task<GitHubGraphQlExecutionResult> ExecuteGitHubGraphQlAsync(

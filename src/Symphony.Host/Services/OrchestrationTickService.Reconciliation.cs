@@ -125,13 +125,14 @@ public sealed partial class OrchestrationTickService
         }
 
         await ReconcileStalledRunsAsync(runningIssues, workflowDefinition, instanceId, cancellationToken);
+        runningIssues.RemoveAll(run => run.Status != RunStatusNames.Running || run.RequestedStopReason is not null);
 
-        if (preflightError is not null || string.IsNullOrWhiteSpace(apiKey))
+        if (preflightError is not null || apiKey is null)
         {
             return;
         }
 
-        var refreshedStates = await TryFetchIssueStatesByIdsAsync(
+        var refreshedStates = await TryFetchIssuesByIdsAsync(
             workflowDefinition,
             apiKey,
             runningIssues.Select(run => run.IssueId).ToList(),
@@ -142,11 +143,14 @@ public sealed partial class OrchestrationTickService
             return;
         }
 
-        var refreshedById = refreshedStates.ToDictionary(state => state.Id, StringComparer.OrdinalIgnoreCase);
+        var refreshedById = refreshedStates.ToDictionary(state => state.Id, StringComparer.Ordinal);
         foreach (var run in runningIssues)
         {
             if (!refreshedById.TryGetValue(run.IssueId, out var refreshedState))
             {
+                // A successful omission means loss of visibility, never permission to delete.
+                await RequestRunStopAsync(run, RunStopReasons.Inactive, cleanupWorkspace: false,
+                    workflowDefinition.Runtime.Agent.MaxRetryBackoffMs, instanceId, cancellationToken);
                 continue;
             }
 
@@ -164,7 +168,7 @@ public sealed partial class OrchestrationTickService
                 continue;
             }
 
-            if (!refreshedState.IsExecutionEligible(workflowDefinition.Runtime.Tracker.ActiveStates))
+            if (!workflowDefinition.Runtime.Tracker.Allows(refreshedState))
             {
                 await RequestRunStopAsync(
                     run,

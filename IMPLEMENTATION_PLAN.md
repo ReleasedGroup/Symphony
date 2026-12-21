@@ -1,5 +1,13 @@
 # Symphony Implementation Plan (.NET 10 + SQLite)
 
+## Upstream baseline
+
+Use [the requirement and test map](docs/UpstreamAlignment.md) for OpenAI Draft v1
+`8001b52e3062495a16e520e4ceaf8f9de868c4d0`. Review subsequent spec changes with the
+read-only comparison there. Keep the Released defaults, SQLite leases, worktrees and
+GitHub tools under the local specification. Extend the adapter profile and scoped reads
+together when adding another provider. Require credential isolation for any new launcher.
+
 ## Scope
 
 Build the Symphony service from `SPEC.md` as a long-running orchestrator that:
@@ -47,13 +55,13 @@ Build the Symphony service from `SPEC.md` as a long-running orchestrator that:
 - Resolve `$ENV_VAR` values.
 - Validate required GitHub fields: `tracker.kind`, `tracker.api_key`, `tracker.owner`, `tracker.repo`.
 
-3. GitHub Tracker Client (`SPEC.md` section 11)
+3. Tracker adapters and GitHub profile (`SPEC.md` section 11)
 - Implement:
   - `fetch_candidate_issues()`
   - `fetch_issues_by_states(state_names)`
-  - `fetch_issue_states_by_ids(issue_ids)`
+  - `fetch_issues_by_ids(issue_ids)` returning full normalized records
 - Normalize issue + milestone + linked PR metadata into domain model.
-- Enforce candidate filters using configured states + labels + milestones.
+- Apply dispatchability, common labels and state consistently. GitHub owns milestone routing.
 - Exclude PR-only records from dispatch.
 - Paginate and enforce timeout/retry policies.
 
@@ -173,7 +181,7 @@ Phase 4 - Workspace + Hooks (2-4 days)
 - Exit criteria: section 9 tests passing including safety invariants.
 
 Phase 5 - Agent Runner Protocol (4-7 days)
-- Subprocess protocol client, continuation, timeout/stall handling.
+- Subprocess protocol client, child credential filtering, continuation, stdout idle timeout and separate stall detection.
 - Exit criteria: section 10 integration tests passing.
 
 Phase 6 - SQLite Persistence (3-5 days)

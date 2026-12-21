@@ -1,3 +1,4 @@
+using Symphony.Core.Abstractions;
 using Microsoft.EntityFrameworkCore;
 using Symphony.Core.Models;
 using Symphony.Infrastructure.Persistence.Sqlite.Entities;
@@ -17,7 +18,10 @@ public sealed partial class OrchestrationTickService
         var query = BuildTrackerQuery(workflowDefinition, apiKey);
         try
         {
-            issues = await trackerClient.FetchCandidateIssuesAsync(query, cancellationToken);
+            var adapter = trackerClients.ResolveTracker(query.Kind);
+            var candidates = await adapter.FetchCandidateIssuesAsync(query, cancellationToken);
+            // Only cache candidates we can route. Tracked issues are refreshed separately.
+            issues = candidates.Where(workflowDefinition.Runtime.Tracker.Allows).ToArray();
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
@@ -42,7 +46,7 @@ public sealed partial class OrchestrationTickService
         var countsByState = runningIssues
             .GroupBy(run => NormalizeStateKey(run.State), StringComparer.OrdinalIgnoreCase)
             .ToDictionary(group => group.Key, group => group.Count(), StringComparer.OrdinalIgnoreCase);
-        var runningIssueIds = new HashSet<string>(runningIssues.Select(run => run.IssueId), StringComparer.OrdinalIgnoreCase);
+        var runningIssueIds = new HashSet<string>(runningIssues.Select(run => run.IssueId), StringComparer.Ordinal);
 
         var dueRetries = await dbContext.RetryQueue
             .FromSqlInterpolated($"""
@@ -53,7 +57,7 @@ public sealed partial class OrchestrationTickService
                 """)
             .ToListAsync(cancellationToken);
 
-        var candidatesById = issues.ToDictionary(issue => issue.Id, StringComparer.OrdinalIgnoreCase);
+        var candidatesById = issues.ToDictionary(issue => issue.Id, StringComparer.Ordinal);
         foreach (var retryEntry in dueRetries)
         {
             if (!candidatesById.TryGetValue(retryEntry.IssueId, out var retryIssue))
@@ -337,29 +341,8 @@ public sealed partial class OrchestrationTickService
             return false;
         }
 
-        if (!IssueStateMatcher.MatchesConfiguredActiveState(issue.State, workflowDefinition.Runtime.Tracker.ActiveStates))
-        {
-            return false;
-        }
-
-        if (!HasStateSlot(issue.State, workflowDefinition, countsByState))
-        {
-            return false;
-        }
-
-        return PassesBlockerRule(issue, workflowDefinition);
-    }
-
-    private static bool PassesBlockerRule(NormalizedIssue issue, WorkflowDefinition workflowDefinition)
-    {
-        if (!NormalizeStateKey(issue.State).Equals("todo", StringComparison.OrdinalIgnoreCase))
-        {
-            return true;
-        }
-
-        return issue.BlockedBy.All(blocker =>
-            string.IsNullOrWhiteSpace(blocker.State) ||
-            MatchesTerminalState(blocker.State, workflowDefinition.Runtime.Tracker.TerminalStates));
+        return workflowDefinition.Runtime.Tracker.Allows(issue) &&
+            HasStateSlot(issue.State, workflowDefinition, countsByState);
     }
 
     private static bool HasGlobalSlot(WorkflowDefinition workflowDefinition, int runningCount)
@@ -463,7 +446,7 @@ public sealed partial class OrchestrationTickService
             .OrderBy(issue => issue.Priority.HasValue ? 0 : 1)
             .ThenBy(issue => issue.Priority ?? int.MaxValue)
             .ThenBy(issue => issue.CreatedAt ?? DateTimeOffset.MaxValue)
-            .ThenBy(issue => issue.Identifier, StringComparer.OrdinalIgnoreCase)
-            .ThenBy(issue => issue.Id, StringComparer.OrdinalIgnoreCase);
+            .ThenBy(issue => issue.Identifier, StringComparer.Ordinal)
+            .ThenBy(issue => issue.Id, StringComparer.Ordinal);
     }
 }

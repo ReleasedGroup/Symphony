@@ -5,11 +5,12 @@ using System.Text.Json;
 using Microsoft.Extensions.Logging.Abstractions;
 using Symphony.Core.Abstractions;
 using Symphony.Core.Models;
+using Symphony.Infrastructure.Tracker.GitHub;
 using Symphony.Infrastructure.Agent.Codex;
 
 namespace Symphony.Integration.Tests;
 
-public sealed class CodexAgentRunnerTests
+public sealed partial class CodexAgentRunnerTests
 {
     [Fact]
     public void CleanupGrantMatchesMarketplacePublisherWireFormat()
@@ -464,7 +465,7 @@ public sealed class CodexAgentRunnerTests
             """);
         var tracker = new SequencedTrackerClient(["Closed"]);
         var request = CreateRequest("reviewed", "#17", workspace, harness.Command, 30_000, maxTurns: 2,
-            trackerQuery: CreateTrackerQuery()) with { AllowGitHubGraphQlTool = false };
+            trackerQuery: CreateTrackerQuery()) with { AllowProviderTools = false };
         var result = await CreateRunner(tracker).RunIssueAsync(request);
         if (requiresInput)
         {
@@ -512,7 +513,7 @@ public sealed class CodexAgentRunnerTests
         var updates = new List<AgentRunUpdate>();
         var request = CreateRequest("fixture-att", "#7", workspace, harness.Command, 30000, maxTurns: 1) with
         {
-            AllowGitHubGraphQlTool = false,
+            AllowProviderTools = false,
             RefreshWorkspaceBaseAsync = _ => Task.FromResult(new WorkspaceBaseRefreshResult(true, "Ready")),
             IssueAttachmentsAsync = (_, _, _) => Task.FromResult(new AgentAttachmentContent("disposable-file-bytes"))
         };
@@ -567,7 +568,7 @@ public sealed class CodexAgentRunnerTests
         var calls = 0;
         var request = CreateRequest("refresh", "#36", workspace, harness.Command, 30_000, maxTurns: 1) with
         {
-            AllowGitHubGraphQlTool = false,
+            AllowProviderTools = false,
             RefreshWorkspaceBaseAsync = token =>
             {
                 token.ThrowIfCancellationRequested();
@@ -897,7 +898,7 @@ public sealed class CodexAgentRunnerTests
 
     private static CodexAgentRunner CreateRunner(ITrackerClient? trackerClient = null)
     {
-        return new CodexAgentRunner(trackerClient ?? new SequencedTrackerClient([]), NullLogger<CodexAgentRunner>.Instance);
+        return new CodexAgentRunner([trackerClient ?? new SequencedTrackerClient([])], NullLogger<CodexAgentRunner>.Instance);
     }
 
     private static AgentRunRequest CreateRequest(
@@ -1162,7 +1163,7 @@ public sealed class CodexAgentRunnerTests
     private sealed class SequencedTrackerClient(
         IReadOnlyList<string> states,
         GitHubGraphQlExecutionResult? graphQlResult = null,
-        IReadOnlyList<bool>? filterResults = null) : ITrackerClient
+        IReadOnlyList<bool>? filterResults = null) : IGitHubTrackerClient
     {
         private readonly Queue<string> pendingStates = new(states);
         private readonly GitHubGraphQlExecutionResult configuredGraphQlResult =
@@ -1177,12 +1178,12 @@ public sealed class CodexAgentRunnerTests
         public Task<IReadOnlyList<NormalizedIssue>> FetchIssuesByStatesAsync(TrackerQuery query, IReadOnlyList<string> states, CancellationToken cancellationToken = default)
             => Task.FromResult<IReadOnlyList<NormalizedIssue>>([]);
 
-        public Task<IReadOnlyList<IssueStateSnapshot>> FetchIssueStatesByIdsAsync(TrackerQuery query, IReadOnlyList<string> issueIds, CancellationToken cancellationToken = default)
+        public Task<IReadOnlyList<NormalizedIssue>> FetchIssuesByIdsAsync(TrackerQuery query, IReadOnlyList<string> issueIds, CancellationToken cancellationToken = default)
         {
             RefreshCount++;
             var nextState = pendingStates.Count == 0 ? "Closed" : pendingStates.Dequeue();
             var matchesFilters = filterResults is null || filterResults[RefreshCount - 1];
-            return Task.FromResult<IReadOnlyList<IssueStateSnapshot>>([new IssueStateSnapshot(issueIds[0], nextState, matchesFilters)]);
+            return Task.FromResult<IReadOnlyList<NormalizedIssue>>([new NormalizedIssue(issueIds[0], "#1", "Test", null, null, nextState, null, null, null, query.Labels, [], [], null, null, matchesFilters)]);
         }
 
         public Task<GitHubGraphQlExecutionResult> ExecuteGitHubGraphQlAsync(TrackerQuery query, string graphQlDocument, string? variablesJson, CancellationToken cancellationToken = default)
