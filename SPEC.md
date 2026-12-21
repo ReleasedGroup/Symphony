@@ -1268,6 +1268,7 @@ Timeouts:
 - `codex.read_timeout_ms`: request/response timeout during startup and sync requests
 - `codex.turn_timeout_ms`: maximum wait for the next app-server stdout line. Each line starts a fresh wait. Stderr cannot extend it. Legacy shell commands retain their total deadline
 - `codex.stall_timeout_ms`: enforced by orchestrator based on event inactivity
+- Caller cancellation takes precedence over a concurrent process exit or worker error. After cleanup the runner propagates cancellation to the orchestrator.
 
 Error mapping (recommended normalized categories):
 

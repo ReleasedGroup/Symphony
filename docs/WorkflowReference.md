@@ -168,7 +168,7 @@ or use hooks to bypass the safe cleanup policy.
 | Key | Type / default | Meaning and validation |
 | --- | --- | --- |
 | `codex.command` | nonblank string, `codex app-server` | Launch command in the issue workspace. Shell syntax is intentional; use trusted text. App-server mode implements protocol initialization and turns; other commands follow the shell-command path. |
-| `codex.turn_timeout_ms` | positive integer, `3600000` | Maximum wait for the next complete app-server stdout line. Output resets the wait, stderr does not. Silence reports `turn_timeout`. Legacy shell commands keep a total deadline. |
+| `codex.turn_timeout_ms` | positive integer, `3600000` | Maximum wait for the next complete app-server stdout line. Output resets the wait, stderr does not. Silence reports `turn_timeout`. A caller stop still counts as cancellation if the worker exits or reports an error at the same time. Legacy shell commands keep a total deadline. |
 | `codex.timeout_ms` | positive integer alias | Backward-compatible fallback for `turn_timeout_ms`; explicit `turn_timeout_ms` wins. Prefer the new name. An invalid noninteger alias still fails parsing even if the new field is present. |
 | `codex.approval_policy` | nonblank string, `never` | Passed to Codex. Symphony does not enum-validate it; use policies supported by the installed Codex protocol. Defaults allow unattended operation. |
 | `codex.thread_sandbox` | nonblank string, `danger-full-access` | Passed on thread start. Common aliases normalize to `read-only`, `workspace-write`, `danger-full-access`; other values pass through for Codex validation. |

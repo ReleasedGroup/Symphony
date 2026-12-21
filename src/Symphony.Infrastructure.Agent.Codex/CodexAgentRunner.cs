@@ -46,6 +46,10 @@ public sealed partial class CodexAgentRunner(
         var result = IsLikelyAppServerCommand(request.Command)
             ? await RunAppServerCommandAsync(request, onUpdate, cancellationToken)
             : await RunShellCommandAsync(request, onUpdate, cancellationToken);
+
+        // Killing the child on cancellation can close its pipes before the pending
+        // read observes the token. Preserve the caller's stop after process cleanup.
+        cancellationToken.ThrowIfCancellationRequested();
         return result with
         {
             Stdout = SecretRedactor.Redact(result.Stdout, request.TrackerQuery?.ApiKey)!,

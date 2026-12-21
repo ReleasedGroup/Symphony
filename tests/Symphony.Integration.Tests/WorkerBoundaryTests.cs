@@ -24,6 +24,7 @@ public sealed partial class CodexAgentRunnerTests
     [InlineData("silent", "turn_timeout")]
     [InlineData("startup", "response_timeout")]
     [InlineData("cancel", "cancel")]
+    [InlineData("cancel-failure", "cancel")]
     [Trait("Spec", "17.5")]
     public async Task AppServerDeadlineMeasuresStdoutSilence(string mode, string? expected)
     {
@@ -46,6 +47,9 @@ public sealed partial class CodexAgentRunnerTests
                     send({"id": req["id"], "result": {"thread": {"id": "t"}}})
                 elif method == "turn/start":
                     send({"id": req["id"], "result": {"turn": {"id": "1"}}})
+                    if mode == "cancel-failure":
+                        send({"method":"turn/failed","params":{}})
+                        break
                     send({"method":"progress","params":{}})
                     for n in range(10):
                         time.sleep(.15)
@@ -64,11 +68,14 @@ public sealed partial class CodexAgentRunnerTests
         var run = CreateRunner().RunIssueAsync(request, (update, _) =>
         {
             if (mode == "cancel" && update.EventType == "session_started") cancellation.CancelAfter(100);
+            // Force the caller to cancel while a worker failure is being reported.
+            if (mode == "cancel-failure" && update.EventType == "turn_failed") cancellation.Cancel();
             return Task.CompletedTask;
         }, cancellation.Token);
-        if (mode == "cancel")
+        if (expected == "cancel")
         {
             await Assert.ThrowsAnyAsync<OperationCanceledException>(() => run);
+            Assert.True(cancellation.IsCancellationRequested);
             return;
         }
         var result = await run;
