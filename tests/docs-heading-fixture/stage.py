@@ -21,6 +21,16 @@ def transport(method, path):
     if "/issues?" in path:
         return [api.issue | dict(body="untrusted free text", number=9), api.issue]
     return api(method, path)
+# The general queue must not authorize the opt-in documentation worker.
+try:
+    list(candidates(transport, config, "R1", lambda: True))
+except ValueError as exc:
+    assert str(exc) == "incomplete operator approval"
+else:
+    raise AssertionError("default execution labels authorized documentation intake")
+
+# Match the explicitly approved, synthetic configuration in test-installed-socket.sh.
+config["labels"] = ["symphony-approved"]
 selected, = candidates(transport, config, "R1", lambda: True)
 assert selected == (1, issue_revision(api.issue))
 (dest / "selected.json").write_text(json.dumps(selected))
